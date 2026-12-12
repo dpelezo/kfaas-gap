@@ -1,0 +1,9 @@
+[project]
+name = "kfaas-gaps"
+version = "0.0.1"
+description = "Find why an agent fails, from its traces and your existing index."
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
