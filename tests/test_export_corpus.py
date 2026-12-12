@@ -226,11 +226,25 @@ def test_a_corpus_without_its_manifest_needs_an_explicit_commit(tmp_path):
     assert manifest["commit"] == commit
 
 
-def test_a_named_commit_must_match_the_export(tmp_path):
+def test_a_named_commit_must_exist_and_match_the_export(tmp_path):
     repo, out = _repo(tmp_path), tmp_path / "corpus.jsonl"
     export(str(repo), str(out))
-    with pytest.raises(SystemExit, match="was exported from"):
+    with pytest.raises(SystemExit, match="is not a commit"):
         seal(str(repo), str(out), commit="0" * 40)
+    _git(
+        repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "later",
+    )
+    with pytest.raises(SystemExit, match="was exported from"):
+        seal(str(repo), str(out), commit="HEAD")
 
 
 def test_malformed_records_are_not_sealed(tmp_path):
@@ -248,3 +262,34 @@ def test_documents_without_an_id_are_unreadable():
     raw = _raw(dataset_doc_uuid=None, title_field_name="t", t="x", content_field_names=["t"])
     with pytest.raises(ValueError, match="dataset_doc_uuid"):
         to_record("generated_data/sources/jira/a.json", raw)
+
+
+def test_a_named_branch_is_stored_as_its_commit(tmp_path):
+    repo, out = _repo(tmp_path), tmp_path / "corpus.jsonl"
+    export(str(repo), str(out))
+    full = json.loads((tmp_path / "corpus.jsonl.manifest.json").read_text())["commit"]
+    (tmp_path / "corpus.jsonl.manifest.json").unlink()
+    assert seal(str(repo), str(out), commit="HEAD")["commit"] == full
+
+
+def test_unpaired_surrogates_are_not_sealed(tmp_path):
+    repo, out = _repo(tmp_path), tmp_path / "corpus.jsonl"
+    export(str(repo), str(out))
+    lines = out.read_text(encoding="utf-8").splitlines(keepends=True)
+    out.write_text(
+        lines[0].replace('"text": "', '"text": "\\ud800', 1) + "".join(lines[1:]), encoding="utf-8"
+    )
+    with pytest.raises(SystemExit, match="surrogate"):
+        seal(str(repo), str(out))
+
+
+def test_single_part_seal_counts_logged_unreadable_files(tmp_path):
+    from tools.export_corpus import main
+
+    repo, out = _repo(tmp_path), tmp_path / "corpus.jsonl"
+    (repo / "generated_data/sources/jira/a.json").write_text('{"dataset_doc_uuid": null}')
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "no id")
+    export(str(repo), str(out))
+    main(["--seal", str(repo), str(out)])
+    manifest = json.loads((tmp_path / "corpus.jsonl.manifest.json").read_text())
+    assert (manifest["documents"], manifest["unreadable"]) == (len(NAMES) - 1, 1)

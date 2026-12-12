@@ -82,9 +82,10 @@ def to_record(path: str, raw: bytes) -> dict[str, str]:
     }
 
 
-def resolve_commit(repo: str) -> str:
+def resolve_commit(repo: str, rev: str = "HEAD") -> str:
+    """The full commit ID a revision (HEAD, a branch, a tag or an abbreviated ID) points to."""
     return subprocess.run(
-        ["git", "-C", repo, "rev-parse", "--verify", "HEAD^{commit}"],
+        ["git", "-C", repo, "rev-parse", "--verify", f"{rev}^{{commit}}"],
         capture_output=True,
         text=True,
         check=True,
@@ -304,6 +305,11 @@ def check_record(record: object) -> str:
             raise ValueError(f"field {field!r} is missing or not a string")
     if not record["doc_id"] or not record["path"]:
         raise ValueError("doc_id and path must not be empty")
+    for field in RECORD_FIELDS:
+        try:
+            record[field].encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError(f"field {field!r} isn't valid Unicode (an unpaired surrogate)") from None
     return record["path"]
 
 
@@ -320,6 +326,11 @@ def seal(repo: str, out: str, unreadable: int = 0, commit: str | None = None) ->
         with open(manifest_path, encoding="utf-8") as fh:
             manifest = json.load(fh)
     recorded = manifest.get("commit")
+    if commit is not None:
+        try:
+            commit = resolve_commit(repo, commit)
+        except subprocess.CalledProcessError:
+            raise SystemExit(f"{commit} is not a commit in {repo}") from None
     if recorded is None:
         if commit is None:
             raise SystemExit(f"{out} has no export manifest; name the commit it was exported from to seal it")
@@ -365,7 +376,8 @@ def main(argv: list[str]) -> None:
         print(f"merged {n} documents into {argv[2]}; {bad} unreadable; sealed {digest}", file=sys.stderr)
         return
     if argv[:1] == ["--seal"]:
-        sealed = seal(argv[1], argv[2], commit=argv[3] if len(argv) > 3 else None)
+        bad = len(read_lines(argv[2] + ".unreadable"))
+        sealed = seal(argv[1], argv[2], bad, commit=argv[3] if len(argv) > 3 else None)
         print(
             f"sealed {argv[2]}: {sealed['documents']} documents, {str(sealed['corpus_sha256'])[:12]}",
             file=sys.stderr,
