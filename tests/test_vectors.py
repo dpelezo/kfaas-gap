@@ -55,6 +55,16 @@ def test_long_document_windows_overlap_and_cover_every_word():
     assert covered == {f"w{i}" for i in range(500)}
 
 
+def test_a_title_that_is_a_whole_thread_is_cut_in_the_header():
+    doc = {**_doc(20), "title": " ".join(f"t{i}" for i in range(677))}
+    chunk = chunk_document(doc)[0]
+    header = chunk.header.split()
+    assert header[:2] == ["[slack]", "t0"]
+    assert header[-1] == "..."
+    assert len(header) == 1 + 30 + 1
+    assert chunk.words[:2] == ("w0", "w1")
+
+
 def test_empty_document_keeps_its_header():
     assert [c.text for c in chunk_document(_doc(0))] == ["[slack] Nebula limits"]
 

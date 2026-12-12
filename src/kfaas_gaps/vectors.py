@@ -33,6 +33,8 @@ DIMENSIONS = 384
 WINDOW_WORDS = 200
 OVERLAP_WORDS = 40
 MAX_TOKENS = 510  # the model's limit is 512, including its two special tokens
+HEADER_WORDS = 30  # some benchmark "titles" are a whole Slack thread; the header keeps the first words
+PROGRESS_EVERY = 10_000  # chunks between progress lines on stderr
 
 
 @dataclass(frozen=True)
@@ -61,10 +63,13 @@ class Chunk:
 
 
 def chunk_document(doc: dict, window: int = WINDOW_WORDS, overlap: int = OVERLAP_WORDS) -> list[Chunk]:
-    """Overlapping word windows, each led by the document's source and title."""
+    """Overlapping word windows, each led by the document's source and the first HEADER_WORDS
+    words of its title."""
     if not 0 <= overlap < window:
         raise ValueError(f"overlap must be at least 0 and below the window ({window}), got {overlap}")
-    header = f"[{doc['source']}] {doc['title']}".strip()
+    title_words = doc["title"].split()
+    title = " ".join(title_words[:HEADER_WORDS]) + (" ..." if len(title_words) > HEADER_WORDS else "")
+    header = f"[{doc['source']}] {title}".strip()
     words = doc["text"].split()
     if not words:
         return [Chunk(doc["doc_id"], doc["path"], 0, 0, header, ())]
@@ -214,10 +219,11 @@ def embed_shard(
     started = time.monotonic()
     vectors: list[np.ndarray] = []
     docs = chunks = splits = 0
+    next_report = PROGRESS_EVERY
     pending: list[Chunk] = []
 
     def flush(fh) -> None:
-        nonlocal chunks, splits
+        nonlocal chunks, splits, next_report
         if not pending:
             return
         fitted, n_splits = fit_to_tokens(pending, embedder.count_tokens)
@@ -240,6 +246,15 @@ def embed_shard(
             fh.write("\n")
         chunks += len(fitted)
         pending.clear()
+        if chunks >= next_report:
+            elapsed = time.monotonic() - started
+            print(
+                f"shard {shard}: {docs} documents, {chunks} chunks, {chunks / elapsed:.1f} chunks/s, "
+                f"{splits} token splits",
+                file=sys.stderr,
+                flush=True,
+            )
+            next_report = chunks + PROGRESS_EVERY
 
     with open(base + ".chunks.jsonl.tmp", "w", encoding="utf-8") as fh:
         for doc in shard_documents(corpus_path, shard, shards, limit):
@@ -269,6 +284,7 @@ def embed_shard(
         "window_words": WINDOW_WORDS,
         "overlap_words": OVERLAP_WORDS,
         "max_tokens": MAX_TOKENS,
+        "header_words": HEADER_WORDS,
         "corpus_sha256": file_sha256(corpus_path),
         "vectors_sha256": file_sha256(base + ".f16.npy"),
         "chunks_sha256": file_sha256(base + ".chunks.jsonl"),
