@@ -34,6 +34,7 @@ WINDOW_WORDS = 200
 OVERLAP_WORDS = 40
 MAX_TOKENS = 510  # the model's limit is 512, including its two special tokens
 HEADER_WORDS = 30  # some benchmark "titles" are a whole Slack thread; the header keeps the first words
+HEADER_CHARS = 200  # and at most this many characters, which bounds its tokens (URLs, encoded blobs)
 PROGRESS_EVERY = 10_000  # chunks between progress lines on stderr
 
 
@@ -63,14 +64,20 @@ class Chunk:
 
 
 def chunk_document(doc: dict, window: int = WINDOW_WORDS, overlap: int = OVERLAP_WORDS) -> list[Chunk]:
-    """Overlapping word windows, each led by the document's source and the first HEADER_WORDS
-    words of its title."""
+    """Overlapping word windows, each led by a short header: the source and the start of the
+    title (at most HEADER_WORDS words and HEADER_CHARS characters). A long title that isn't
+    already in the body is put at the start of the body, so none of its words are lost."""
     if not 0 <= overlap < window:
         raise ValueError(f"overlap must be at least 0 and below the window ({window}), got {overlap}")
     title_words = doc["title"].split()
-    title = " ".join(title_words[:HEADER_WORDS]) + (" ..." if len(title_words) > HEADER_WORDS else "")
-    header = f"[{doc['source']}] {title}".strip()
     words = doc["text"].split()
+    short = " ".join(title_words[:HEADER_WORDS])
+    cut = len(title_words) > HEADER_WORDS or len(short) > HEADER_CHARS
+    if cut:
+        short = short[:HEADER_CHARS] + " ..."
+        if " ".join(title_words) not in " ".join(words):
+            words = title_words + words
+    header = f"[{doc['source']}] {short}".strip()
     if not words:
         return [Chunk(doc["doc_id"], doc["path"], 0, 0, header, ())]
     chunks = []
@@ -285,6 +292,7 @@ def embed_shard(
         "overlap_words": OVERLAP_WORDS,
         "max_tokens": MAX_TOKENS,
         "header_words": HEADER_WORDS,
+        "header_chars": HEADER_CHARS,
         "corpus_sha256": file_sha256(corpus_path),
         "vectors_sha256": file_sha256(base + ".f16.npy"),
         "chunks_sha256": file_sha256(base + ".chunks.jsonl"),

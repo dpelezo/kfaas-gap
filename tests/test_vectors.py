@@ -55,14 +55,31 @@ def test_long_document_windows_overlap_and_cover_every_word():
     assert covered == {f"w{i}" for i in range(500)}
 
 
-def test_a_title_that_is_a_whole_thread_is_cut_in_the_header():
-    doc = {**_doc(20), "title": " ".join(f"t{i}" for i in range(677))}
-    chunk = chunk_document(doc)[0]
-    header = chunk.header.split()
+def test_a_long_title_already_in_the_body_is_only_cut_in_the_header():
+    body = " ".join(f"t{i}" for i in range(677))
+    doc = {**_doc(0), "title": body, "text": body}
+    chunks = chunk_document(doc)
+    header = chunks[0].header.split()
     assert header[:2] == ["[slack]", "t0"]
     assert header[-1] == "..."
     assert len(header) == 1 + 30 + 1
-    assert chunk.words[:2] == ("w0", "w1")
+    assert sum(len(c.words) for c in chunks) - 40 * (len(chunks) - 1) == 677  # body once, not twice
+
+
+def test_a_long_title_not_in_the_body_is_kept_in_the_body():
+    title = " ".join(f"t{i}" for i in range(50))
+    chunks = chunk_document({**_doc(20), "title": title})
+    words = [w for c in chunks for w in c.words]
+    assert words[:2] == ["t0", "t1"]
+    assert "t49" in words
+    assert "w19" in words
+
+
+def test_a_header_of_unbroken_strings_is_capped_in_characters():
+    url = "https://example.invalid/" + "x" * 500
+    chunk = chunk_document({**_doc(5), "title": url})[0]
+    assert len(chunk.header) <= len("[slack] ") + 200 + len(" ...")
+    assert "".join(chunk.words).startswith("https://example.invalid/")
 
 
 def test_empty_document_keeps_its_header():
