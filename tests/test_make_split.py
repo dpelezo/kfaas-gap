@@ -65,3 +65,18 @@ def test_public_order_is_not_reproducible(tmp_path):
         rows = (system / "public_questions.jsonl").read_text().splitlines()
         orders.append([json.loads(r)["question"] for r in rows])
     assert orders[0] != orders[1]
+
+
+def test_overlapping_folders_are_refused(tmp_path):
+    key, _ = _answer_key(tmp_path)
+    with pytest.raises(SystemExit, match="separate"):
+        make_split(str(key), str(key))
+    with pytest.raises(SystemExit, match="separate"):
+        make_split(str(key), str(key / "public"))
+
+
+def test_no_temp_files_are_left(tmp_path):
+    key, system = _answer_key(tmp_path)
+    make_split(str(key), str(system))
+    leftovers = [p.name for p in [*key.iterdir(), *system.iterdir()] if p.name.endswith(".tmp")]
+    assert leftovers == []

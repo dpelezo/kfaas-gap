@@ -7,9 +7,11 @@ customer side; `KeywordIndex` opens it read-only, as the gap detector would.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import re
 import sqlite3
+import unicodedata
 from dataclasses import dataclass
 
 # Words in any script, as the unicode61 tokenizer sees them (letters and digits).
@@ -70,6 +72,23 @@ _STOP = frozenset(
 
 
 def build(corpus_path: str, db_path: str, batch: int = 5000) -> int:
+    """Build the index into a temporary file and move it into place only when complete."""
+    if os.path.exists(db_path):
+        raise FileExistsError(f"{db_path} already exists; remove it to rebuild")
+    tmp = f"{db_path}.{os.getpid()}.building"
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+    try:
+        n = _build_into(corpus_path, tmp, batch)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+    os.replace(tmp, db_path)
+    return n
+
+
+def _build_into(corpus_path: str, db_path: str, batch: int) -> int:
     con = sqlite3.connect(db_path)
     con.execute("PRAGMA journal_mode=OFF")
     con.execute("PRAGMA synchronous=OFF")
@@ -105,7 +124,8 @@ def build(corpus_path: str, db_path: str, batch: int = 5000) -> int:
 
 def to_match(query: str) -> str:
     """Turn free text into an FTS5 OR query of quoted terms (no operator injection)."""
-    terms = [t for t in (m.group(0).lower() for m in _WORD.finditer(query)) if t not in _STOP]
+    text = unicodedata.normalize("NFKC", query)  # composed accents: "cafe\u0301" -> "café"
+    terms = [t for t in (m.group(0).lower() for m in _WORD.finditer(text)) if t not in _STOP]
     seen = list(dict.fromkeys(terms))
     return " OR ".join('"' + t.replace('"', "") + '"' for t in seen)
 

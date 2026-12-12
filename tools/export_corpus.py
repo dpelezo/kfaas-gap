@@ -7,12 +7,12 @@ Reads only blobs under generated_data/sources/. Writes one line per document:
   commit, and a resume against a different commit is refused.
 - Work is split into parts over the complete, stable listing, so parts can start, stop and
   resume in any order without skipping files. Run two parts on two cores:
-  `export_corpus.py REPO OUT 0 2` and `... 1 2`, then `export_corpus.py --merge OUT 2`.
+  `export_corpus.py REPO OUT 0 2` and `... 1 2`, then `export_corpus.py --merge REPO OUT 2`.
 - A resume first cuts an unfinished last line from its own part file.
 
 Usage:
   python -I tools/export_corpus.py REPO OUT [PART PARTS]
-  python -I tools/export_corpus.py --merge OUT PARTS
+  python -I tools/export_corpus.py --merge REPO OUT PARTS
 """
 
 from __future__ import annotations
@@ -84,20 +84,28 @@ def resolve_commit(repo: str) -> str:
     ).stdout.strip()
 
 
-def check_manifest(out: str, commit: str) -> None:
-    """Record the commit for a new export; refuse to resume one made from another commit."""
+def check_manifest(out: str, commit: str, parts: int) -> None:
+    """Record commit and part count for a new export (atomically, so parallel first starts are
+    safe); refuse to resume an export made from another commit or with another part count."""
     manifest = out + ".manifest.json"
-    if os.path.exists(manifest):
-        with open(manifest, encoding="utf-8") as fh:
-            recorded = json.load(fh)["commit"]
-        if recorded != commit:
-            raise SystemExit(
-                f"{out} was started from commit {recorded}, but the repo is now at {commit}; "
-                "start a new export instead of resuming"
-            )
-        return
-    with open(manifest, "w", encoding="utf-8") as fh:
-        json.dump({"commit": commit, "prefix": PREFIX}, fh)
+    tmp = f"{manifest}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"commit": commit, "parts": parts, "prefix": PREFIX}, fh)
+    try:
+        os.link(tmp, manifest)  # fails if another worker created it first
+    except FileExistsError:
+        pass
+    finally:
+        os.unlink(tmp)
+    with open(manifest, encoding="utf-8") as fh:
+        recorded = json.load(fh)
+    if recorded["commit"] != commit:
+        raise SystemExit(
+            f"{out} was started from commit {recorded['commit']}, but the repo is now at {commit}; "
+            "start a new export instead of resuming"
+        )
+    if recorded["parts"] != parts:
+        raise SystemExit(f"{out} was started with {recorded['parts']} parts; resume it with the same number")
 
 
 def list_blobs(repo: str, commit: str) -> list[tuple[str, str]]:
@@ -154,6 +162,13 @@ def cut_unfinished_line(path: str) -> int:
         return size
 
 
+def read_lines(path: str) -> set[str]:
+    if not os.path.exists(path):
+        return set()
+    with open(path, encoding="utf-8") as fh:
+        return {line.rstrip("\n") for line in fh if line.endswith("\n")}
+
+
 def exported_paths(path: str) -> set[str]:
     if not os.path.exists(path):
         return set()
@@ -168,12 +183,12 @@ def target_for(out: str, part: int, parts: int) -> str:
 def export(repo: str, out: str, part: int = 0, parts: int = 1) -> tuple[int, int]:
     """Export one part. Returns (exported now, unreadable)."""
     commit = resolve_commit(repo)
-    check_manifest(out, commit)
+    check_manifest(out, commit, parts)
     target = target_for(out, part, parts)
     removed = cut_unfinished_line(target)
     if removed:
         print(f"cut an unfinished last line ({removed} bytes) from {target}", file=sys.stderr)
-    done = exported_paths(target)
+    done = exported_paths(target) | read_lines(target + ".unreadable")
     todo = [
         (p, oid)
         for p, oid in part_of(list_blobs(repo, commit), part, parts)
@@ -189,8 +204,9 @@ def export(repo: str, out: str, part: int = 0, parts: int = 1) -> tuple[int, int
     if proc.stdin is None or proc.stdout is None:
         raise RuntimeError("could not open pipes to git cat-file")
     bad = 0
+    unreadable_log = target + ".unreadable"
     try:
-        with open(target, "a", encoding="utf-8") as fh:
+        with open(target, "a", encoding="utf-8") as fh, open(unreadable_log, "a", encoding="utf-8") as bad_fh:
             for i, (path, oid) in enumerate(todo):
                 proc.stdin.write(f"{oid}\n".encode())
                 proc.stdin.flush()
@@ -203,6 +219,7 @@ def export(repo: str, out: str, part: int = 0, parts: int = 1) -> tuple[int, int
                     fh.write(json.dumps(to_record(path, body), ensure_ascii=False) + "\n")
                 except (ValueError, KeyError):
                     bad += 1
+                    bad_fh.write(path.removeprefix(PREFIX) + "\n")
                 if i % 50000 == 0:
                     print(i, file=sys.stderr, flush=True)
     finally:
@@ -211,31 +228,49 @@ def export(repo: str, out: str, part: int = 0, parts: int = 1) -> tuple[int, int
     return len(todo) - bad, bad
 
 
-def merge(out: str, parts: int) -> int:
-    """Join part files into OUT, refusing if a part is unfinished or a path appears twice."""
+def merge(repo: str, out: str, parts: int) -> tuple[int, int]:
+    """Join part files into OUT. Refuses unless every file of the recorded commit is in its
+    part exactly once, either exported or listed as unreadable. Returns (documents, unreadable)."""
     if os.path.exists(out):
         raise SystemExit(f"{out} already exists; refusing to merge over it")
+    with open(out + ".manifest.json", encoding="utf-8") as fh:
+        manifest = json.load(fh)
+    if manifest["parts"] != parts:
+        raise SystemExit(f"{out} was exported in {manifest['parts']} parts, not {parts}")
+    listing = list_blobs(repo, manifest["commit"])
     seen: set[str] = set()
+    unreadable = 0
     with open(out + ".tmp", "w", encoding="utf-8") as dst:
         for part in range(parts):
             src = target_for(out, part, parts)
+            expected = {p.removeprefix(PREFIX) for p, _ in part_of(listing, part, parts)}
+            got: set[str] = set()
             with open(src, encoding="utf-8") as fh:
                 for line in fh:
                     if not line.endswith("\n"):
                         raise SystemExit(f"{src} ends with an unfinished line; resume that part first")
                     path = json.loads(line)["path"]
-                    if path in seen:
-                        raise SystemExit(f"{path} appears in more than one part")
-                    seen.add(path)
+                    if path in seen or path in got:
+                        raise SystemExit(f"{path} appears more than once")
+                    got.add(path)
                     dst.write(line)
+            bad = read_lines(src + ".unreadable")
+            unreadable += len(bad)
+            missing = expected - got - bad
+            if missing or (got | bad) - expected:
+                raise SystemExit(
+                    f"{src} doesn't match its slice: {len(missing)} missing, "
+                    f"{len((got | bad) - expected)} unexpected; resume that part first"
+                )
+            seen |= got
     os.replace(out + ".tmp", out)
-    return len(seen)
+    return len(seen), unreadable
 
 
 def main(argv: list[str]) -> None:
     if argv[:1] == ["--merge"]:
-        n = merge(argv[1], int(argv[2]))
-        print(f"merged {n} documents into {argv[1]}", file=sys.stderr)
+        n, bad = merge(argv[1], argv[2], int(argv[3]))
+        print(f"merged {n} documents into {argv[2]}; {bad} unreadable", file=sys.stderr)
         return
     repo, out, *rest = argv
     nums = [int(a) for a in rest[:2]]

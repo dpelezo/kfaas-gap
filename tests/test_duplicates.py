@@ -76,3 +76,21 @@ def test_pairs_record_paths(binary, tmp_path):
     pair = json.loads(out.read_text())
     assert {pair["a_path"], pair["b_path"]} == {"jira/a.json", "confluence/b.json"}
     assert summary["groups"] == 1
+    assert json.loads((tmp_path / "pairs.jsonl.summary.json").read_text()) == summary
+    assert not (tmp_path / "pairs.jsonl.tmp").exists()
+
+
+def test_a_short_signature_stream_is_refused(tmp_path):
+    import json
+
+    from kfaas_gaps.duplicates import run
+
+    fake = tmp_path / "fake-minhash"
+    fake.write_text("#!/bin/sh\ncat > /dev/null\nhead -c 512 /dev/zero\n")  # one row for two documents
+    fake.chmod(0o755)
+    corpus = tmp_path / "c.jsonl"
+    rows = [{"doc_id": str(i), "path": f"p/{i}", "source": "s", "title": "", "text": BASE} for i in range(2)]
+    corpus.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    with pytest.raises(RuntimeError, match="1 signatures for 2 documents"):
+        run(str(corpus), str(fake), str(tmp_path / "pairs.jsonl"))
+    assert not (tmp_path / "pairs.jsonl.summary.json").exists()

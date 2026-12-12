@@ -146,3 +146,29 @@ def test_text_lookup_uses_the_key_index(tmp_path):
         "EXPLAIN QUERY PLAN SELECT doc_rowid FROM doc_keys WHERE doc_id = ?", ("d1",)
     ).fetchall()
     assert any("doc_keys_by_id" in str(row) for row in plan)
+
+
+def test_decomposed_accents_match_composed_text():
+    assert to_match("cafe\u0301teria") == '"caféteria"'
+
+
+def test_a_failed_build_leaves_nothing_behind(tmp_path):
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text("not json\n")
+    db = tmp_path / "idx.sqlite"
+    with pytest.raises(json.JSONDecodeError):
+        build(str(bad), str(db))
+    assert list(tmp_path.iterdir()) == [bad]
+    good = tmp_path / "good.jsonl"
+    good.write_text(
+        json.dumps({"doc_id": "a", "source": "s", "path": "s/a", "date": "", "title": "", "text": "x"}) + "\n"
+    )
+    assert build(str(good), str(db)) == 1
+
+
+def test_building_over_an_existing_index_is_refused(tmp_path):
+    idx_dir = tmp_path / "a"
+    idx_dir.mkdir()
+    _corpus(idx_dir)
+    with pytest.raises(FileExistsError, match="already exists"):
+        build(str(idx_dir / "corpus.jsonl"), str(idx_dir / "idx.sqlite"))

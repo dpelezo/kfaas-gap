@@ -54,5 +54,7 @@ int main(void) {
         fwrite(sig, sizeof(uint32_t), K, stdout);
     }
     free(line); free(starts); free(lens);
+    if (ferror(stdin)) { fprintf(stderr, "minhash: read error on stdin\n"); return 2; }
+    if (fflush(stdout) != 0 || ferror(stdout)) { fprintf(stderr, "minhash: write error\n"); return 3; }
     return 0;
 }

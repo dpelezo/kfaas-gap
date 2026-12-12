@@ -45,7 +45,14 @@ def _write_json_lines(path: str, items: list[dict]) -> None:
             fh.write(json.dumps(item, ensure_ascii=False) + "\n")
 
 
+def _separate(answer_key_dir: str, system_dir: str) -> None:
+    key, system = os.path.realpath(answer_key_dir), os.path.realpath(system_dir)
+    if key == system or key.startswith(system + os.sep) or system.startswith(key + os.sep):
+        raise SystemExit("the answer-key and system folders must be separate, not the same or nested")
+
+
 def make_split(answer_key_dir: str, system_dir: str) -> dict[str, dict]:
+    _separate(answer_key_dir, system_dir)
     split_path = f"{answer_key_dir}/split.json"
     public_path = f"{system_dir}/public_questions.jsonl"
     if os.path.exists(split_path):
@@ -64,11 +71,21 @@ def make_split(answer_key_dir: str, system_dir: str) -> dict[str, dict]:
         qid = row["question_id"]
         mapping[opaque] = {"question_id": qid, "question_type": row["question_type"], "split": split[qid]}
         public.append({"id": opaque, "question": row["question"], "split": split[qid]})
-    _write_json_lines(public_path + ".tmp", public)
-    with open(split_path + ".tmp", "w", encoding="utf-8") as fh:
-        json.dump({"seed": SEED, "tuning_share": TUNING_SHARE, "questions": mapping}, fh, indent=1)
-    os.replace(public_path + ".tmp", public_path)
-    os.replace(split_path + ".tmp", split_path)
+    run = secrets.token_hex(4)  # unique temp names, so two runs never share a file
+    public_tmp, split_tmp = f"{public_path}.{run}.tmp", f"{split_path}.{run}.tmp"
+    try:
+        _write_json_lines(public_tmp, public)
+        with open(split_tmp, "w", encoding="utf-8") as fh:
+            json.dump({"seed": SEED, "tuning_share": TUNING_SHARE, "questions": mapping}, fh, indent=1)
+        try:
+            os.link(split_tmp, split_path)  # atomic: only one run can create the marker
+        except FileExistsError:
+            raise SystemExit("another run made the split first; the split is made once") from None
+        os.replace(public_tmp, public_path)
+    finally:
+        for tmp in (public_tmp, split_tmp):
+            if os.path.exists(tmp):
+                os.unlink(tmp)
     return mapping
 
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
 import subprocess
 import threading
@@ -105,6 +106,9 @@ def groups(sig: np.ndarray, threshold: float = 0.5, **kw):
 
 
 def run(corpus_path: str, binary: str, out_path: str, threshold: float = 0.5) -> dict:
+    """Write near-duplicate pairs to out_path and a summary to out_path + '.summary.json'."""
+    if os.path.exists(out_path + ".summary.json"):
+        os.unlink(out_path + ".summary.json")
     ids: list[str] = []
     paths: list[str] = []
     sources: list[str] = []
@@ -119,8 +123,10 @@ def run(corpus_path: str, binary: str, out_path: str, threshold: float = 0.5) ->
                 yield f"{d['title']}\n{d['text']}"
 
     sig = signatures(texts(), binary)
+    if len(sig) != len(ids):
+        raise RuntimeError(f"{binary} returned {len(sig)} signatures for {len(ids)} documents")
     found, kept, n_candidates, skipped = groups(sig, threshold=threshold)
-    with open(out_path, "w", encoding="utf-8") as fh:
+    with open(out_path + ".tmp", "w", encoding="utf-8") as fh:
         for i, j, sim in sorted(kept, key=lambda t: -t[2]):
             fh.write(
                 json.dumps(
@@ -135,15 +141,22 @@ def run(corpus_path: str, binary: str, out_path: str, threshold: float = 0.5) ->
                 )
                 + "\n"
             )
+    os.replace(out_path + ".tmp", out_path)
     in_groups = sum(len(g) for g in found)
-    return {
+    summary = {
         "documents": len(ids),
         "short_or_empty": int(np.sum(sig[:, 0] == 0xFFFFFFFF)),
         "candidate_pairs": n_candidates,
         "pairs_kept": len(kept),
         "groups": len(found),
         "documents_in_groups": in_groups,
-        "removable_if_one_kept": in_groups - len(found),
+        # An upper bound: groups are linked pair by pair, so the ends of a long chain may not
+        # be similar enough to each other for one copy to stand in for all.
+        "beyond_one_per_group_upper_bound": in_groups - len(found),
         "skipped_large_buckets": skipped,
         "threshold": threshold,
     }
+    # Written last: a pairs file without its summary is an unfinished run.
+    with open(out_path + ".summary.json", "w", encoding="utf-8") as fh:
+        json.dump(summary, fh, indent=1)
+    return summary
