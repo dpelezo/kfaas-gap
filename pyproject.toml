@@ -9,6 +9,11 @@ dependencies = [
     "numpy>=2.2",
 ]
 
+[project.optional-dependencies]
+vectors = [
+    "fastembed>=0.7",
+]
+
 [dependency-groups]
 dev = [
     "pyright>=1.1.414",

@@ -1,0 +1,185 @@
+name: vectors
+
+# Builds the dense vector index of the EnterpriseRAG-Bench corpus with a small local model
+# (BAAI/bge-small-en-v1.5 through fastembed, CPU only). Free: no API calls. On demand only.
+# Use `limit` for a timing sample before a full run (for example 5000 documents, 2 shards):
+# the sample is evenly spaced across the whole corpus, so every source is in it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: "Parallel embedding jobs (1 to 32)"
+        default: "8"
+      limit:
+        description: "Only the first N corpus documents (0 = the full corpus)"
+        default: "0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vectors
+  cancel-in-progress: false
+
+env:
+  BENCHMARK_REPO: https://github.com/onyx-dot-app/EnterpriseRAG-Bench
+  BENCHMARK_COMMIT: d36685e273713975ee20299bbf1ab64165575b3c
+
+jobs:
+  corpus:
+    name: export and seal the corpus
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check inputs and plan the shards
+        id: plan
+        env:
+          SHARDS: ${{ inputs.shards }}
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          python3 - <<'EOF'
+          import json, os
+          shards, limit = os.environ["SHARDS"], os.environ["LIMIT"]
+          if not (shards.isdigit() and 1 <= int(shards) <= 32):
+              raise SystemExit(f"shards must be a whole number from 1 to 32, got {shards!r}")
+          if not limit.isdigit():
+              raise SystemExit(f"limit must be a whole number (0 = full corpus), got {limit!r}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"shards={json.dumps(list(range(int(shards))))}\n")
+          EOF
+      - name: Fetch the benchmark at the pinned commit (no checkout of its files)
+        run: |
+          git init -q bench-src
+          git -C bench-src fetch -q --depth 1 "$BENCHMARK_REPO" "$BENCHMARK_COMMIT"
+          git -C bench-src update-ref --no-deref HEAD FETCH_HEAD
+          test "$(git -C bench-src rev-parse HEAD)" = "$BENCHMARK_COMMIT"
+      - name: Export in two parts, then merge and seal
+        run: |
+          mkdir -p data
+          python3 -I tools/export_corpus.py bench-src data/corpus.jsonl 0 2 & p0=$!
+          python3 -I tools/export_corpus.py bench-src data/corpus.jsonl 1 2 & p1=$!
+          wait "$p0"
+          wait "$p1"
+          python3 -I tools/export_corpus.py --merge bench-src data/corpus.jsonl 2
+          echo "=== BEGIN data/corpus.jsonl.manifest.json"
+          cat data/corpus.jsonl.manifest.json
+          echo "=== END"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: corpus
+          path: |
+            data/corpus.jsonl
+            data/corpus.jsonl.manifest.json
+          retention-days: 90
+          if-no-files-found: error
+
+  embed:
+    name: embed shard ${{ matrix.shard }}
+    needs: corpus
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.corpus.outputs.shards) }}
+    env:
+      FASTEMBED_CACHE_PATH: /home/runner/.cache/fastembed
+      PYTHONPATH: src
+      SHARD: ${{ matrix.shard }}
+      SHARDS: ${{ inputs.shards }}
+      LIMIT: ${{ inputs.limit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install (fails if uv.lock is out of date)
+        run: uv sync --locked --all-extras --python 3.12
+      - name: Cache the embedding model
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /home/runner/.cache/fastembed
+          key: fastembed-bge-small-en-v1.5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: corpus
+          path: data
+      - name: Embed this shard
+        run: |
+          uv run python -m kfaas_gaps.vectors data/corpus.jsonl vectors \
+            --shard "$SHARD" --shards "$SHARDS" --limit "$LIMIT"
+          echo "=== BEGIN vectors/shard-$SHARD.summary.json"
+          cat "vectors/shard-$SHARD.summary.json"
+          echo "=== END"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vectors-shard-${{ matrix.shard }}
+          path: |
+            vectors/shard-${{ matrix.shard }}.f16.npy
+            vectors/shard-${{ matrix.shard }}.chunks.jsonl
+            vectors/shard-${{ matrix.shard }}.summary.json
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vectors-summary-${{ matrix.shard }}
+          path: vectors/shard-${{ matrix.shard }}.summary.json
+          retention-days: 90
+          if-no-files-found: error
+
+  check:
+    name: check every shard finished on the same corpus
+    needs: embed
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SHARDS: ${{ inputs.shards }}
+      LIMIT: ${{ inputs.limit }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: vectors-summary-*
+          path: summaries
+          merge-multiple: true
+      - name: Totals
+        run: |
+          python3 - <<'EOF'
+          import glob, json, os
+          shards, limit = int(os.environ["SHARDS"]), int(os.environ["LIMIT"])
+          rows = [json.load(open(p)) for p in sorted(glob.glob("summaries/shard-*.summary.json"))]
+          if sorted(r["shard"] for r in rows) != list(range(shards)):
+              raise SystemExit(f"expected summaries for shards 0..{shards - 1}, got {[r['shard'] for r in rows]}")
+          corpora = {r["corpus_sha256"] for r in rows}
+          if len(corpora) != 1:
+              raise SystemExit(f"shards read different corpora: {sorted(corpora)}")
+          models = {r["model_sha256"] for r in rows}
+          if len(models) != 1:
+              raise SystemExit(f"shards used different model files: {sorted(models)}")
+          totals = {
+              "shards": shards,
+              "limit": limit,
+              "documents": sum(r["documents"] for r in rows),
+              "chunks": sum(r["chunks"] for r in rows),
+              "token_splits": sum(r["token_splits"] for r in rows),
+              "slowest_shard_seconds": max(r["seconds"] for r in rows),
+              "total_cpu_seconds": round(sum(r["seconds"] for r in rows), 1),
+              "chunks_per_second_per_job": round(sum(r["chunks"] for r in rows) / sum(r["seconds"] for r in rows), 1),
+              "corpus_sha256": corpora.pop(),
+              "model": rows[0]["model"],
+              "model_sha256": models.pop(),
+          }
+          if limit == 0 and totals["documents"] != 511_962:
+              raise SystemExit(f"a full run must cover 511,962 documents, got {totals['documents']}")
+          print("=== BEGIN vectors totals")
+          print(json.dumps(totals, indent=1))
+          print("=== END")
+          EOF

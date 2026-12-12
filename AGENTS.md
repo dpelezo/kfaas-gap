@@ -27,7 +27,7 @@ The data tools in `tools/` and `bench/` are run by one trusted operator, on thei
 - No new dependency, and no upgrade, without asking. `uv.lock` is committed. Pin GitHub Actions by commit SHA with the version in a comment, copied from an existing workflow or resolved from the tag, never from memory.
 - Never print, log or commit secrets. Test keys are obviously fake.
 - Unit tests never call the network or a paid model.
-- Paid runs (model calls, embeddings) need the owner's go-ahead, run only on demand (`workflow_dispatch`) with a token budget, and have their pass condition written down before the run. A miss is recorded as a miss: never re-run until it passes, never move the bar afterwards.
+- Paid runs (model calls, and embeddings through an API) need the owner's go-ahead, run only on demand (`workflow_dispatch`) with a token budget, and have their pass condition written down before the run. A miss is recorded as a miss: never re-run until it passes, never move the bar afterwards.
 - Report every score with its 95% interval and the count it comes from.
 - Every pull request gets an independent review (Qodo). Fix or answer each finding before calling it ready. Merges happen when the owner says so.
 
@@ -39,7 +39,8 @@ The data tools in `tools/` and `bench/` are run by one trusted operator, on thei
 
 ## Project facts
 
-- Python 3.11+, managed with uv. Runtime dependency: numpy.
+- Python 3.11+, managed with uv. Runtime dependency: numpy. Optional extra `vectors`: fastembed (local embeddings on CPU); install with `uv sync --all-extras`.
 - `src/kfaas_gaps/native/minhash.c` is compiled with `gcc -O3 -march=native -o minhash src/kfaas_gaps/native/minhash.c`.
+- Dense vectors are built in CI by `.github/workflows/vectors.yml` (on demand, free: a local model, no API), because the model downloads from HuggingFace. Vectors stay in CI as artifacts (90 days); anything that needs them (vector retrieval, T3) runs in CI too. Local work uses the keyword index.
 - Scorer scripts run from the repo root as modules, for example `uv run python -m bench.scorer.score_t6 ANSWER_KEY_DIR PAIRS_FILE`.
 - Data tools write to a temporary name and rename when complete; a missing summary or manifest means an unfinished run, which scorers refuse. Scorers also refuse a run over less than the full corpus, or files from different runs.
