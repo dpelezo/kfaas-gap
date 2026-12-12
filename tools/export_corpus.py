@@ -13,7 +13,8 @@ Reads only blobs under generated_data/sources/. Writes one line per document:
 Usage:
   python -I tools/export_corpus.py REPO OUT [PART PARTS]
   python -I tools/export_corpus.py --merge REPO OUT PARTS   (merges, then seals)
-  python -I tools/export_corpus.py --seal REPO OUT          (seals a single-part export)
+  python -I tools/export_corpus.py --seal REPO OUT [COMMIT] (seals a single-part export; COMMIT
+                                                             only for a corpus without its manifest)
 """
 
 from __future__ import annotations
@@ -57,6 +58,8 @@ def to_record(path: str, raw: bytes) -> dict[str, str]:
     doc = json.loads(raw)
     if not isinstance(doc, dict):
         raise ValueError(f"expected a JSON object, got {type(doc).__name__}")
+    if not isinstance(doc.get("dataset_doc_uuid"), str) or not doc["dataset_doc_uuid"]:
+        raise ValueError("dataset_doc_uuid is missing, empty or not a string")
     title = str(doc.get(doc.get("title_field_name", ""), "") or "")
     parts: list[str] = []
     for field in as_list(doc.get("content_field_names", "[]")):
@@ -289,23 +292,51 @@ def file_sha256(path: str) -> str:
     return digest.hexdigest()
 
 
-def seal(repo: str, out: str, unreadable: int = 0) -> dict[str, object]:
-    """Check that OUT holds every file of the repo's commit exactly once (unreadable ones
-    aside), then record its document count and content hash in OUT.manifest.json. Scorers
-    accept only a corpus whose hash matches a sealed manifest."""
+RECORD_FIELDS = ("doc_id", "source", "path", "title", "text", "date")
+
+
+def check_record(record: object) -> str:
+    """A corpus record's path, after checking every field the index and scorers rely on."""
+    if not isinstance(record, dict):
+        raise ValueError("record is not a JSON object")
+    for field in RECORD_FIELDS:
+        if not isinstance(record.get(field), str):
+            raise ValueError(f"field {field!r} is missing or not a string")
+    if not record["doc_id"] or not record["path"]:
+        raise ValueError("doc_id and path must not be empty")
+    return record["path"]
+
+
+def seal(repo: str, out: str, unreadable: int = 0, commit: str | None = None) -> dict[str, object]:
+    """Check that OUT holds every file of the export's commit exactly once (unreadable ones
+    aside) and that every record is well-formed, then record its document count and content
+    hash in OUT.manifest.json. Scorers accept only a corpus whose hash matches a sealed manifest.
+
+    The commit comes from the export's manifest. A corpus without one can be sealed only by
+    naming its commit explicitly; the manifest then says so."""
     manifest_path = out + ".manifest.json"
     manifest: dict[str, object] = {"prefix": PREFIX}
     if os.path.exists(manifest_path):
         with open(manifest_path, encoding="utf-8") as fh:
             manifest = json.load(fh)
-    commit = str(manifest.get("commit") or resolve_commit(repo))
+    recorded = manifest.get("commit")
+    if recorded is None:
+        if commit is None:
+            raise SystemExit(f"{out} has no export manifest; name the commit it was exported from to seal it")
+        manifest["sealed_without_export_manifest"] = True
+    elif commit is not None and commit != recorded:
+        raise SystemExit(f"{out} was exported from {recorded}, not {commit}")
+    commit = str(recorded or commit)
     expected = {p.removeprefix(PREFIX) for p, _ in list_blobs(repo, commit)}
     seen: list[str] = []
     with open(out, encoding="utf-8") as fh:
-        for line in fh:
+        for n, line in enumerate(fh, 1):
             if not line.endswith("\n"):
                 raise SystemExit(f"{out} ends with an unfinished line")
-            seen.append(json.loads(line)["path"])
+            try:
+                seen.append(check_record(json.loads(line)))
+            except ValueError as err:
+                raise SystemExit(f"{out} line {n}: {err}") from None
     if len(set(seen)) != len(seen):
         raise SystemExit(f"{out} lists {len(seen) - len(set(seen))} files more than once")
     missing, extra = expected - set(seen), set(seen) - expected
@@ -334,7 +365,7 @@ def main(argv: list[str]) -> None:
         print(f"merged {n} documents into {argv[2]}; {bad} unreadable; sealed {digest}", file=sys.stderr)
         return
     if argv[:1] == ["--seal"]:
-        sealed = seal(argv[1], argv[2])
+        sealed = seal(argv[1], argv[2], commit=argv[3] if len(argv) > 3 else None)
         print(
             f"sealed {argv[2]}: {sealed['documents']} documents, {str(sealed['corpus_sha256'])[:12]}",
             file=sys.stderr,

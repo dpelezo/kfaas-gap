@@ -43,7 +43,7 @@ def test_missing_content_field_is_skipped():
 def test_unreadable_documents_raise():
     with pytest.raises(json.JSONDecodeError):
         to_record("generated_data/sources/jira/a.json", b"not json")
-    with pytest.raises(KeyError):
+    with pytest.raises(ValueError, match="dataset_doc_uuid"):
         to_record("generated_data/sources/jira/a.json", _raw(title_field_name="t"))
 
 
@@ -212,3 +212,39 @@ def test_seal_refuses_an_incomplete_corpus(tmp_path):
     out.write_text("".join(lines[:-1]), encoding="utf-8")
     with pytest.raises(SystemExit, match="1 missing"):
         seal(str(repo), str(out))
+
+
+def test_a_corpus_without_its_manifest_needs_an_explicit_commit(tmp_path):
+    repo, out = _repo(tmp_path), tmp_path / "corpus.jsonl"
+    export(str(repo), str(out))
+    commit = json.loads((tmp_path / "corpus.jsonl.manifest.json").read_text())["commit"]
+    (tmp_path / "corpus.jsonl.manifest.json").unlink()
+    with pytest.raises(SystemExit, match="name the commit"):
+        seal(str(repo), str(out))
+    manifest = seal(str(repo), str(out), commit=commit)
+    assert manifest["sealed_without_export_manifest"] is True
+    assert manifest["commit"] == commit
+
+
+def test_a_named_commit_must_match_the_export(tmp_path):
+    repo, out = _repo(tmp_path), tmp_path / "corpus.jsonl"
+    export(str(repo), str(out))
+    with pytest.raises(SystemExit, match="was exported from"):
+        seal(str(repo), str(out), commit="0" * 40)
+
+
+def test_malformed_records_are_not_sealed(tmp_path):
+    repo, out = _repo(tmp_path), tmp_path / "corpus.jsonl"
+    export(str(repo), str(out))
+    lines = out.read_text(encoding="utf-8").splitlines(keepends=True)
+    bad = json.loads(lines[0])
+    bad["doc_id"] = None
+    out.write_text(json.dumps(bad) + "\n" + "".join(lines[1:]), encoding="utf-8")
+    with pytest.raises(SystemExit, match="line 1: field 'doc_id'"):
+        seal(str(repo), str(out))
+
+
+def test_documents_without_an_id_are_unreadable():
+    raw = _raw(dataset_doc_uuid=None, title_field_name="t", t="x", content_field_names=["t"])
+    with pytest.raises(ValueError, match="dataset_doc_uuid"):
+        to_record("generated_data/sources/jira/a.json", raw)
