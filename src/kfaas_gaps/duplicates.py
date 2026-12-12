@@ -9,6 +9,7 @@ each pair is kept if its estimated Jaccard similarity of word 5-grams is at leas
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -142,6 +143,8 @@ def run(corpus_path: str, binary: str, out_path: str, threshold: float = 0.5) ->
                 + "\n"
             )
     os.replace(out_path + ".tmp", out_path)
+    with open(out_path, "rb") as fh:
+        pairs_sha256 = hashlib.sha256(fh.read()).hexdigest()
     in_groups = sum(len(g) for g in found)
     summary = {
         "documents": len(ids),
@@ -155,6 +158,8 @@ def run(corpus_path: str, binary: str, out_path: str, threshold: float = 0.5) ->
         "beyond_one_per_group_upper_bound": in_groups - len(found),
         "skipped_large_buckets": skipped,
         "threshold": threshold,
+        "corpus": os.path.abspath(corpus_path),
+        "pairs_sha256": pairs_sha256,
     }
     # Written last: a pairs file without its summary is an unfinished run.
     with open(out_path + ".summary.json", "w", encoding="utf-8") as fh:

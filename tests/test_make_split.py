@@ -80,3 +80,32 @@ def test_no_temp_files_are_left(tmp_path):
     make_split(str(key), str(system))
     leftovers = [p.name for p in [*key.iterdir(), *system.iterdir()] if p.name.endswith(".tmp")]
     assert leftovers == []
+
+
+def test_a_running_split_blocks_a_second_one(tmp_path):
+    key, system = _answer_key(tmp_path)
+    (key / "split.lock").write_text("")
+    with pytest.raises(SystemExit, match="another split is running"):
+        make_split(str(key), str(system))
+    assert not (key / "split.json").exists()
+
+
+def test_publish_failure_before_the_marker_can_be_retried(tmp_path, monkeypatch):
+    import os
+
+    key, system = _answer_key(tmp_path)
+    real_replace = os.replace
+
+    def fail_on_marker(src, dst):
+        if str(dst).endswith("split.json"):
+            raise OSError("disk full")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", fail_on_marker)
+    with pytest.raises(OSError, match="disk full"):
+        make_split(str(key), str(system))
+    monkeypatch.setattr(os, "replace", real_replace)
+    assert not (key / "split.json").exists()
+    assert not (key / "split.lock").exists()
+    make_split(str(key), str(system))
+    assert (key / "split.json").exists()

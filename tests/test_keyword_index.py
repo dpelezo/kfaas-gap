@@ -172,3 +172,35 @@ def test_building_over_an_existing_index_is_refused(tmp_path):
     _corpus(idx_dir)
     with pytest.raises(FileExistsError, match="already exists"):
         build(str(idx_dir / "corpus.jsonl"), str(idx_dir / "idx.sqlite"))
+
+
+def test_compatibility_characters_match_both_ways(tmp_path):
+    doc = {"doc_id": "o", "source": "s", "path": "s/o", "date": "", "title": "", "text": "the o\ufb03ce move"}
+    p = tmp_path / "corpus.jsonl"
+    p.write_text(json.dumps(doc) + "\n")
+    build(str(p), str(tmp_path / "i.sqlite"))
+    idx = KeywordIndex(str(tmp_path / "i.sqlite"))
+    assert [h.doc_id for h in idx.search("o\ufb03ce")] == ["o"]
+    assert [h.doc_id for h in idx.search("office")] == ["o"]
+
+
+def test_a_build_finishing_second_does_not_replace_the_first(tmp_path, monkeypatch):
+    import kfaas_gaps.keyword_index as ki
+
+    good = tmp_path / "good.jsonl"
+    good.write_text(
+        json.dumps({"doc_id": "a", "source": "s", "path": "s/a", "date": "", "title": "", "text": "x"}) + "\n"
+    )
+    db = tmp_path / "idx.sqlite"
+    real = ki._build_into
+
+    def other_build_wins(corpus, tmp, batch):
+        n = real(corpus, tmp, batch)
+        db.write_bytes(b"first build's index")
+        return n
+
+    monkeypatch.setattr(ki, "_build_into", other_build_wins)
+    with pytest.raises(FileExistsError, match="another build"):
+        build(str(good), str(db))
+    assert db.read_bytes() == b"first build's index"
+    assert [p.name for p in tmp_path.iterdir() if "building" in p.name] == []

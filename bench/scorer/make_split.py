@@ -52,40 +52,49 @@ def _separate(answer_key_dir: str, system_dir: str) -> None:
 
 
 def make_split(answer_key_dir: str, system_dir: str) -> dict[str, dict]:
+    """Make the split once. A lock file keeps two runs apart; the public file is published
+    first and split.json (the marker) last, so any failure before the marker can be retried."""
     _separate(answer_key_dir, system_dir)
     split_path = f"{answer_key_dir}/split.json"
     public_path = f"{system_dir}/public_questions.jsonl"
-    if os.path.exists(split_path):
-        raise SystemExit("split.json already exists; the split is made once and never remade")
-    with open(f"{answer_key_dir}/questions.jsonl", encoding="utf-8") as fh:
-        rows = [json.loads(line) for line in fh]
-    split = assign_split(rows)
-    order = list(rows)
-    secrets.SystemRandom().shuffle(order)
-    mapping: dict[str, dict] = {}
-    public: list[dict] = []
-    for row in order:
-        opaque = "q_" + secrets.token_hex(6)
-        while opaque in mapping:
-            opaque = "q_" + secrets.token_hex(6)
-        qid = row["question_id"]
-        mapping[opaque] = {"question_id": qid, "question_type": row["question_type"], "split": split[qid]}
-        public.append({"id": opaque, "question": row["question"], "split": split[qid]})
-    run = secrets.token_hex(4)  # unique temp names, so two runs never share a file
-    public_tmp, split_tmp = f"{public_path}.{run}.tmp", f"{split_path}.{run}.tmp"
+    lock = f"{answer_key_dir}/split.lock"
     try:
-        _write_json_lines(public_tmp, public)
-        with open(split_tmp, "w", encoding="utf-8") as fh:
-            json.dump({"seed": SEED, "tuning_share": TUNING_SHARE, "questions": mapping}, fh, indent=1)
+        lock_fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        raise SystemExit(
+            f"{lock} exists: another split is running, or one crashed (then delete the lock)"
+        ) from None
+    try:
+        if os.path.exists(split_path):
+            raise SystemExit("split.json already exists; the split is made once and never remade")
+        with open(f"{answer_key_dir}/questions.jsonl", encoding="utf-8") as fh:
+            rows = [json.loads(line) for line in fh]
+        split = assign_split(rows)
+        order = list(rows)
+        secrets.SystemRandom().shuffle(order)
+        mapping: dict[str, dict] = {}
+        public: list[dict] = []
+        for row in order:
+            opaque = "q_" + secrets.token_hex(6)
+            while opaque in mapping:
+                opaque = "q_" + secrets.token_hex(6)
+            qid = row["question_id"]
+            mapping[opaque] = {"question_id": qid, "question_type": row["question_type"], "split": split[qid]}
+            public.append({"id": opaque, "question": row["question"], "split": split[qid]})
+        public_tmp, split_tmp = f"{public_path}.tmp", f"{split_path}.tmp"
         try:
-            os.link(split_tmp, split_path)  # atomic: only one run can create the marker
-        except FileExistsError:
-            raise SystemExit("another run made the split first; the split is made once") from None
-        os.replace(public_tmp, public_path)
+            _write_json_lines(public_tmp, public)
+            with open(split_tmp, "w", encoding="utf-8") as fh:
+                json.dump({"seed": SEED, "tuning_share": TUNING_SHARE, "questions": mapping}, fh, indent=1)
+            os.replace(public_tmp, public_path)
+            os.replace(split_tmp, split_path)  # the marker, last
+        finally:
+            for tmp in (public_tmp, split_tmp):
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
     finally:
-        for tmp in (public_tmp, split_tmp):
-            if os.path.exists(tmp):
-                os.unlink(tmp)
+        os.close(lock_fd)
+        os.unlink(lock)
     return mapping
 
 

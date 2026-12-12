@@ -11,6 +11,7 @@ Run from the repo root: python -m bench.scorer.score_t6 ANSWER_KEY_DIR PAIRS_FIL
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from collections import defaultdict
@@ -18,12 +19,25 @@ from collections import defaultdict
 from bench.scorer.stats import fmt
 
 EXPECTED_QUESTIONS = 20
+EXPECTED_DOCUMENTS = 511_962  # the full EnterpriseRAG-Bench corpus
 BAR = 16
+SPLITS = ("tuning", "held_out")
 
 
 def read_jsonl(path):
     with open(path, encoding="utf-8") as fh:
         return [json.loads(line) for line in fh]
+
+
+def check_summary(summary, pairs_sha256, n_pairs, pairs_path, expected_documents=EXPECTED_DOCUMENTS):
+    """Only a finished duplicate run over the full corpus, with this exact pairs file, is scored."""
+    if summary.get("pairs_sha256") != pairs_sha256 or summary.get("pairs_kept") != n_pairs:
+        raise SystemExit(f"{pairs_path} doesn't match its summary (a pairs file from another run?)")
+    if summary.get("documents") != expected_documents:
+        raise SystemExit(
+            f"the duplicate run covered {summary.get('documents')} documents, not the full corpus "
+            f"of {expected_documents}"
+        )
 
 
 def score(questions, splits, pairs):
@@ -49,6 +63,9 @@ def score(questions, splits, pairs):
             f"expected {EXPECTED_QUESTIONS} distinct Conflicting questions, "
             f"found {len(conflicting)} rows with {len(distinct)} distinct ids"
         )
+    unknown = {splits.get(q["question_id"]) for q in conflicting} - set(SPLITS)
+    if unknown:
+        raise SystemExit(f"split labels must be {' or '.join(SPLITS)}; found {sorted(map(str, unknown))}")
     found_by_q: dict[str, bool] = {}
     by_split: dict[str, list[bool]] = defaultdict(list)
     for q in conflicting:
@@ -67,6 +84,8 @@ def main(answer_key_dir, pairs_path):
     questions = read_jsonl(f"{answer_key_dir}/questions.jsonl")
     with open(f"{answer_key_dir}/split.json", encoding="utf-8") as fh:
         splits = {v["question_id"]: v["split"] for v in json.load(fh)["questions"].values()}
+    with open(pairs_path, "rb") as fh:
+        pairs_sha256 = hashlib.sha256(fh.read()).hexdigest()
     pairs = read_jsonl(pairs_path)
     summary_path = pairs_path + ".summary.json"
     try:
@@ -74,8 +93,7 @@ def main(answer_key_dir, pairs_path):
             summary = json.load(fh)
     except FileNotFoundError:
         raise SystemExit(f"{summary_path} is missing: the duplicate run didn't finish") from None
-    if summary["pairs_kept"] != len(pairs):
-        raise SystemExit(f"{pairs_path} has {len(pairs)} pairs but its summary says {summary['pairs_kept']}")
+    check_summary(summary, pairs_sha256, len(pairs), pairs_path)
     found_by_q, by_split = score(questions, splits, pairs)
     for qid, found in sorted(found_by_q.items()):
         print(f"{qid} found={found}")

@@ -91,7 +91,11 @@ def test_scorer_runs_as_a_module_from_a_clean_checkout(tmp_path):
     import sys
 
     key, pairs = _key(tmp_path)
-    (tmp_path / "pairs.jsonl.summary.json").write_text(json.dumps({"pairs_kept": 1}))
+    import hashlib
+
+    digest = hashlib.sha256(pairs.read_bytes()).hexdigest()
+    summary = {"pairs_kept": 1, "documents": 511_962, "pairs_sha256": digest}
+    (tmp_path / "pairs.jsonl.summary.json").write_text(json.dumps(summary))
     root = pathlib.Path(__file__).resolve().parents[1]
     run = subprocess.run(
         [sys.executable, "-m", "bench.scorer.score_t6", str(key), str(pairs)],
@@ -111,3 +115,21 @@ def test_unfinished_duplicate_run_is_refused(tmp_path):
     key, pairs = _key(tmp_path)
     with pytest.raises(SystemExit, match="didn't finish"):
         main(str(key), str(pairs))
+
+
+def test_summary_from_another_run_or_a_sample_is_refused():
+    from bench.scorer.score_t6 import check_summary
+
+    good = {"pairs_kept": 3, "documents": 511_962, "pairs_sha256": "abc"}
+    check_summary(good, "abc", 3, "p")
+    with pytest.raises(SystemExit, match="doesn't match its summary"):
+        check_summary(good, "other", 3, "p")
+    with pytest.raises(SystemExit, match="not the full corpus"):
+        check_summary({**good, "documents": 1000}, "abc", 3, "p")
+
+
+def test_unknown_split_labels_are_refused():
+    splits = _splits(20)
+    splits["q3"] = "all"
+    with pytest.raises(SystemExit, match="split labels"):
+        score(_questions([["a"]] * 20), splits, [])

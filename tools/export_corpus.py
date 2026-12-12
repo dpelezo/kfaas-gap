@@ -53,6 +53,8 @@ def as_list(value: object) -> list[object]:
 def to_record(path: str, raw: bytes) -> dict[str, str]:
     """One benchmark document as a corpus record. Raises ValueError or KeyError if unreadable."""
     doc = json.loads(raw)
+    if not isinstance(doc, dict):
+        raise ValueError(f"expected a JSON object, got {type(doc).__name__}")
     title = str(doc.get(doc.get("title_field_name", ""), "") or "")
     parts: list[str] = []
     for field in as_list(doc.get("content_field_names", "[]")):
@@ -162,11 +164,15 @@ def cut_unfinished_line(path: str) -> int:
         return size
 
 
-def read_lines(path: str) -> set[str]:
+def _lines(path: str) -> list[str]:
     if not os.path.exists(path):
-        return set()
+        return []
     with open(path, encoding="utf-8") as fh:
-        return {line.rstrip("\n") for line in fh if line.endswith("\n")}
+        return [line.rstrip("\n") for line in fh if line.endswith("\n")]
+
+
+def read_lines(path: str) -> set[str]:
+    return set(_lines(path))
 
 
 def exported_paths(path: str) -> set[str]:
@@ -185,9 +191,10 @@ def export(repo: str, out: str, part: int = 0, parts: int = 1) -> tuple[int, int
     commit = resolve_commit(repo)
     check_manifest(out, commit, parts)
     target = target_for(out, part, parts)
-    removed = cut_unfinished_line(target)
-    if removed:
-        print(f"cut an unfinished last line ({removed} bytes) from {target}", file=sys.stderr)
+    for log in (target, target + ".unreadable"):
+        removed = cut_unfinished_line(log)
+        if removed:
+            print(f"cut an unfinished last line ({removed} bytes) from {log}", file=sys.stderr)
     done = exported_paths(target) | read_lines(target + ".unreadable")
     todo = [
         (p, oid)
@@ -217,7 +224,7 @@ def export(repo: str, out: str, part: int = 0, parts: int = 1) -> tuple[int, int
                 proc.stdout.read(1)
                 try:
                     fh.write(json.dumps(to_record(path, body), ensure_ascii=False) + "\n")
-                except (ValueError, KeyError):
+                except (ValueError, KeyError, TypeError):
                     bad += 1
                     bad_fh.write(path.removeprefix(PREFIX) + "\n")
                 if i % 50000 == 0:
@@ -254,7 +261,12 @@ def merge(repo: str, out: str, parts: int) -> tuple[int, int]:
                         raise SystemExit(f"{path} appears more than once")
                     got.add(path)
                     dst.write(line)
-            bad = read_lines(src + ".unreadable")
+            bad_list = _lines(src + ".unreadable")
+            bad = set(bad_list)
+            if len(bad) != len(bad_list):
+                raise SystemExit(f"{src}.unreadable lists a file more than once")
+            if got & bad:
+                raise SystemExit(f"{src}: {len(got & bad)} files are both exported and listed as unreadable")
             unreadable += len(bad)
             missing = expected - got - bad
             if missing or (got | bad) - expected:

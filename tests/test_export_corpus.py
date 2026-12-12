@@ -47,6 +47,11 @@ def test_unreadable_documents_raise():
         to_record("generated_data/sources/jira/a.json", _raw(title_field_name="t"))
 
 
+def test_json_that_is_not_an_object_is_unreadable():
+    with pytest.raises(ValueError, match="JSON object"):
+        to_record("generated_data/sources/jira/a.json", b"[1, 2]")
+
+
 def test_as_list():
     assert as_list("['a', 'b']") == ["a", "b"]
     assert as_list("plain text") == ["plain text"]
@@ -168,3 +173,19 @@ def test_resume_with_another_part_count_is_refused(tmp_path):
     export(str(repo), str(out), 0, 2)
     with pytest.raises(SystemExit, match="same number"):
         export(str(repo), str(out), 0, 3)
+
+
+def test_a_file_both_exported_and_unreadable_is_refused(tmp_path):
+    repo, out = _repo(tmp_path), tmp_path / "corpus.jsonl"
+    export(str(repo), str(out), 0, 2)
+    export(str(repo), str(out), 1, 2)
+    (tmp_path / "corpus.jsonl.part0.unreadable").write_text(_paths(tmp_path / "corpus.jsonl.part0")[0] + "\n")
+    with pytest.raises(SystemExit, match="both exported and listed as unreadable"):
+        merge(str(repo), str(out), 2)
+
+
+def test_scalar_json_documents_are_logged_not_fatal(tmp_path):
+    repo, out = _repo(tmp_path), tmp_path / "corpus.jsonl"
+    (repo / "generated_data/sources/jira/a.json").write_text("42")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "scalar")
+    assert export(str(repo), str(out)) == (len(NAMES) - 1, 1)

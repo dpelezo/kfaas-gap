@@ -38,4 +38,4 @@ kfaas-gap finds why an AI agent fails, from the agent's traces and the search in
 - Python 3.11+, managed with uv. Runtime dependency: numpy.
 - `src/kfaas_gaps/native/minhash.c` is compiled with `gcc -O3 -march=native -o minhash src/kfaas_gaps/native/minhash.c`.
 - Scorer scripts run from the repo root as modules, for example `uv run python -m bench.scorer.score_t6 ANSWER_KEY_DIR PAIRS_FILE`.
-- Data tools write to a temporary name and rename when complete; a missing summary or manifest means an unfinished run, which scorers refuse.
+- Data tools write to a temporary name and rename when complete; a missing summary or manifest means an unfinished run, which scorers refuse. Scorers also refuse a run over less than the full corpus, or files from different runs.

@@ -71,6 +71,11 @@ _STOP = frozenset(
 )
 
 
+def nfkc(text: str) -> str:
+    """Index and query text are normalised the same way, so equivalent spellings match."""
+    return unicodedata.normalize("NFKC", text)
+
+
 def build(corpus_path: str, db_path: str, batch: int = 5000) -> int:
     """Build the index into a temporary file and move it into place only when complete."""
     if os.path.exists(db_path):
@@ -84,7 +89,12 @@ def build(corpus_path: str, db_path: str, batch: int = 5000) -> int:
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
-    os.replace(tmp, db_path)
+    try:
+        os.link(tmp, db_path)  # atomic create: never replaces an index another build finished first
+    except FileExistsError:
+        raise FileExistsError(f"{db_path} was created by another build while this one ran") from None
+    finally:
+        os.unlink(tmp)
     return n
 
 
@@ -101,7 +111,7 @@ def _build_into(corpus_path: str, db_path: str, batch: int) -> int:
     with open(corpus_path, encoding="utf-8") as fh:
         for line in fh:
             d = json.loads(line)
-            rows.append((d["doc_id"], d["source"], d["path"], d["date"], d["title"], d["text"]))
+            rows.append((d["doc_id"], d["source"], d["path"], d["date"], nfkc(d["title"]), nfkc(d["text"])))
             if len(rows) >= batch:
                 con.executemany("INSERT INTO docs VALUES (?,?,?,?,?,?)", rows)
                 n += len(rows)
@@ -124,7 +134,7 @@ def _build_into(corpus_path: str, db_path: str, batch: int) -> int:
 
 def to_match(query: str) -> str:
     """Turn free text into an FTS5 OR query of quoted terms (no operator injection)."""
-    text = unicodedata.normalize("NFKC", query)  # composed accents: "cafe\u0301" -> "café"
+    text = nfkc(query)  # composed accents and compatibility forms: "cafe\u0301" -> "café", "ﬃ" -> "ffi"
     terms = [t for t in (m.group(0).lower() for m in _WORD.finditer(text)) if t not in _STOP]
     seen = list(dict.fromkeys(terms))
     return " OR ".join('"' + t.replace('"', "") + '"' for t in seen)
