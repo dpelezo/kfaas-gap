@@ -94,7 +94,7 @@ def test_scorer_runs_as_a_module_from_a_clean_checkout(tmp_path):
     import hashlib
 
     digest = hashlib.sha256(pairs.read_bytes()).hexdigest()
-    summary = {"pairs_kept": 1, "documents": 511_962, "pairs_sha256": digest}
+    summary = {**_sealed(tmp_path), "pairs_kept": 1, "pairs_sha256": digest}
     (tmp_path / "pairs.jsonl.summary.json").write_text(json.dumps(summary))
     root = pathlib.Path(__file__).resolve().parents[1]
     run = subprocess.run(
@@ -117,15 +117,47 @@ def test_unfinished_duplicate_run_is_refused(tmp_path):
         main(str(key), str(pairs))
 
 
-def test_summary_from_another_run_or_a_sample_is_refused():
+def _sealed(tmp_path, documents=511_962, digest="corpus-hash"):
+    import json
+
+    corpus = tmp_path / "corpus.jsonl"
+    (tmp_path / "corpus.jsonl.manifest.json").write_text(
+        json.dumps({"documents": documents, "corpus_sha256": digest, "commit": "c"})
+    )
+    return {
+        "pairs_kept": 3,
+        "documents": 511_962,
+        "pairs_sha256": "abc",
+        "corpus": str(corpus),
+        "corpus_sha256": "corpus-hash",
+    }
+
+
+def test_summary_from_another_run_or_a_sample_is_refused(tmp_path):
     from bench.scorer.score_t6 import check_summary
 
-    good = {"pairs_kept": 3, "documents": 511_962, "pairs_sha256": "abc"}
+    good = _sealed(tmp_path)
     check_summary(good, "abc", 3, "p")
     with pytest.raises(SystemExit, match="doesn't match its summary"):
         check_summary(good, "other", 3, "p")
     with pytest.raises(SystemExit, match="not the full corpus"):
         check_summary({**good, "documents": 1000}, "abc", 3, "p")
+
+
+def test_a_same_size_but_different_corpus_is_refused(tmp_path):
+    from bench.scorer.score_t6 import check_summary
+
+    summary = _sealed(tmp_path, digest="the-exported-corpus")
+    with pytest.raises(SystemExit, match="different corpus"):
+        check_summary(summary, "abc", 3, "p")
+
+
+def test_an_unsealed_corpus_is_refused(tmp_path):
+    from bench.scorer.score_t6 import check_summary
+
+    summary = {**_sealed(tmp_path), "corpus": str(tmp_path / "elsewhere.jsonl")}
+    with pytest.raises(SystemExit, match="never sealed"):
+        check_summary(summary, "abc", 3, "p")
 
 
 def test_unknown_split_labels_are_refused():

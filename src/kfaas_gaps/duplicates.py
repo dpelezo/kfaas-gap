@@ -123,6 +123,10 @@ def run(corpus_path: str, binary: str, out_path: str, threshold: float = 0.5) ->
                 sources.append(d["source"])
                 yield f"{d['title']}\n{d['text']}"
 
+    corpus_digest = hashlib.sha256()
+    with open(corpus_path, "rb") as raw:
+        for block in iter(lambda: raw.read(1 << 20), b""):
+            corpus_digest.update(block)
     sig = signatures(texts(), binary)
     if len(sig) != len(ids):
         raise RuntimeError(f"{binary} returned {len(sig)} signatures for {len(ids)} documents")
@@ -159,6 +163,7 @@ def run(corpus_path: str, binary: str, out_path: str, threshold: float = 0.5) ->
         "skipped_large_buckets": skipped,
         "threshold": threshold,
         "corpus": os.path.abspath(corpus_path),
+        "corpus_sha256": corpus_digest.hexdigest(),
         "pairs_sha256": pairs_sha256,
     }
     # Written last: a pairs file without its summary is an unfinished run.

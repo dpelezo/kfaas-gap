@@ -12,12 +12,14 @@ Reads only blobs under generated_data/sources/. Writes one line per document:
 
 Usage:
   python -I tools/export_corpus.py REPO OUT [PART PARTS]
-  python -I tools/export_corpus.py --merge REPO OUT PARTS
+  python -I tools/export_corpus.py --merge REPO OUT PARTS   (merges, then seals)
+  python -I tools/export_corpus.py --seal REPO OUT          (seals a single-part export)
 """
 
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import os
 import subprocess
@@ -279,10 +281,64 @@ def merge(repo: str, out: str, parts: int) -> tuple[int, int]:
     return len(seen), unreadable
 
 
+def file_sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def seal(repo: str, out: str, unreadable: int = 0) -> dict[str, object]:
+    """Check that OUT holds every file of the repo's commit exactly once (unreadable ones
+    aside), then record its document count and content hash in OUT.manifest.json. Scorers
+    accept only a corpus whose hash matches a sealed manifest."""
+    manifest_path = out + ".manifest.json"
+    manifest: dict[str, object] = {"prefix": PREFIX}
+    if os.path.exists(manifest_path):
+        with open(manifest_path, encoding="utf-8") as fh:
+            manifest = json.load(fh)
+    commit = str(manifest.get("commit") or resolve_commit(repo))
+    expected = {p.removeprefix(PREFIX) for p, _ in list_blobs(repo, commit)}
+    seen: list[str] = []
+    with open(out, encoding="utf-8") as fh:
+        for line in fh:
+            if not line.endswith("\n"):
+                raise SystemExit(f"{out} ends with an unfinished line")
+            seen.append(json.loads(line)["path"])
+    if len(set(seen)) != len(seen):
+        raise SystemExit(f"{out} lists {len(seen) - len(set(seen))} files more than once")
+    missing, extra = expected - set(seen), set(seen) - expected
+    if extra or len(missing) != unreadable:
+        raise SystemExit(f"{out} doesn't match commit {commit}: {len(missing)} missing, {len(extra)} extra")
+    manifest.update(
+        {
+            "commit": commit,
+            "documents": len(seen),
+            "unreadable": unreadable,
+            "corpus_sha256": file_sha256(out),
+        }
+    )
+    tmp = manifest_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(manifest, fh, indent=1)
+    os.replace(tmp, manifest_path)
+    return manifest
+
+
 def main(argv: list[str]) -> None:
     if argv[:1] == ["--merge"]:
         n, bad = merge(argv[1], argv[2], int(argv[3]))
-        print(f"merged {n} documents into {argv[2]}; {bad} unreadable", file=sys.stderr)
+        sealed = seal(argv[1], argv[2], bad)
+        digest = str(sealed["corpus_sha256"])[:12]
+        print(f"merged {n} documents into {argv[2]}; {bad} unreadable; sealed {digest}", file=sys.stderr)
+        return
+    if argv[:1] == ["--seal"]:
+        sealed = seal(argv[1], argv[2])
+        print(
+            f"sealed {argv[2]}: {sealed['documents']} documents, {str(sealed['corpus_sha256'])[:12]}",
+            file=sys.stderr,
+        )
         return
     repo, out, *rest = argv
     nums = [int(a) for a in rest[:2]]

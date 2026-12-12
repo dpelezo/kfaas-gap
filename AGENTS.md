@@ -16,6 +16,10 @@ kfaas-gap finds why an AI agent fails, from the agent's traces and the search in
 - The split is made once (`bench/scorer/make_split.py` refuses to remake it). Tune on `tuning` only; run `held_out` once per condition.
 - Benchmark data is never committed and never used to train models.
 
+## Scope of the benchmark tools
+
+The data tools in `tools/` and `bench/` are run by one trusted operator, on their own machine, one run at a time per output. They must fail loudly on interruption, partial or mismatched files, the wrong corpus and malformed data, and scorers must refuse anything they can't verify. Out of scope, by the owner's decision on PR #1: adversarial file-system races (files swapped mid-run, planted symlinks), concurrent runs on the same output, and file names containing newlines.
+
 ## Working rules
 
 - Read the files you will touch and their tests; run the baseline first.

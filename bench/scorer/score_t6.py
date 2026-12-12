@@ -38,6 +38,18 @@ def check_summary(summary, pairs_sha256, n_pairs, pairs_path, expected_documents
             f"the duplicate run covered {summary.get('documents')} documents, not the full corpus "
             f"of {expected_documents}"
         )
+    manifest_path = f"{summary.get('corpus')}.manifest.json"
+    try:
+        with open(manifest_path, encoding="utf-8") as fh:
+            manifest = json.load(fh)
+    except FileNotFoundError:
+        raise SystemExit(f"{manifest_path} is missing: the corpus was never sealed by the export") from None
+    if manifest.get("corpus_sha256") != summary.get("corpus_sha256"):
+        raise SystemExit("the duplicate run read a different corpus from the sealed export")
+    if manifest.get("documents") != expected_documents:
+        raise SystemExit(
+            f"the sealed corpus has {manifest.get('documents')} documents, not {expected_documents}"
+        )
 
 
 def score(questions, splits, pairs):

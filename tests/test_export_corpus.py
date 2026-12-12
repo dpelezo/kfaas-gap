@@ -2,7 +2,7 @@ import json
 import subprocess
 
 import pytest
-from tools.export_corpus import as_list, cut_unfinished_line, export, merge, to_record
+from tools.export_corpus import as_list, cut_unfinished_line, export, file_sha256, merge, seal, to_record
 
 
 def _raw(**fields):
@@ -189,3 +189,26 @@ def test_scalar_json_documents_are_logged_not_fatal(tmp_path):
     (repo / "generated_data/sources/jira/a.json").write_text("42")
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "scalar")
     assert export(str(repo), str(out)) == (len(NAMES) - 1, 1)
+
+
+def test_seal_records_count_and_hash(tmp_path):
+    repo, out = _repo(tmp_path), tmp_path / "corpus.jsonl"
+    export(str(repo), str(out))
+    manifest = seal(str(repo), str(out))
+    assert manifest["documents"] == len(NAMES)
+    assert manifest["corpus_sha256"] == file_sha256(str(out))
+    assert json.loads((tmp_path / "corpus.jsonl.manifest.json").read_text())["corpus_sha256"] == file_sha256(
+        str(out)
+    )
+
+
+def test_seal_refuses_an_incomplete_corpus(tmp_path):
+    repo, out = _repo(tmp_path), tmp_path / "corpus.jsonl"
+    export(str(repo), str(out))
+    lines = out.read_text(encoding="utf-8").splitlines(keepends=True)
+    out.write_text("".join(lines[:-1]) + lines[0], encoding="utf-8")  # same size in lines, one file twice
+    with pytest.raises(SystemExit, match="more than once"):
+        seal(str(repo), str(out))
+    out.write_text("".join(lines[:-1]), encoding="utf-8")
+    with pytest.raises(SystemExit, match="1 missing"):
+        seal(str(repo), str(out))
