@@ -241,9 +241,9 @@ def export(repo: str, out: str, part: int = 0, parts: int = 1) -> tuple[int, int
     return len(todo) - bad, bad
 
 
-def merge(repo: str, out: str, parts: int) -> tuple[int, int]:
+def merge(repo: str, out: str, parts: int) -> tuple[int, set[str]]:
     """Join part files into OUT. Refuses unless every file of the recorded commit is in its
-    part exactly once, either exported or listed as unreadable. Returns (documents, unreadable)."""
+    part exactly once, either exported or listed as unreadable. Returns (documents, unreadable paths)."""
     if os.path.exists(out):
         raise SystemExit(f"{out} already exists; refusing to merge over it")
     with open(out + ".manifest.json", encoding="utf-8") as fh:
@@ -252,7 +252,7 @@ def merge(repo: str, out: str, parts: int) -> tuple[int, int]:
         raise SystemExit(f"{out} was exported in {manifest['parts']} parts, not {parts}")
     listing = list_blobs(repo, manifest["commit"])
     seen: set[str] = set()
-    unreadable = 0
+    unreadable: set[str] = set()
     with open(out + ".tmp", "w", encoding="utf-8") as dst:
         for part in range(parts):
             src = target_for(out, part, parts)
@@ -273,7 +273,7 @@ def merge(repo: str, out: str, parts: int) -> tuple[int, int]:
                 raise SystemExit(f"{src}.unreadable lists a file more than once")
             if got & bad:
                 raise SystemExit(f"{src}: {len(got & bad)} files are both exported and listed as unreadable")
-            unreadable += len(bad)
+            unreadable |= bad
             missing = expected - got - bad
             if missing or (got | bad) - expected:
                 raise SystemExit(
@@ -313,7 +313,9 @@ def check_record(record: object) -> str:
     return record["path"]
 
 
-def seal(repo: str, out: str, unreadable: int = 0, commit: str | None = None) -> dict[str, object]:
+def seal(
+    repo: str, out: str, unreadable: set[str] | frozenset[str] = frozenset(), commit: str | None = None
+) -> dict[str, object]:
     """Check that OUT holds every file of the export's commit exactly once (unreadable ones
     aside) and that every record is well-formed, then record its document count and content
     hash in OUT.manifest.json. Scorers accept only a corpus whose hash matches a sealed manifest.
@@ -351,13 +353,18 @@ def seal(repo: str, out: str, unreadable: int = 0, commit: str | None = None) ->
     if len(set(seen)) != len(seen):
         raise SystemExit(f"{out} lists {len(seen) - len(set(seen))} files more than once")
     missing, extra = expected - set(seen), set(seen) - expected
-    if extra or len(missing) != unreadable:
-        raise SystemExit(f"{out} doesn't match commit {commit}: {len(missing)} missing, {len(extra)} extra")
+    unlogged, stale = missing - set(unreadable), set(unreadable) - missing
+    if extra or unlogged or stale:
+        raise SystemExit(
+            f"{out} doesn't match commit {commit}: "
+            f"{len(unlogged)} files missing and not logged as unreadable, "
+            f"{len(stale)} logged as unreadable but not missing, {len(extra)} extra"
+        )
     manifest.update(
         {
             "commit": commit,
             "documents": len(seen),
-            "unreadable": unreadable,
+            "unreadable": len(unreadable),
             "corpus_sha256": file_sha256(out),
         }
     )
@@ -373,10 +380,10 @@ def main(argv: list[str]) -> None:
         n, bad = merge(argv[1], argv[2], int(argv[3]))
         sealed = seal(argv[1], argv[2], bad)
         digest = str(sealed["corpus_sha256"])[:12]
-        print(f"merged {n} documents into {argv[2]}; {bad} unreadable; sealed {digest}", file=sys.stderr)
+        print(f"merged {n} documents into {argv[2]}; {len(bad)} unreadable; sealed {digest}", file=sys.stderr)
         return
     if argv[:1] == ["--seal"]:
-        bad = len(read_lines(argv[2] + ".unreadable"))
+        bad = read_lines(argv[2] + ".unreadable")
         sealed = seal(argv[1], argv[2], bad, commit=argv[3] if len(argv) > 3 else None)
         print(
             f"sealed {argv[2]}: {sealed['documents']} documents, {str(sealed['corpus_sha256'])[:12]}",

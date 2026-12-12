@@ -98,7 +98,7 @@ def test_parts_run_one_after_another_cover_every_file_once(tmp_path):
     repo, out = _repo(tmp_path), tmp_path / "corpus.jsonl"
     export(str(repo), str(out), 0, 2)
     export(str(repo), str(out), 1, 2)
-    assert merge(str(repo), str(out), 2) == (len(NAMES), 0)
+    assert merge(str(repo), str(out), 2) == (len(NAMES), set())
     assert sorted(_paths(out)) == sorted(NAMES)
 
 
@@ -165,7 +165,7 @@ def test_unreadable_files_are_recorded_and_accounted_for(tmp_path):
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "broken")
     export(str(repo), str(out), 0, 2)
     export(str(repo), str(out), 1, 2)
-    assert merge(str(repo), str(out), 2) == (len(NAMES) - 1, 1)
+    assert merge(str(repo), str(out), 2) == (len(NAMES) - 1, {"jira/a.json"})
 
 
 def test_resume_with_another_part_count_is_refused(tmp_path):
@@ -210,7 +210,7 @@ def test_seal_refuses_an_incomplete_corpus(tmp_path):
     with pytest.raises(SystemExit, match="more than once"):
         seal(str(repo), str(out))
     out.write_text("".join(lines[:-1]), encoding="utf-8")
-    with pytest.raises(SystemExit, match="1 missing"):
+    with pytest.raises(SystemExit, match="1 files missing and not logged"):
         seal(str(repo), str(out))
 
 
@@ -293,3 +293,16 @@ def test_single_part_seal_counts_logged_unreadable_files(tmp_path):
     main(["--seal", str(repo), str(out)])
     manifest = json.loads((tmp_path / "corpus.jsonl.manifest.json").read_text())
     assert (manifest["documents"], manifest["unreadable"]) == (len(NAMES) - 1, 1)
+
+
+def test_a_stale_unreadable_log_is_not_accepted(tmp_path):
+    from tools.export_corpus import main
+
+    repo, out = _repo(tmp_path), tmp_path / "corpus.jsonl"
+    export(str(repo), str(out))
+    lines = out.read_text(encoding="utf-8").splitlines(keepends=True)
+    out.write_text("".join(lines[:-1]), encoding="utf-8")  # the last file is missing...
+    log = tmp_path / "corpus.jsonl.unreadable"
+    log.write_text(json.loads(lines[0])["path"] + "\n")  # ...but the log names an exported one
+    with pytest.raises(SystemExit, match="1 files missing and not logged as unreadable, 1 logged"):
+        main(["--seal", str(repo), str(out)])
