@@ -73,6 +73,15 @@ def test_a_long_title_not_in_the_body_is_kept_in_the_body():
     assert words[:2] == ["t0", "t1"]
     assert "t49" in words
     assert "w19" in words
+    assert chunks[0].first_word == -50  # starts 50 words before the body, in the title
+
+
+def test_first_word_points_into_the_body_after_a_prepended_title():
+    doc = {**_doc(400), "title": " ".join(f"t{i}" for i in range(50))}
+    body = doc["text"].split()
+    for c in chunk_document(doc):
+        if c.first_word >= 0:
+            assert body[c.first_word] == c.words[0]
 
 
 def test_a_header_of_unbroken_strings_is_capped_in_characters():

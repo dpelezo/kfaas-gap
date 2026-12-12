@@ -7,7 +7,8 @@ HuggingFace; install with the `vectors` extra), one shard per job:
 
 Each shard writes, under OUT_DIR:
 - shard-I.f16.npy: float16 vectors, one row per chunk (unit length, so dot product = cosine)
-- shard-I.chunks.jsonl: one row per vector: doc_id, path, chunk number, first word
+- shard-I.chunks.jsonl: one row per vector: doc_id, path, chunk number, first word of the body
+  (negative when the chunk starts in a long title that was put in front of the body)
 - shard-I.summary.json: counts, timing, settings, and SHA-256 of the corpus, the model files,
   the vectors and the chunk map. Written last and atomically: a shard without it is unfinished.
 
@@ -73,10 +74,12 @@ def chunk_document(doc: dict, window: int = WINDOW_WORDS, overlap: int = OVERLAP
     words = doc["text"].split()
     short = " ".join(title_words[:HEADER_WORDS])
     cut = len(title_words) > HEADER_WORDS or len(short) > HEADER_CHARS
+    prepended = 0
     if cut:
         short = short[:HEADER_CHARS] + " ..."
         if " ".join(title_words) not in " ".join(words):
             words = title_words + words
+            prepended = len(title_words)
     header = f"[{doc['source']}] {short}".strip()
     if not words:
         return [Chunk(doc["doc_id"], doc["path"], 0, 0, header, ())]
@@ -85,7 +88,8 @@ def chunk_document(doc: dict, window: int = WINDOW_WORDS, overlap: int = OVERLAP
     start = 0
     while True:
         piece = tuple(words[start : start + window])
-        chunks.append(Chunk(doc["doc_id"], doc["path"], len(chunks), start, header, piece))
+        # first_word counts words of the body; a negative value means the chunk starts in a prepended title
+        chunks.append(Chunk(doc["doc_id"], doc["path"], len(chunks), start - prepended, header, piece))
         if start + window >= len(words):
             return chunks
         start += step
