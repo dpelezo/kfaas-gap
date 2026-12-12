@@ -2,7 +2,8 @@ name: vectors
 
 # Builds the dense vector index of the EnterpriseRAG-Bench corpus with a small local model
 # (BAAI/bge-small-en-v1.5 through fastembed, CPU only). Free: no API calls. On demand only.
-# Use `limit` for a timing sample before a full run (for example 5000 documents, 2 shards).
+# Use `limit` for a timing sample before a full run (for example 5000 documents, 2 shards):
+# the sample is evenly spaced across the whole corpus, so every source is in it.
 
 on:
   workflow_dispatch:
@@ -102,7 +103,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
       - name: Install (fails if uv.lock is out of date)
-        run: uv sync --locked --python 3.12
+        run: uv sync --locked --all-extras --python 3.12
       - name: Cache the embedding model
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -160,16 +161,21 @@ jobs:
           corpora = {r["corpus_sha256"] for r in rows}
           if len(corpora) != 1:
               raise SystemExit(f"shards read different corpora: {sorted(corpora)}")
+          models = {r["model_sha256"] for r in rows}
+          if len(models) != 1:
+              raise SystemExit(f"shards used different model files: {sorted(models)}")
           totals = {
               "shards": shards,
               "limit": limit,
               "documents": sum(r["documents"] for r in rows),
               "chunks": sum(r["chunks"] for r in rows),
+              "token_splits": sum(r["token_splits"] for r in rows),
               "slowest_shard_seconds": max(r["seconds"] for r in rows),
               "total_cpu_seconds": round(sum(r["seconds"] for r in rows), 1),
               "chunks_per_second_per_job": round(sum(r["chunks"] for r in rows) / sum(r["seconds"] for r in rows), 1),
               "corpus_sha256": corpora.pop(),
               "model": rows[0]["model"],
+              "model_sha256": models.pop(),
           }
           if limit == 0 and totals["documents"] != 511_962:
               raise SystemExit(f"a full run must cover 511,962 documents, got {totals['documents']}")

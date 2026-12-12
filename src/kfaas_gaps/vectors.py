@@ -1,15 +1,18 @@
 """Dense vectors for the corpus: chunk, embed one shard, write it with its provenance.
 
 Stands in for a customer's existing vector index. Runs in CI (the model comes from
-HuggingFace), one shard per job:
+HuggingFace; install with the `vectors` extra), one shard per job:
 
     python -m kfaas_gaps.vectors CORPUS OUT_DIR --shard I --shards N [--limit DOCS]
 
 Each shard writes, under OUT_DIR:
 - shard-I.f16.npy: float16 vectors, one row per chunk (unit length, so dot product = cosine)
 - shard-I.chunks.jsonl: one row per vector: doc_id, path, chunk number, first word
-- shard-I.summary.json: counts, timing, model, chunking settings and the corpus SHA-256,
-  written last, so a shard without it is unfinished
+- shard-I.summary.json: counts, timing, settings, and SHA-256 of the corpus, the model files,
+  the vectors and the chunk map. Written last and atomically: a shard without it is unfinished.
+
+Chunks are word windows, then split further wherever the model's own tokenizer counts more
+than MAX_TOKENS, so no text is silently cut off at the model's 512-token limit.
 """
 
 from __future__ import annotations
@@ -21,16 +24,24 @@ import os
 import sys
 import time
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 MODEL = "BAAI/bge-small-en-v1.5"
 DIMENSIONS = 384
-WINDOW_WORDS = 200  # about 260 tokens: inside the model's 512-token limit with the header
+WINDOW_WORDS = 200
 OVERLAP_WORDS = 40
+MAX_TOKENS = 510  # the model's limit is 512, including its two special tokens
 
-Embedder = Callable[[list[str]], np.ndarray]
+
+@dataclass(frozen=True)
+class Embedder:
+    """What embed_shard needs from a model: vectors, untruncated token counts, and an identity."""
+
+    embed: Callable[[list[str]], np.ndarray]
+    count_tokens: Callable[[list[str]], list[int]]
+    model_sha256: str
 
 
 @dataclass(frozen=True)
@@ -39,7 +50,13 @@ class Chunk:
     path: str
     number: int
     first_word: int
-    text: str
+    header: str
+    words: tuple[str, ...]
+
+    @property
+    def text(self) -> str:
+        body = " ".join(self.words)
+        return f"{self.header}\n{body}" if body else self.header
 
 
 def chunk_document(doc: dict, window: int = WINDOW_WORDS, overlap: int = OVERLAP_WORDS) -> list[Chunk]:
@@ -49,42 +66,113 @@ def chunk_document(doc: dict, window: int = WINDOW_WORDS, overlap: int = OVERLAP
     header = f"[{doc['source']}] {doc['title']}".strip()
     words = doc["text"].split()
     if not words:
-        return [Chunk(doc["doc_id"], doc["path"], 0, 0, header)]
+        return [Chunk(doc["doc_id"], doc["path"], 0, 0, header, ())]
     chunks = []
     step = window - overlap
     start = 0
     while True:
-        piece = " ".join(words[start : start + window])
-        chunks.append(Chunk(doc["doc_id"], doc["path"], len(chunks), start, f"{header}\n{piece}"))
+        piece = tuple(words[start : start + window])
+        chunks.append(Chunk(doc["doc_id"], doc["path"], len(chunks), start, header, piece))
         if start + window >= len(words):
             return chunks
         start += step
 
 
+def fit_to_tokens(
+    chunks: list[Chunk], count_tokens: Callable[[list[str]], list[int]], max_tokens: int = MAX_TOKENS
+) -> tuple[list[Chunk], int]:
+    """Split any chunk over max_tokens in half (by words) until every piece fits.
+    Returns the chunks renumbered per document, and how many splits were needed."""
+    splits = 0
+    todo = list(chunks)
+    fitted: list[Chunk] = []
+    while todo:
+        counts = count_tokens([c.text for c in todo])
+        later: list[Chunk] = []
+        for chunk, n in zip(todo, counts, strict=True):
+            if n <= max_tokens:
+                fitted.append(chunk)
+            elif len(chunk.words) <= 1:
+                raise ValueError(
+                    f"{chunk.path}: a single word plus the header is {n} tokens, over {max_tokens}; "
+                    "the header (source and title) is too long for the model"
+                )
+            else:
+                half = len(chunk.words) // 2
+                later.append(replace(chunk, words=chunk.words[:half]))
+                later.append(replace(chunk, words=chunk.words[half:], first_word=chunk.first_word + half))
+                splits += 1
+        todo = later
+    fitted.sort(key=lambda c: (c.path, c.first_word, len(c.words)))
+    numbered: list[Chunk] = []
+    for c in fitted:
+        same_doc = bool(numbered) and numbered[-1].path == c.path
+        numbered.append(replace(c, number=numbered[-1].number + 1 if same_doc else 0))
+    return numbered, splits
+
+
+def count_lines(path: str) -> int:
+    with open(path, "rb") as fh:
+        return sum(block.count(b"\n") for block in iter(lambda: fh.read(1 << 20), b""))
+
+
 def shard_documents(corpus_path: str, shard: int, shards: int, limit: int = 0) -> Iterator[dict]:
-    """Documents whose line number is shard modulo shards (round robin keeps shards even).
-    With limit, only the first `limit` documents of the corpus are considered."""
+    """The shard's documents, round robin by position. With limit, an evenly spaced sample of
+    `limit` documents across the whole corpus (every source), not its first lines."""
     if not 0 <= shard < shards:
         raise ValueError(f"shard must be between 0 and {shards - 1}, got {shard}")
+    if limit < 0:
+        raise ValueError(f"limit must be 0 (the full corpus) or more, got {limit}")
+    stride = max(1, count_lines(corpus_path) // limit) if limit else 1
+    taken = 0
     with open(corpus_path, encoding="utf-8") as fh:
         for n, line in enumerate(fh):
-            if limit and n >= limit:
+            if n % stride:
+                continue
+            if limit and taken >= limit:
                 return
-            if n % shards == shard:
+            if taken % shards == shard:
                 yield json.loads(line)
+            taken += 1
+
+
+def tree_sha256(folder: str) -> str:
+    """One hash over every file in a folder (relative names and contents, in sorted order)."""
+    digest = hashlib.sha256()
+    for root, _, files in sorted(os.walk(folder)):
+        for name in sorted(files):
+            full = os.path.join(root, name)
+            digest.update(os.path.relpath(full, folder).encode() + b"\0")
+            with open(full, "rb") as fh:
+                for block in iter(lambda: fh.read(1 << 20), b""):
+                    digest.update(block)
+    return digest.hexdigest()
 
 
 def fastembed_embedder(model: str = MODEL, batch_size: int = 128) -> Embedder:
     """The real model (downloads from HuggingFace on first use). Imported lazily so unit
-    tests never load it."""
+    tests never load it. Token counts use the model's own tokenizer, without truncation."""
     from fastembed import TextEmbedding
+    from tokenizers import Tokenizer
 
     engine = TextEmbedding(model)
+    folder = getattr(engine.model, "_model_dir", None)  # fastembed keeps the folder private
+    if folder is None:
+        raise RuntimeError(
+            "this fastembed version doesn't expose the model folder; update fastembed_embedder"
+        )
+    model_dir = str(folder)
+    counter = Tokenizer.from_file(os.path.join(model_dir, "tokenizer.json"))
+    counter.no_truncation()
+    counter.no_padding()
 
     def embed(texts: list[str]) -> np.ndarray:
         return np.asarray(list(engine.embed(texts, batch_size=batch_size)), dtype=np.float32)
 
-    return embed
+    def count_tokens(texts: list[str]) -> list[int]:
+        return [len(e.ids) for e in counter.encode_batch(texts)]
+
+    return Embedder(embed, count_tokens, tree_sha256(model_dir))
 
 
 def file_sha256(path: str) -> str:
@@ -111,28 +199,32 @@ def embed_shard(
         os.unlink(summary_path)
     started = time.monotonic()
     vectors: list[np.ndarray] = []
-    docs = chunks = 0
+    docs = chunks = splits = 0
     pending: list[Chunk] = []
 
     def flush(fh) -> None:
-        nonlocal chunks
+        nonlocal chunks, splits
         if not pending:
             return
-        out = embedder([c.text for c in pending])
-        if out.shape != (len(pending), DIMENSIONS):
-            raise RuntimeError(f"embedder returned shape {out.shape} for {len(pending)} chunks")
+        fitted, n_splits = fit_to_tokens(pending, embedder.count_tokens)
+        splits += n_splits
+        out = embedder.embed([c.text for c in fitted])
+        if out.shape != (len(fitted), DIMENSIONS):
+            raise RuntimeError(f"embedder returned shape {out.shape} for {len(fitted)} chunks")
+        if not np.all(np.isfinite(out)):
+            raise RuntimeError("embedder returned NaN or infinite values")
         norms = np.linalg.norm(out, axis=1, keepdims=True)
         if np.any(norms == 0):
             raise RuntimeError("embedder returned a zero vector")
         vectors.append((out / norms).astype(np.float16))
-        for c in pending:
+        for c in fitted:
             fh.write(
                 json.dumps(
                     {"doc_id": c.doc_id, "path": c.path, "chunk": c.number, "first_word": c.first_word}
                 )
             )
             fh.write("\n")
-        chunks += len(pending)
+        chunks += len(fitted)
         pending.clear()
 
     with open(base + ".chunks.jsonl.tmp", "w", encoding="utf-8") as fh:
@@ -154,17 +246,22 @@ def embed_shard(
         "limit": limit,
         "documents": docs,
         "chunks": chunks,
+        "token_splits": splits,
         "seconds": round(seconds, 1),
         "chunks_per_second": round(chunks / seconds, 1) if seconds else None,
         "model": MODEL,
+        "model_sha256": embedder.model_sha256,
         "dimensions": DIMENSIONS,
         "window_words": WINDOW_WORDS,
         "overlap_words": OVERLAP_WORDS,
+        "max_tokens": MAX_TOKENS,
         "corpus_sha256": file_sha256(corpus_path),
         "vectors_sha256": file_sha256(base + ".f16.npy"),
+        "chunks_sha256": file_sha256(base + ".chunks.jsonl"),
     }
-    with open(summary_path, "w", encoding="utf-8") as fh:  # written last: marks the shard finished
+    with open(summary_path + ".tmp", "w", encoding="utf-8") as fh:
         json.dump(summary, fh, indent=1)
+    os.replace(summary_path + ".tmp", summary_path)  # last, and atomic: marks the shard finished
     return summary
 
 
@@ -174,8 +271,12 @@ def main(argv: Iterable[str] | None = None) -> None:
     parser.add_argument("out_dir")
     parser.add_argument("--shard", type=int, required=True)
     parser.add_argument("--shards", type=int, required=True)
-    parser.add_argument("--limit", type=int, default=0, help="only the first N documents (a timing sample)")
+    parser.add_argument(
+        "--limit", type=int, default=0, help="an evenly spaced sample of N documents (timing)"
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
+    if args.limit < 0:
+        parser.error("--limit must be 0 (the full corpus) or more")
     summary = embed_shard(
         args.corpus, args.out_dir, args.shard, args.shards, fastembed_embedder(), args.limit
     )
