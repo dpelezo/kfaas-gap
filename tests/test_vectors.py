@@ -79,9 +79,29 @@ def test_chunks_over_the_token_limit_are_split_until_they_fit():
 
 
 def test_a_header_too_long_for_the_model_is_refused():
-    chunks = chunk_document(_doc(4))
+    chunks = chunk_document(_doc(0))
     with pytest.raises(ValueError, match="header"):
         fit_to_tokens(chunks, lambda texts: [1000 for _ in texts], max_tokens=510)
+
+
+def test_one_long_unbroken_string_is_split_in_reading_order():
+    blob = "".join(chr(97 + i % 26) for i in range(400))
+    doc = {
+        "doc_id": "b",
+        "path": "github/b.json",
+        "source": "github",
+        "title": "T",
+        "text": f"see {blob} end",
+    }
+
+    def one_token_per_char(texts):
+        return [len(t) for t in texts]
+
+    fitted, splits = fit_to_tokens(chunk_document(doc), one_token_per_char, max_tokens=120)
+    assert splits > 0
+    assert all(len(c.text) <= 120 for c in fitted)
+    assert "".join("".join(c.words) for c in fitted) == f"see{blob}end"
+    assert [c.number for c in fitted] == list(range(len(fitted)))
 
 
 def _corpus(tmp_path, n=10):
@@ -108,6 +128,17 @@ def test_a_sample_spans_the_whole_corpus(tmp_path):
     sample = list(shard_documents(str(corpus), 0, 1, limit=6))
     assert len(sample) == 6
     assert {d["source"] for d in sample} == {"confluence", "gmail", "slack"}
+
+
+def test_a_large_sample_is_spread_over_the_whole_corpus(tmp_path):
+    sources = ["confluence"] * 10 + ["slack"] * 80 + ["zendesk"] * 10
+    rows = [_doc(5, f"d{i}", f"{s}/{i}.json", s) for i, s in enumerate(sources)]
+    corpus = tmp_path / "c.jsonl"
+    corpus.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    sample = list(shard_documents(str(corpus), 0, 1, limit=60))
+    counts = {s: sum(d["source"] == s for d in sample) for s in ("confluence", "slack", "zendesk")}
+    assert len(sample) == 60
+    assert counts == {"confluence": 6, "slack": 48, "zendesk": 6}
 
 
 def test_a_negative_limit_is_refused(tmp_path):

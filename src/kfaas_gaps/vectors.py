@@ -52,6 +52,7 @@ class Chunk:
     first_word: int
     header: str
     words: tuple[str, ...]
+    piece: str = ""  # how this chunk was split from its window: "0" left half, "1" right half, ...
 
     @property
     def text(self) -> str:
@@ -92,18 +93,31 @@ def fit_to_tokens(
         for chunk, n in zip(todo, counts, strict=True):
             if n <= max_tokens:
                 fitted.append(chunk)
-            elif len(chunk.words) <= 1:
+            elif not chunk.words or (len(chunk.words) == 1 and len(chunk.words[0]) <= 1):
                 raise ValueError(
-                    f"{chunk.path}: a single word plus the header is {n} tokens, over {max_tokens}; "
-                    "the header (source and title) is too long for the model"
+                    f"{chunk.path}: the header (source and title) alone is {n} tokens, over {max_tokens}"
                 )
+            elif len(chunk.words) == 1:  # one very long unbroken string (a URL, an encoded blob)
+                word = chunk.words[0]
+                half = len(word) // 2
+                later.append(replace(chunk, words=(word[:half],), piece=chunk.piece + "0"))
+                later.append(replace(chunk, words=(word[half:],), piece=chunk.piece + "1"))
+                splits += 1
             else:
                 half = len(chunk.words) // 2
-                later.append(replace(chunk, words=chunk.words[:half]))
-                later.append(replace(chunk, words=chunk.words[half:], first_word=chunk.first_word + half))
+                later.append(replace(chunk, words=chunk.words[:half], piece=chunk.piece + "0"))
+                later.append(
+                    replace(
+                        chunk,
+                        words=chunk.words[half:],
+                        first_word=chunk.first_word + half,
+                        piece=chunk.piece + "1",
+                    )
+                )
                 splits += 1
         todo = later
-    fitted.sort(key=lambda c: (c.path, c.first_word, len(c.words)))
+    # Reading order: by window start, then by split path ("0" left half, "1" right half).
+    fitted.sort(key=lambda c: (c.path, c.first_word, c.piece))
     numbered: list[Chunk] = []
     for c in fitted:
         same_doc = bool(numbered) and numbered[-1].path == c.path
@@ -123,14 +137,14 @@ def shard_documents(corpus_path: str, shard: int, shards: int, limit: int = 0) -
         raise ValueError(f"shard must be between 0 and {shards - 1}, got {shard}")
     if limit < 0:
         raise ValueError(f"limit must be 0 (the full corpus) or more, got {limit}")
-    stride = max(1, count_lines(corpus_path) // limit) if limit else 1
+    total = count_lines(corpus_path)
+    # Lines i * total // limit for i in 0..limit-1: evenly spaced from the first line to near the last.
+    wanted = {i * total // limit for i in range(limit)} if limit and limit < total else None
     taken = 0
     with open(corpus_path, encoding="utf-8") as fh:
         for n, line in enumerate(fh):
-            if n % stride:
+            if wanted is not None and n not in wanted:
                 continue
-            if limit and taken >= limit:
-                return
             if taken % shards == shard:
                 yield json.loads(line)
             taken += 1
