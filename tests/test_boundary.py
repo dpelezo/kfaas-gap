@@ -3,6 +3,7 @@
 System code (src/ and bench/system/) must not mention answer-key files or gold fields,
 and must not import the scorer. The scorer lives in bench/scorer/ only.
 """
+
 import pathlib
 import re
 
@@ -16,7 +17,9 @@ FORBIDDEN = re.compile(
 
 def system_files():
     for base in SYSTEM_DIRS:
-        yield from (p for p in base.rglob("*") if p.is_file() and p.suffix in {".py", ".toml", ".json", ".sh", ".md"})
+        yield from (
+            p for p in base.rglob("*") if p.is_file() and p.suffix in {".py", ".toml", ".json", ".sh", ".md"}
+        )
 
 
 def test_system_code_never_touches_the_answer_key():

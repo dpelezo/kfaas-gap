@@ -4,9 +4,15 @@ Rule fixed before the run: a Conflicting question counts as found if at least tw
 gold documents fall in the same near-duplicate group. Pass: at least 16 of 20.
 Reported for all 20 and for the held-out 14 separately.
 """
+
 import json
 import sys
 from collections import defaultdict
+
+
+def read_jsonl(path):
+    with open(path, encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh]
 
 
 def main(answer_key_dir, pairs_path):
@@ -19,14 +25,13 @@ def main(answer_key_dir, pairs_path):
             x = parent[x]
         return x
 
-    for line in open(pairs_path, encoding="utf-8"):
-        p = json.loads(line)
+    for p in read_jsonl(pairs_path):
         parent[find(p["a"])] = find(p["b"])
-    split = json.load(open(f"{answer_key_dir}/split.json"))["questions"]
+    with open(f"{answer_key_dir}/split.json", encoding="utf-8") as fh:
+        split = json.load(fh)["questions"]
     split_by_original = {v["question_id"]: v["split"] for v in split.values()}
     results = defaultdict(list)
-    for line in open(f"{answer_key_dir}/questions.jsonl", encoding="utf-8"):
-        q = json.loads(line)
+    for q in read_jsonl(f"{answer_key_dir}/questions.jsonl"):
         if q["question_type"] != "conflicting_info":
             continue
         docs = q["expected_doc_ids"]

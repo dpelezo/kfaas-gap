@@ -5,6 +5,7 @@ reading normalised text on stdin. Candidate pairs share at least one LSH band;
 each pair is kept if its estimated Jaccard similarity of word 5-grams is at least
 `threshold`. Buckets larger than `max_bucket` (boilerplate) are skipped and counted.
 """
+
 from __future__ import annotations
 
 import json
@@ -25,14 +26,18 @@ def normalise(text: str) -> str:
 
 def signatures(texts: Iterable[str], binary: str) -> np.ndarray:
     proc = subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    stdin, stdout = proc.stdin, proc.stdout
+    if stdin is None or stdout is None:
+        raise RuntimeError(f"could not open pipes to {binary}")
     chunks: list[bytes] = []
-    reader = threading.Thread(target=lambda: chunks.append(proc.stdout.read()))
+    reader = threading.Thread(target=lambda: chunks.append(stdout.read()))
     reader.start()
     for text in texts:
-        proc.stdin.write((normalise(text) + "\n").encode())
-    proc.stdin.close()
+        stdin.write((normalise(text) + "\n").encode())
+    stdin.close()
     reader.join()
-    proc.wait()
+    if proc.wait() != 0:
+        raise RuntimeError(f"{binary} exited with code {proc.returncode}")
     return np.frombuffer(b"".join(chunks), dtype=np.uint32).reshape(-1, K)
 
 
@@ -43,7 +48,7 @@ def candidate_pairs(sig: np.ndarray, bands: int = 32, rows: int = 4, max_bucket:
     pairs: set[tuple[int, int]] = set()
     skipped = 0
     for b in range(bands):
-        block = sig[idx_all, b * rows:(b + 1) * rows].astype(np.uint64)
+        block = sig[idx_all, b * rows : (b + 1) * rows].astype(np.uint64)
         key = np.zeros(len(idx_all), dtype=np.uint64)
         for r in range(rows):
             key = (key * np.uint64(0x100000001B3)) ^ block[:, r]
@@ -103,10 +108,26 @@ def run(corpus_path: str, binary: str, out_path: str, threshold: float = 0.5) ->
     found, kept, n_candidates, skipped = groups(sig, threshold=threshold)
     with open(out_path, "w", encoding="utf-8") as fh:
         for i, j, sim in sorted(kept, key=lambda t: -t[2]):
-            fh.write(json.dumps({"a": ids[i], "b": ids[j], "similarity": round(sim, 3),
-                                 "sources": [sources[i], sources[j]]}) + "\n")
+            fh.write(
+                json.dumps(
+                    {
+                        "a": ids[i],
+                        "b": ids[j],
+                        "similarity": round(sim, 3),
+                        "sources": [sources[i], sources[j]],
+                    }
+                )
+                + "\n"
+            )
     in_groups = sum(len(g) for g in found)
-    return {"documents": len(ids), "short_or_empty": int(np.sum(sig[:, 0] == 0xFFFFFFFF)),
-            "candidate_pairs": n_candidates, "pairs_kept": len(kept), "groups": len(found),
-            "documents_in_groups": in_groups, "removable_if_one_kept": in_groups - len(found),
-            "skipped_large_buckets": skipped, "threshold": threshold}
+    return {
+        "documents": len(ids),
+        "short_or_empty": int(np.sum(sig[:, 0] == 0xFFFFFFFF)),
+        "candidate_pairs": n_candidates,
+        "pairs_kept": len(kept),
+        "groups": len(found),
+        "documents_in_groups": in_groups,
+        "removable_if_one_kept": in_groups - len(found),
+        "skipped_large_buckets": skipped,
+        "threshold": threshold,
+    }

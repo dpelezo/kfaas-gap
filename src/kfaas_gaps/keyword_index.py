@@ -3,6 +3,7 @@
 Stands in for a customer's existing search index. `build` is run once by the
 customer side; `KeywordIndex` opens it read-only, as the gap detector would.
 """
+
 from __future__ import annotations
 
 import json
@@ -12,8 +13,57 @@ from dataclasses import dataclass
 
 _WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-\.]*[A-Za-z0-9]|[A-Za-z0-9]")
 _STOP = frozenset(
-    "a an and are as at be by for from has have how i in is it its of on or that the this to was were what when "
-    "where which who why will with did does do our we you your they their there been any all can".split()
+    [
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "for",
+        "from",
+        "has",
+        "have",
+        "how",
+        "i",
+        "in",
+        "is",
+        "it",
+        "its",
+        "of",
+        "on",
+        "or",
+        "that",
+        "the",
+        "this",
+        "to",
+        "was",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "why",
+        "will",
+        "with",
+        "did",
+        "does",
+        "do",
+        "our",
+        "we",
+        "you",
+        "your",
+        "they",
+        "their",
+        "there",
+        "been",
+        "any",
+        "all",
+        "can",
+    ]
 )
 
 
@@ -79,6 +129,20 @@ class KeywordIndex:
         ).fetchall()
         return [Hit(*r[:5], score=-r[5]) for r in rows]
 
-    def text(self, doc_id: str) -> str:
-        row = self._con.execute("SELECT title, text FROM docs WHERE doc_id = ?", (doc_id,)).fetchone()
-        return "" if row is None else f"{row[0]}\n{row[1]}"
+    def text(self, doc_id: str, path: str | None = None) -> str:
+        """A document's title and text. Some IDs belong to more than one file, so an
+        ambiguous ID without a path raises instead of returning one file at random."""
+        if path is not None:
+            rows = self._con.execute(
+                "SELECT title, text FROM docs WHERE doc_id = ? AND path = ?", (doc_id, path)
+            ).fetchall()
+        else:
+            rows = self._con.execute(
+                "SELECT title, text, path FROM docs WHERE doc_id = ?", (doc_id,)
+            ).fetchall()
+            if len(rows) > 1:
+                paths = ", ".join(r[2] for r in rows)
+                raise LookupError(f"document id {doc_id} belongs to {len(rows)} files ({paths}); pass a path")
+        if not rows:
+            raise LookupError(f"no document with id {doc_id}" + (f" at {path}" if path else ""))
+        return f"{rows[0][0]}\n{rows[0][1]}"

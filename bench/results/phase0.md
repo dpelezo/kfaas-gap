@@ -1,0 +1,28 @@
+# Phase 0 results (12 Dec 2026)
+
+Free steps only; no model calls. Run in a 2-core, 7 GB workspace with no GPU.
+
+| Step | Result |
+| --- | --- |
+| Corpus export (`tools/export_corpus.py`) | 511,962 of 511,962 documents from the benchmark's git repo, 0 unreadable; about 617M tokens (characters / 4). By source: slack 285,605; gmail 121,390; linear 35,308; google_drive 25,108; hubspot 15,017; fireflies 10,173; github 8,052; jira 6,120; confluence 5,189. |
+| Split (`bench/scorer/make_split.py`, seed 20261212) | 150 tuning, 350 held-out, 30/70 within each of the 10 question types. |
+| Keyword index (`kfaas_gaps.keyword_index`, SQLite FTS5, BM25) | 511,962 documents indexed in 104 s; 4.2 GB. |
+| Duplicate finder (`kfaas_gaps.duplicates`, MinHash 128, 32 bands of 4 rows, word 5-grams, threshold 0.5) | 120 s. 4,084 candidate pairs, 3,889 kept; 3,738 groups holding 7,551 documents; 3,813 removable if one per group is kept (0.7% of the corpus); 11 documents too short to hash; 0 oversized buckets skipped. 84% of kept pairs have estimated similarity 0.95 or more; 3,878 of 3,889 pairs are Slack with Slack. |
+
+## T6: does the duplicate finder pair the Conflicting questions' documents?
+
+Rule and bar written before the run: a question counts as found if at least two of its gold documents fall in one near-duplicate group; pass at 16 of 20.
+
+**FAIL: 0 of 20** (held-out 0 of 14, tuning 0 of 6).
+
+Diagnosis (scorer side, after the run, no retuning): the conflicting pairs are rewrites, mostly across sources (for example gmail to confluence, linear to jira). For each question's first two gold documents, Jaccard similarity of word 5-grams has median 0.045 and of word sets median 0.41. A copy detector cannot find them at a usable threshold. Finding conflicting versions moves to T5 (retrieval plus a meaning check), with T5's bar unchanged.
+
+## Benchmark data issues (disputed list)
+
+- Question `qst_0413` lists the same gold document ID twice.
+- Four document IDs each belong to two different files:
+  - `dsid_8a0c5430bac64f8da21c2cee5a7f4df5`: confluence account brief and hubspot company record
+  - `dsid_f292876dbb47462d85997383af306490`: confluence sprint plan and google_drive doc
+  - `dsid_feb1e9063ebb4947bb4f935393c01f0f`: confluence incident review and jira request
+  - `dsid_6df52fdb96ae4edcb76464738bca3340`: two jira tickets
+  `KeywordIndex.text` refuses an ambiguous ID without a path.

@@ -1,4 +1,4 @@
-# kfaas-gaps
+# kfaas-gap
 
 Find why an AI agent fails, from its own traces and the search index a company already has.
 Work in progress: the first milestone proves the method on EnterpriseRAG-Bench.
@@ -10,6 +10,11 @@ Work in progress: the first milestone proves the method on EnterpriseRAG-Bench.
 - `bench/scorer/`: the scorer side. The only code that reads the benchmark's questions, gold answers and gold documents.
 - `tools/`: one-off data preparation.
 - `tests/test_boundary.py` fails if system code mentions answer-key files or fields.
+- [AGENTS.md](AGENTS.md): working rules for people and coding agents.
+
+## Results
+
+- [Phase 0](bench/results/phase0.md): corpus, split, keyword index, duplicate finder; T6 failed (0 of 20), with the reason.
 
 ## Benchmark data
 

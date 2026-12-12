@@ -15,8 +15,10 @@ def binary(tmp_path_factory):
     return str(out)
 
 
-BASE = ("the enterprise tier rate limit for project nebula was raised after the march review "
-        "and the change applies to every region starting next quarter with a phased rollout plan")
+BASE = (
+    "the enterprise tier rate limit for project nebula was raised after the march review "
+    "and the change applies to every region starting next quarter with a phased rollout plan"
+)
 
 
 def test_near_duplicate_found_and_unrelated_not(binary):
