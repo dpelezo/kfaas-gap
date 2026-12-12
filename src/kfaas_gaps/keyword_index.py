@@ -7,11 +7,13 @@ customer side; `KeywordIndex` opens it read-only, as the gap detector would.
 from __future__ import annotations
 
 import json
+import pathlib
 import re
 import sqlite3
 from dataclasses import dataclass
 
-_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-\.]*[A-Za-z0-9]|[A-Za-z0-9]")
+# Words in any script, as the unicode61 tokenizer sees them (letters and digits).
+_WORD = re.compile(r"[^\W_]+")
 _STOP = frozenset(
     [
         "a",
@@ -88,6 +90,12 @@ def build(corpus_path: str, db_path: str, batch: int = 5000) -> int:
     if rows:
         con.executemany("INSERT INTO docs VALUES (?,?,?,?,?,?)", rows)
         n += len(rows)
+    # FTS5 columns can't be indexed, so a plain table maps (doc_id, path) to the FTS rowid.
+    con.execute(
+        "CREATE TABLE doc_keys (doc_rowid INTEGER PRIMARY KEY, doc_id TEXT NOT NULL, path TEXT NOT NULL)"
+    )
+    con.execute("INSERT INTO doc_keys SELECT rowid, doc_id, path FROM docs")
+    con.execute("CREATE INDEX doc_keys_by_id ON doc_keys (doc_id, path)")
     con.commit()
     con.execute("INSERT INTO docs(docs) VALUES ('optimize')")
     con.commit()
@@ -116,9 +124,15 @@ class KeywordIndex:
     """Read-only access to a built index."""
 
     def __init__(self, db_path: str):
-        self._con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, check_same_thread=False)
+        path = pathlib.Path(db_path).resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"no index at {path}")
+        # as_uri() percent-encodes the path, so a "?" or "#" in a file name can't drop mode=ro.
+        self._con = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, check_same_thread=False)
 
     def search(self, query: str, k: int = 10) -> list[Hit]:
+        if k < 1:
+            raise ValueError(f"k must be at least 1, got {k}")
         match = to_match(query)
         if not match:
             return []
@@ -133,16 +147,19 @@ class KeywordIndex:
         """A document's title and text. Some IDs belong to more than one file, so an
         ambiguous ID without a path raises instead of returning one file at random."""
         if path is not None:
-            rows = self._con.execute(
-                "SELECT title, text FROM docs WHERE doc_id = ? AND path = ?", (doc_id, path)
+            keys = self._con.execute(
+                "SELECT doc_rowid, path FROM doc_keys WHERE doc_id = ? AND path = ?", (doc_id, path)
             ).fetchall()
         else:
-            rows = self._con.execute(
-                "SELECT title, text, path FROM docs WHERE doc_id = ?", (doc_id,)
+            keys = self._con.execute(
+                "SELECT doc_rowid, path FROM doc_keys WHERE doc_id = ?", (doc_id,)
             ).fetchall()
-            if len(rows) > 1:
-                paths = ", ".join(r[2] for r in rows)
-                raise LookupError(f"document id {doc_id} belongs to {len(rows)} files ({paths}); pass a path")
-        if not rows:
+            if len(keys) > 1:
+                paths = ", ".join(k[1] for k in keys)
+                raise LookupError(f"document id {doc_id} belongs to {len(keys)} files ({paths}); pass a path")
+        if not keys:
             raise LookupError(f"no document with id {doc_id}" + (f" at {path}" if path else ""))
-        return f"{rows[0][0]}\n{rows[0][1]}"
+        title, text = self._con.execute(
+            "SELECT title, text FROM docs WHERE rowid = ?", (keys[0][0],)
+        ).fetchone()
+        return f"{title}\n{text}"

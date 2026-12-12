@@ -3,17 +3,21 @@
 Reads only blobs under generated_data/sources/. Writes one line per document:
 {"doc_id", "source", "path", "title", "text", "date"}. Never reads question or gold files.
 
-Resumable: documents already in the output (or in its .partN files) are skipped.
-Run as two parts on two cores: `export_corpus.py REPO OUT 0 2` and `... 1 2`, then
-append OUT.part0 and OUT.part1 to OUT.
+- The benchmark revision is fixed when an export starts: OUT.manifest.json records the
+  commit, and a resume against a different commit is refused.
+- Work is split into parts over the complete, stable listing, so parts can start, stop and
+  resume in any order without skipping files. Run two parts on two cores:
+  `export_corpus.py REPO OUT 0 2` and `... 1 2`, then `export_corpus.py --merge OUT 2`.
+- A resume first cuts an unfinished last line from its own part file.
 
-Usage: python -I tools/export_corpus.py REPO OUT [PART PARTS]
+Usage:
+  python -I tools/export_corpus.py REPO OUT [PART PARTS]
+  python -I tools/export_corpus.py --merge OUT PARTS
 """
 
 from __future__ import annotations
 
 import ast
-import glob
 import json
 import os
 import subprocess
@@ -71,28 +75,111 @@ def to_record(path: str, raw: bytes) -> dict[str, str]:
     }
 
 
-def already_exported(out: str) -> set[str]:
-    done: set[str] = set()
-    for existing in [out, *glob.glob(out + ".part*")]:
-        if os.path.exists(existing):
-            with open(existing, encoding="utf-8") as fh:
-                done |= {json.loads(line)["path"] for line in fh if line.endswith("\n")}
-    return done
-
-
-def main(repo: str, out: str, part: int = 0, parts: int = 1) -> None:
-    done = already_exported(out)
-    print(f"resuming after {len(done)} documents", file=sys.stderr)
-    listing = subprocess.run(
-        ["git", "-C", repo, "ls-tree", "-r", "--name-only", "HEAD", PREFIX],
+def resolve_commit(repo: str) -> str:
+    return subprocess.run(
+        ["git", "-C", repo, "rev-parse", "--verify", "HEAD^{commit}"],
         capture_output=True,
         text=True,
         check=True,
-    ).stdout.split("\n")
-    names = [n for n in listing if n.endswith(".json") and n.removeprefix(PREFIX) not in done]
-    size = -(-len(names) // parts)
-    names = names[part * size : (part + 1) * size]
-    target = out if parts == 1 else f"{out}.part{part}"
+    ).stdout.strip()
+
+
+def check_manifest(out: str, commit: str) -> None:
+    """Record the commit for a new export; refuse to resume one made from another commit."""
+    manifest = out + ".manifest.json"
+    if os.path.exists(manifest):
+        with open(manifest, encoding="utf-8") as fh:
+            recorded = json.load(fh)["commit"]
+        if recorded != commit:
+            raise SystemExit(
+                f"{out} was started from commit {recorded}, but the repo is now at {commit}; "
+                "start a new export instead of resuming"
+            )
+        return
+    with open(manifest, "w", encoding="utf-8") as fh:
+        json.dump({"commit": commit, "prefix": PREFIX}, fh)
+
+
+def list_blobs(repo: str, commit: str) -> list[tuple[str, str]]:
+    """(path, blob id) for every .json file under PREFIX, read NUL-delimited so no path is quoted."""
+    raw = subprocess.run(
+        ["git", "-C", repo, "ls-tree", "-r", "-z", commit, "--", PREFIX],
+        capture_output=True,
+        check=True,
+    ).stdout
+    blobs = []
+    for entry in raw.split(b"\0"):
+        if not entry:
+            continue
+        meta, _, path_bytes = entry.partition(b"\t")
+        kind, oid = meta.split()[1:3]
+        path = path_bytes.decode("utf-8")
+        if kind == b"blob" and path.endswith(".json"):
+            blobs.append((path, oid.decode()))
+    return sorted(blobs)
+
+
+def part_of(items: list[tuple[str, str]], part: int, parts: int) -> list[tuple[str, str]]:
+    """The fixed slice of the complete listing that belongs to one part."""
+    if not 0 <= part < parts:
+        raise ValueError(f"part must be between 0 and {parts - 1}, got {part}")
+    size = -(-len(items) // parts)
+    return items[part * size : (part + 1) * size]
+
+
+def cut_unfinished_line(path: str) -> int:
+    """Drop a last line that has no newline (an interrupted write). Returns bytes removed."""
+    if not os.path.exists(path):
+        return 0
+    with open(path, "rb+") as fh:
+        fh.seek(0, os.SEEK_END)
+        size = fh.tell()
+        if size == 0:
+            return 0
+        fh.seek(-1, os.SEEK_END)
+        if fh.read(1) == b"\n":
+            return 0
+        pos = size - 1
+        while pos > 0:
+            step = min(65536, pos)
+            fh.seek(pos - step)
+            chunk = fh.read(step)
+            nl = chunk.rfind(b"\n")
+            if nl != -1:
+                keep = pos - step + nl + 1
+                fh.truncate(keep)
+                return size - keep
+            pos -= step
+        fh.truncate(0)
+        return size
+
+
+def exported_paths(path: str) -> set[str]:
+    if not os.path.exists(path):
+        return set()
+    with open(path, encoding="utf-8") as fh:
+        return {json.loads(line)["path"] for line in fh if line.endswith("\n")}
+
+
+def target_for(out: str, part: int, parts: int) -> str:
+    return out if parts == 1 else f"{out}.part{part}"
+
+
+def export(repo: str, out: str, part: int = 0, parts: int = 1) -> tuple[int, int]:
+    """Export one part. Returns (exported now, unreadable)."""
+    commit = resolve_commit(repo)
+    check_manifest(out, commit)
+    target = target_for(out, part, parts)
+    removed = cut_unfinished_line(target)
+    if removed:
+        print(f"cut an unfinished last line ({removed} bytes) from {target}", file=sys.stderr)
+    done = exported_paths(target)
+    todo = [
+        (p, oid)
+        for p, oid in part_of(list_blobs(repo, commit), part, parts)
+        if p.removeprefix(PREFIX) not in done
+    ]
+    print(f"part {part}/{parts}: {len(done)} done, {len(todo)} to export", file=sys.stderr)
     # A large delta cache matters: Slack files are stored as long delta chains.
     proc = subprocess.Popen(
         ["git", "-C", repo, "-c", "core.deltaBaseCacheLimit=2g", "cat-file", "--batch"],
@@ -102,25 +189,59 @@ def main(repo: str, out: str, part: int = 0, parts: int = 1) -> None:
     if proc.stdin is None or proc.stdout is None:
         raise RuntimeError("could not open pipes to git cat-file")
     bad = 0
-    with open(target, "a", encoding="utf-8") as fh:
-        for i, name in enumerate(names):
-            proc.stdin.write(f"HEAD:{name}\n".encode())
-            proc.stdin.flush()
-            header = proc.stdout.readline().split()
-            if len(header) != 3:
-                raise RuntimeError(f"git cat-file gave no object for {name}: {header!r}")
-            body = proc.stdout.read(int(header[2]))
-            proc.stdout.read(1)
-            try:
-                fh.write(json.dumps(to_record(name, body), ensure_ascii=False) + "\n")
-            except (ValueError, KeyError):
-                bad += 1
-            if i % 50000 == 0:
-                print(i, file=sys.stderr, flush=True)
-    proc.stdin.close()
-    proc.wait()
-    print(f"exported {len(names) - bad} of {len(names)} remaining; unreadable {bad}", file=sys.stderr)
+    try:
+        with open(target, "a", encoding="utf-8") as fh:
+            for i, (path, oid) in enumerate(todo):
+                proc.stdin.write(f"{oid}\n".encode())
+                proc.stdin.flush()
+                header = proc.stdout.readline().split()
+                if len(header) != 3 or header[1] != b"blob":
+                    raise RuntimeError(f"git cat-file gave no blob for {path}: {header!r}")
+                body = proc.stdout.read(int(header[2]))
+                proc.stdout.read(1)
+                try:
+                    fh.write(json.dumps(to_record(path, body), ensure_ascii=False) + "\n")
+                except (ValueError, KeyError):
+                    bad += 1
+                if i % 50000 == 0:
+                    print(i, file=sys.stderr, flush=True)
+    finally:
+        proc.stdin.close()
+        proc.wait()
+    return len(todo) - bad, bad
+
+
+def merge(out: str, parts: int) -> int:
+    """Join part files into OUT, refusing if a part is unfinished or a path appears twice."""
+    if os.path.exists(out):
+        raise SystemExit(f"{out} already exists; refusing to merge over it")
+    seen: set[str] = set()
+    with open(out + ".tmp", "w", encoding="utf-8") as dst:
+        for part in range(parts):
+            src = target_for(out, part, parts)
+            with open(src, encoding="utf-8") as fh:
+                for line in fh:
+                    if not line.endswith("\n"):
+                        raise SystemExit(f"{src} ends with an unfinished line; resume that part first")
+                    path = json.loads(line)["path"]
+                    if path in seen:
+                        raise SystemExit(f"{path} appears in more than one part")
+                    seen.add(path)
+                    dst.write(line)
+    os.replace(out + ".tmp", out)
+    return len(seen)
+
+
+def main(argv: list[str]) -> None:
+    if argv[:1] == ["--merge"]:
+        n = merge(argv[1], int(argv[2]))
+        print(f"merged {n} documents into {argv[1]}", file=sys.stderr)
+        return
+    repo, out, *rest = argv
+    nums = [int(a) for a in rest[:2]]
+    exported, bad = export(repo, out, *nums)
+    print(f"exported {exported}; unreadable {bad}", file=sys.stderr)
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2], *(int(a) for a in sys.argv[3:5]))
+    main(sys.argv[1:])

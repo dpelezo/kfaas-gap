@@ -32,6 +32,7 @@ def test_near_duplicate_found_and_unrelated_not(binary):
 
 def test_normalise():
     assert normalise("Rate-Limit: 5,000/min!") == "rate limit 5 000 min"
+    assert normalise("Über_Größe 東京") == "über größe 東京"
 
 
 def test_chain_of_versions_forms_one_group(binary):
@@ -40,3 +41,38 @@ def test_chain_of_versions_forms_one_group(binary):
     sig = signatures([BASE, "unrelated words entirely " * 4, v2, v3], binary)
     found, _, _, _ = groups(sig, threshold=0.5)
     assert found == [[0, 2, 3]]
+
+
+def test_non_latin_copies_are_found(binary):
+    text = "東京 の 会議 は 来週 月曜日 に 延期 され ました 詳細 は 後ほど 共有 します よろしく"
+    sig = signatures([text, text, "printer on floor two is jammed again " * 5], binary)
+    assert sig[0, 0] != 0xFFFFFFFF
+    found, _, _, _ = groups(sig, threshold=0.5)
+    assert found == [[0, 1]]
+
+
+def test_a_failing_corpus_reader_stops_the_helper(binary):
+    def broken():
+        yield BASE
+        raise ValueError("bad record")
+
+    with pytest.raises(ValueError, match="bad record"):
+        signatures(broken(), binary)
+
+
+def test_pairs_record_paths(binary, tmp_path):
+    import json
+
+    from kfaas_gaps.duplicates import run
+
+    docs = [
+        {"doc_id": "same", "path": "jira/a.json", "source": "jira", "title": "", "text": BASE},
+        {"doc_id": "same", "path": "confluence/b.json", "source": "confluence", "title": "", "text": BASE},
+    ]
+    corpus = tmp_path / "c.jsonl"
+    corpus.write_text("\n".join(json.dumps(d) for d in docs) + "\n")
+    out = tmp_path / "pairs.jsonl"
+    summary = run(str(corpus), binary, str(out))
+    pair = json.loads(out.read_text())
+    assert {pair["a_path"], pair["b_path"]} == {"jira/a.json", "confluence/b.json"}
+    assert summary["groups"] == 1

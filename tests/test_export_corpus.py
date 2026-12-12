@@ -1,7 +1,8 @@
 import json
+import subprocess
 
 import pytest
-from tools.export_corpus import as_list, to_record
+from tools.export_corpus import as_list, cut_unfinished_line, export, merge, to_record
 
 
 def _raw(**fields):
@@ -50,3 +51,92 @@ def test_as_list():
     assert as_list("['a', 'b']") == ["a", "b"]
     assert as_list("plain text") == ["plain text"]
     assert as_list(None) == [None]
+
+
+# --- export end to end, on a small temporary git repo -------------------------------------------
+
+NAMES = ["jira/a.json", "jira/b.json", "slack/ç-über.json", "slack/d.json", "confluence/e.json"]
+
+
+def _git(repo, *args):
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
+def _repo(tmp_path, names=NAMES):
+    repo = tmp_path / "bench"
+    _git(tmp_path, "init", "-q", str(repo))
+    for i, name in enumerate(names):
+        f = repo / "generated_data/sources" / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(
+            json.dumps(
+                {
+                    "dataset_doc_uuid": f"d{i}",
+                    "title_field_name": "t",
+                    "t": name,
+                    "content_field_names": ["body"],
+                    "body": f"text {i}",
+                }
+            )
+        )
+    (repo / "questions.jsonl").write_text("must never be exported\n")
+    _git(repo, "add", ".")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "c")
+    return repo
+
+
+def _paths(path):
+    return [json.loads(line)["path"] for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_parts_run_one_after_another_cover_every_file_once(tmp_path):
+    repo, out = _repo(tmp_path), tmp_path / "corpus.jsonl"
+    export(str(repo), str(out), 0, 2)
+    export(str(repo), str(out), 1, 2)
+    assert merge(str(out), 2) == len(NAMES)
+    assert sorted(_paths(out)) == sorted(NAMES)
+
+
+def test_non_ascii_file_name_is_exported(tmp_path):
+    repo, out = _repo(tmp_path), tmp_path / "corpus.jsonl"
+    export(str(repo), str(out))
+    assert "slack/ç-über.json" in _paths(out)
+
+
+def test_resume_cuts_a_half_written_line(tmp_path):
+    repo, out = _repo(tmp_path), tmp_path / "corpus.jsonl"
+    export(str(repo), str(out))
+    lines = out.read_bytes().splitlines(keepends=True)
+    out.write_bytes(b"".join(lines[:2]) + lines[2][:7])  # interrupted mid-record (inside a UTF-8 name)
+    exported, bad = export(str(repo), str(out))
+    assert (exported, bad) == (3, 0)
+    assert sorted(_paths(out)) == sorted(NAMES)
+
+
+def test_resume_from_another_commit_is_refused(tmp_path):
+    repo, out = _repo(tmp_path), tmp_path / "corpus.jsonl"
+    export(str(repo), str(out), 0, 2)
+    (repo / "generated_data/sources/jira/a.json").write_text('{"changed": true}')
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "c2")
+    with pytest.raises(SystemExit, match="start a new export"):
+        export(str(repo), str(out), 1, 2)
+
+
+def test_merge_refuses_an_unfinished_part(tmp_path):
+    repo, out = _repo(tmp_path), tmp_path / "corpus.jsonl"
+    export(str(repo), str(out), 0, 2)
+    export(str(repo), str(out), 1, 2)
+    part = tmp_path / "corpus.jsonl.part1"
+    part.write_bytes(part.read_bytes()[:-3])
+    with pytest.raises(SystemExit, match="unfinished line"):
+        merge(str(out), 2)
+
+
+def test_cut_unfinished_line(tmp_path):
+    f = tmp_path / "x.jsonl"
+    f.write_bytes(b'{"a": 1}\n{"b"')
+    assert cut_unfinished_line(str(f)) == 4
+    assert f.read_bytes() == b'{"a": 1}\n'
+    f.write_bytes(b"no newline at all")
+    assert cut_unfinished_line(str(f)) == 17
+    assert f.read_bytes() == b""

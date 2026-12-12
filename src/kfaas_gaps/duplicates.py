@@ -8,6 +8,7 @@ each pair is kept if its estimated Jaccard similarity of word 5-grams is at leas
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import subprocess
@@ -17,7 +18,7 @@ from collections.abc import Iterable
 import numpy as np
 
 K = 128
-_WORDS = re.compile(r"[a-z0-9]+")
+_WORDS = re.compile(r"[^\W_]+")  # letters and digits in any script
 
 
 def normalise(text: str) -> str:
@@ -25,16 +26,26 @@ def normalise(text: str) -> str:
 
 
 def signatures(texts: Iterable[str], binary: str) -> np.ndarray:
+    """MinHash signatures, one row per text. If reading the texts fails, the helper is stopped."""
     proc = subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     stdin, stdout = proc.stdin, proc.stdout
     if stdin is None or stdout is None:
+        proc.kill()
         raise RuntimeError(f"could not open pipes to {binary}")
     chunks: list[bytes] = []
-    reader = threading.Thread(target=lambda: chunks.append(stdout.read()))
+    reader = threading.Thread(target=lambda: chunks.append(stdout.read()), daemon=True)
     reader.start()
-    for text in texts:
-        stdin.write((normalise(text) + "\n").encode())
-    stdin.close()
+    try:
+        for text in texts:
+            stdin.write((normalise(text) + "\n").encode())
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    finally:
+        if not stdin.closed:
+            with contextlib.suppress(BrokenPipeError):
+                stdin.close()
     reader.join()
     if proc.wait() != 0:
         raise RuntimeError(f"{binary} exited with code {proc.returncode}")
@@ -94,13 +105,16 @@ def groups(sig: np.ndarray, threshold: float = 0.5, **kw):
 
 
 def run(corpus_path: str, binary: str, out_path: str, threshold: float = 0.5) -> dict:
-    ids, sources = [], []
+    ids: list[str] = []
+    paths: list[str] = []
+    sources: list[str] = []
 
     def texts():
         with open(corpus_path, encoding="utf-8") as fh:
             for line in fh:
                 d = json.loads(line)
                 ids.append(d["doc_id"])
+                paths.append(d["path"])
                 sources.append(d["source"])
                 yield f"{d['title']}\n{d['text']}"
 
@@ -113,6 +127,8 @@ def run(corpus_path: str, binary: str, out_path: str, threshold: float = 0.5) ->
                     {
                         "a": ids[i],
                         "b": ids[j],
+                        "a_path": paths[i],
+                        "b_path": paths[j],
                         "similarity": round(sim, 3),
                         "sources": [sources[i], sources[j]],
                     }

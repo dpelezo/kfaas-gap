@@ -92,3 +92,57 @@ def test_missing_document_raises(tmp_path):
         idx.text("nope")
     with pytest.raises(LookupError, match="at jira/z.json"):
         idx.text("dup", path="jira/z.json")
+
+
+def test_non_ascii_query_words_are_kept():
+    assert to_match("über 東京") == '"über" OR "東京"'
+
+
+def test_non_ascii_documents_are_found(tmp_path):
+    docs = [
+        {
+            "doc_id": "j",
+            "source": "slack",
+            "path": "slack/j.json",
+            "date": "",
+            "title": "",
+            "text": "Größe des Clusters in München",
+        }
+    ]
+    p = tmp_path / "corpus.jsonl"
+    p.write_text(json.dumps(docs[0], ensure_ascii=False) + "\n", encoding="utf-8")
+    build(str(p), str(tmp_path / "i.sqlite"))
+    assert [h.doc_id for h in KeywordIndex(str(tmp_path / "i.sqlite")).search("München")] == ["j"]
+
+
+def test_limit_below_one_is_refused(tmp_path):
+    idx = _corpus(tmp_path)
+    with pytest.raises(ValueError, match="at least 1"):
+        idx.search("nebula", k=-1)
+
+
+def test_odd_file_name_still_opens_read_only(tmp_path):
+    p = tmp_path / "corpus.jsonl"
+    p.write_text(
+        json.dumps({"doc_id": "a", "source": "s", "path": "s/a.json", "date": "", "title": "t", "text": "x"})
+        + "\n"
+    )
+    db = tmp_path / "odd?name#1.sqlite"
+    build(str(p), str(db))
+    idx = KeywordIndex(str(db))
+    with pytest.raises(sqlite3.OperationalError):
+        idx._con.execute("DELETE FROM docs")
+    assert not (tmp_path / "odd").exists()
+
+
+def test_missing_index_file_raises(tmp_path):
+    with pytest.raises(FileNotFoundError, match="no index"):
+        KeywordIndex(str(tmp_path / "missing.sqlite"))
+
+
+def test_text_lookup_uses_the_key_index(tmp_path):
+    idx = _corpus(tmp_path)
+    plan = idx._con.execute(
+        "EXPLAIN QUERY PLAN SELECT doc_rowid FROM doc_keys WHERE doc_id = ?", ("d1",)
+    ).fetchall()
+    assert any("doc_keys_by_id" in str(row) for row in plan)
