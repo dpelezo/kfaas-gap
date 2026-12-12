@@ -99,32 +99,37 @@ def build(corpus_path: str, db_path: str, batch: int = 5000) -> int:
 
 
 def _build_into(corpus_path: str, db_path: str, batch: int) -> int:
+    """Two tables share a rowid: `docs`, a contentless FTS5 index of NFKC-normalised title and
+    text (search only), and `doc_store`, the original fields exactly as in the corpus. Lookups
+    return the originals, so evidence is never altered by normalisation ("2²" stays "2²")."""
     con = sqlite3.connect(db_path)
     con.execute("PRAGMA journal_mode=OFF")
     con.execute("PRAGMA synchronous=OFF")
+    con.execute("CREATE VIRTUAL TABLE docs USING fts5(title, text, content='', tokenize='porter unicode61')")
     con.execute(
-        "CREATE VIRTUAL TABLE docs USING fts5("
-        "doc_id UNINDEXED, source UNINDEXED, path UNINDEXED, date UNINDEXED, title, text, "
-        "tokenize='porter unicode61')"
+        "CREATE TABLE doc_store (rowid INTEGER PRIMARY KEY, doc_id TEXT NOT NULL, source TEXT NOT NULL, "
+        "path TEXT NOT NULL, date TEXT NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL)"
     )
-    rows, n = [], 0
+    stored: list[tuple] = []
+    indexed: list[tuple] = []
+    n = 0
+
+    def flush() -> None:
+        con.executemany("INSERT INTO doc_store VALUES (?,?,?,?,?,?,?)", stored)
+        con.executemany("INSERT INTO docs(rowid, title, text) VALUES (?,?,?)", indexed)
+        stored.clear()
+        indexed.clear()
+
     with open(corpus_path, encoding="utf-8") as fh:
         for line in fh:
             d = json.loads(line)
-            rows.append((d["doc_id"], d["source"], d["path"], d["date"], nfkc(d["title"]), nfkc(d["text"])))
-            if len(rows) >= batch:
-                con.executemany("INSERT INTO docs VALUES (?,?,?,?,?,?)", rows)
-                n += len(rows)
-                rows = []
-    if rows:
-        con.executemany("INSERT INTO docs VALUES (?,?,?,?,?,?)", rows)
-        n += len(rows)
-    # FTS5 columns can't be indexed, so a plain table maps (doc_id, path) to the FTS rowid.
-    con.execute(
-        "CREATE TABLE doc_keys (doc_rowid INTEGER PRIMARY KEY, doc_id TEXT NOT NULL, path TEXT NOT NULL)"
-    )
-    con.execute("INSERT INTO doc_keys SELECT rowid, doc_id, path FROM docs")
-    con.execute("CREATE INDEX doc_keys_by_id ON doc_keys (doc_id, path)")
+            n += 1
+            stored.append((n, d["doc_id"], d["source"], d["path"], d["date"], d["title"], d["text"]))
+            indexed.append((n, nfkc(d["title"]), nfkc(d["text"])))
+            if len(stored) >= batch:
+                flush()
+    flush()
+    con.execute("CREATE INDEX doc_store_by_id ON doc_store (doc_id, path)")
     con.commit()
     con.execute("INSERT INTO docs(docs) VALUES ('optimize')")
     con.commit()
@@ -167,8 +172,9 @@ class KeywordIndex:
         if not match:
             return []
         rows = self._con.execute(
-            "SELECT doc_id, source, path, date, title, bm25(docs, 0, 0, 0, 0, 2.0, 1.0) AS s "
-            "FROM docs WHERE docs MATCH ? ORDER BY s LIMIT ?",
+            "SELECT d.doc_id, d.source, d.path, d.date, d.title, bm25(docs, 2.0, 1.0) AS s "
+            "FROM docs JOIN doc_store AS d ON d.rowid = docs.rowid "
+            "WHERE docs MATCH ? ORDER BY s LIMIT ?",
             (match, k),
         ).fetchall()
         return [Hit(*r[:5], score=-r[5]) for r in rows]
@@ -178,11 +184,11 @@ class KeywordIndex:
         ambiguous ID without a path raises instead of returning one file at random."""
         if path is not None:
             keys = self._con.execute(
-                "SELECT doc_rowid, path FROM doc_keys WHERE doc_id = ? AND path = ?", (doc_id, path)
+                "SELECT rowid, path FROM doc_store WHERE doc_id = ? AND path = ?", (doc_id, path)
             ).fetchall()
         else:
             keys = self._con.execute(
-                "SELECT doc_rowid, path FROM doc_keys WHERE doc_id = ?", (doc_id,)
+                "SELECT rowid, path FROM doc_store WHERE doc_id = ?", (doc_id,)
             ).fetchall()
             if len(keys) > 1:
                 paths = ", ".join(k[1] for k in keys)
@@ -190,6 +196,6 @@ class KeywordIndex:
         if not keys:
             raise LookupError(f"no document with id {doc_id}" + (f" at {path}" if path else ""))
         title, text = self._con.execute(
-            "SELECT title, text FROM docs WHERE rowid = ?", (keys[0][0],)
+            "SELECT title, text FROM doc_store WHERE rowid = ?", (keys[0][0],)
         ).fetchone()
         return f"{title}\n{text}"

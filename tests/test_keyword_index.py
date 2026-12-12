@@ -143,9 +143,9 @@ def test_missing_index_file_raises(tmp_path):
 def test_text_lookup_uses_the_key_index(tmp_path):
     idx = _corpus(tmp_path)
     plan = idx._con.execute(
-        "EXPLAIN QUERY PLAN SELECT doc_rowid FROM doc_keys WHERE doc_id = ?", ("d1",)
+        "EXPLAIN QUERY PLAN SELECT rowid FROM doc_store WHERE doc_id = ?", ("d1",)
     ).fetchall()
-    assert any("doc_keys_by_id" in str(row) for row in plan)
+    assert any("doc_store_by_id" in str(row) for row in plan)
 
 
 def test_decomposed_accents_match_composed_text():
@@ -204,3 +204,20 @@ def test_a_build_finishing_second_does_not_replace_the_first(tmp_path, monkeypat
         build(str(good), str(db))
     assert db.read_bytes() == b"first build's index"
     assert [p.name for p in tmp_path.iterdir() if "building" in p.name] == []
+
+
+def test_lookups_return_the_original_text(tmp_path):
+    doc = {
+        "doc_id": "m",
+        "source": "s",
+        "path": "s/m",
+        "date": "",
+        "title": "Area",
+        "text": "size is 2\u00b2 m in the o\ufb03ce",
+    }
+    p = tmp_path / "corpus.jsonl"
+    p.write_text(json.dumps(doc) + "\n")
+    build(str(p), str(tmp_path / "i.sqlite"))
+    idx = KeywordIndex(str(tmp_path / "i.sqlite"))
+    assert idx.text("m") == "Area\nsize is 2\u00b2 m in the o\ufb03ce"
+    assert [h.doc_id for h in idx.search("office")] == ["m"]

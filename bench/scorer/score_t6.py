@@ -63,9 +63,13 @@ def score(questions, splits, pairs):
             f"expected {EXPECTED_QUESTIONS} distinct Conflicting questions, "
             f"found {len(conflicting)} rows with {len(distinct)} distinct ids"
         )
-    unknown = {splits.get(q["question_id"]) for q in conflicting} - set(SPLITS)
+    unknown = [
+        splits.get(q["question_id"]) for q in conflicting if splits.get(q["question_id"]) not in SPLITS
+    ]
     if unknown:
-        raise SystemExit(f"split labels must be {' or '.join(SPLITS)}; found {sorted(map(str, unknown))}")
+        raise SystemExit(
+            f"split labels must be {' or '.join(SPLITS)}; found {sorted({repr(u) for u in unknown})}"
+        )
     found_by_q: dict[str, bool] = {}
     by_split: dict[str, list[bool]] = defaultdict(list)
     for q in conflicting:

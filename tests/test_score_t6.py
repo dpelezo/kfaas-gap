@@ -133,3 +133,10 @@ def test_unknown_split_labels_are_refused():
     splits["q3"] = "all"
     with pytest.raises(SystemExit, match="split labels"):
         score(_questions([["a"]] * 20), splits, [])
+
+
+def test_non_string_split_labels_get_the_clear_error():
+    splits: dict[str, object] = dict(_splits(20))
+    splits["q3"] = ["held_out"]
+    with pytest.raises(SystemExit, match="split labels"):
+        score(_questions([["a"]] * 20), splits, [])
