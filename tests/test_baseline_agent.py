@@ -286,5 +286,21 @@ def test_the_summary_counts_why_replies_went_wrong(tmp_path):
             "reply was not the requested JSON": 1,
         },
         "empty_answers": 1,
+        "empty_answers_by_finish_reason": {"length": 1},
         "reasoning_tokens": 805,
+        "reasoning_tokens_in_empty_answers": 800,
     }
+
+
+def test_odd_finish_reasons_are_logged_as_plain_labels(tmp_path):
+    finishes = ["::warning::forged", None, "stop"]
+
+    def transport(url, headers, body, timeout):
+        reply = {
+            "choices": [{"message": {"content": GOOD}, "finish_reason": finishes.pop(0)}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        }
+        return 200, json.dumps(reply).encode()
+
+    summary = run(_questions(tmp_path), search, fetch, _client(transport), str(tmp_path / "r"))
+    assert summary["replies_this_run"]["finish_reasons"] == {"none": 1, "other": 1, "stop": 1}

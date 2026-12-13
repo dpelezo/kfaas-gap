@@ -252,3 +252,18 @@ def test_any_unusable_token_counts_stop_a_budgeted_client(usage):
     with pytest.raises(BudgetUnenforceableError, match="can't be enforced"):
         c.chat([{"role": "user", "content": "q"}])
     assert c.unenforceable is not None
+
+
+@pytest.mark.parametrize("value", ["null", "[]", '"text"', "3"])
+def test_extra_body_must_be_an_object(monkeypatch, value):
+    monkeypatch.setenv("LLM_MODEL", "test/model")
+    monkeypatch.setenv("LLM_API_KEY", FAKE_KEY)
+    monkeypatch.setenv("LLM_EXTRA_BODY", value)
+    with pytest.raises(LLMError, match="must be a JSON object"):
+        ChatClient.from_env()
+
+
+@pytest.mark.parametrize("key", ["stream", "n", "max_completion_tokens"])
+def test_extra_body_cant_change_how_replies_are_counted(key):
+    with pytest.raises(LLMError, match=key):
+        _client(FakeTransport(), extra_body={key: True})

@@ -95,6 +95,16 @@ def build_messages(question: str, docs: list[Retrieved]) -> list[dict[str, str]]
 _JSON_OBJECT = re.compile(r"\{.*\}", re.S)
 
 
+_FINISH = re.compile(r"[a-z_]{1,32}")
+
+
+def _finish_label(value: Any) -> str:
+    """A provider's finish_reason as a safe log label: plain lowercase words, else "other"."""
+    if value is None:
+        return "none"
+    return value if isinstance(value, str) and _FINISH.fullmatch(value) else "other"
+
+
 def _reasoning_tokens(usage: Any) -> int:
     """Reasoning tokens a reply reports (usage.completion_tokens_details.reasoning_tokens), else 0."""
     details = usage.get("completion_tokens_details") if isinstance(usage, dict) else None
@@ -301,6 +311,8 @@ def run(
     started = time.monotonic()
     answered = errors = parse_problems = empty_answers = reasoning_tokens = 0
     finish_reasons: Counter[str] = Counter()
+    empty_by_finish: Counter[str] = Counter()
+    reasoning_in_empty = 0
     problem_kinds: Counter[str] = Counter()
     stopped_by_budget = False
     stopped_reason: str | None = None
@@ -350,10 +362,15 @@ def run(
             traces.flush()
             parse_problems += bool(problems)
             assert reply is not None
-            finish_reasons[str(reply.finish_reason)] += 1
+            finish = _finish_label(reply.finish_reason)
+            finish_reasons[finish] += 1
             problem_kinds.update(p.split(":", 1)[0] for p in problems)
-            empty_answers += not answer
-            reasoning_tokens += _reasoning_tokens(reply.usage)
+            reasoning = _reasoning_tokens(reply.usage)
+            reasoning_tokens += reasoning
+            if not answer:
+                empty_answers += 1
+                empty_by_finish[finish] += 1
+                reasoning_in_empty += reasoning
             answers.write(
                 json.dumps({"id": item["id"], "answer": answer, "document_ids": cited}, ensure_ascii=False)
                 + "\n"
@@ -375,7 +392,9 @@ def run(
             "finish_reasons": dict(sorted(finish_reasons.items())),
             "problems": dict(sorted(problem_kinds.items())),
             "empty_answers": empty_answers,
+            "empty_answers_by_finish_reason": dict(sorted(empty_by_finish.items())),
             "reasoning_tokens": reasoning_tokens,
+            "reasoning_tokens_in_empty_answers": reasoning_in_empty,
         },
         "stopped_by_budget": stopped_by_budget,
         "stopped_reason": stopped_reason,
