@@ -1,0 +1,132 @@
+"""The agent workflow keeps the two sides apart, job by job (a text check: no YAML parser)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import pathlib
+import re
+import subprocess
+import sys
+import textwrap
+
+import pytest
+from tests.test_boundary import FORBIDDEN
+
+WORKFLOW = pathlib.Path(__file__).resolve().parents[1] / ".github" / "workflows" / "agent.yml"
+
+
+def jobs() -> dict[str, str]:
+    """Each top-level job's text, keyed by its id."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    body = text.split("\njobs:\n", 1)[1]
+    parts = re.split(r"(?m)^  ([a-z][a-z0-9_-]*):\n", body)
+    return dict(zip(parts[1::2], parts[2::2], strict=True))
+
+
+def test_the_jobs_are_the_expected_three():
+    assert list(jobs()) == ["questions", "agent", "convert"]
+
+
+def test_the_agent_job_never_gets_the_key_or_the_answer_key():
+    agent = jobs()["agent"]
+    assert "SPLIT_KEY" not in agent
+    assert not [line for line in agent.splitlines() if FORBIDDEN.search(line)]
+    assert "rm -rf bench-src" in agent
+    # the checkout is deleted before the agent runs
+    assert agent.index("rm -rf bench-src") < agent.index("bench.system.baseline_agent")
+
+
+def test_the_agent_runs_on_tuning_only_with_a_budget():
+    agent = jobs()["agent"]
+    assert "--split tuning" in agent
+    assert "held_out" not in agent
+    assert "LLM_TOKEN_BUDGET: ${{ inputs.token_budget }}" in agent
+
+
+def test_the_key_is_only_in_scorer_jobs_and_never_printed():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    for name, job in jobs().items():
+        if "SPLIT_KEY" in job:
+            assert name in {"questions", "convert"}
+    assert not re.search(r"echo[^\n]*SPLIT_KEY", text)
+
+
+def test_on_demand_only():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert re.search(r"(?m)^on:\n  workflow_dispatch:", text)
+    assert not re.search(r"(?m)^  (push|pull_request|schedule):", text.split("\njobs:\n")[0])
+
+
+def test_actions_are_pinned_by_commit():
+    uses = re.findall(r"uses: (\S+)", WORKFLOW.read_text(encoding="utf-8"))
+    assert uses
+    assert all(re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", u) for u in uses)
+
+
+def _script(job: str, step_name: str) -> str:
+    """The Python heredoc of a step, as the runner would run it."""
+    text = jobs()[job]
+    start = text.index(f"- name: {step_name}")
+    body = text[start:]
+    script = body.split("<<'EOF'\n", 1)[1].split("\n          EOF", 1)[0]
+    return textwrap.dedent(script)
+
+
+def _run(script: str, env: dict[str, str], cwd: pathlib.Path | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-I", "-c", script], env={**env, "PATH": ""}, cwd=cwd, capture_output=True, text=True
+    )
+
+
+@pytest.mark.parametrize(
+    ("limit", "budget", "error"),
+    [
+        ("50", "1500000", None),
+        ("150", "4500000", None),
+        ("0", "1500000", "limit must be"),
+        ("151", "5000000", "limit must be"),
+        ("ten", "1500000", "limit must be"),
+        ("50", "0", "token_budget must be"),
+        ("50", "5000001", "token_budget must be"),
+        ("150", "1500000", "too small for 150 questions"),
+    ],
+)
+def test_the_dispatch_inputs_are_checked(limit, budget, error):
+    result = _run(_script("questions", "Check inputs"), {"LIMIT": limit, "BUDGET": budget})
+    if error is None:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode != 0
+        assert error in result.stderr
+
+
+def test_answers_from_another_public_file_are_refused(tmp_path):
+    (tmp_path / "system").mkdir()
+    (tmp_path / "run").mkdir()
+    public = tmp_path / "system" / "public_questions.jsonl"
+    public.write_text('{"id": "q_1", "question": "?", "split": "tuning"}\n')
+    script = _script("convert", "Check the answers came from this public file")
+    digest = hashlib.sha256(public.read_bytes()).hexdigest()
+    (tmp_path / "run" / "run.json").write_text(json.dumps({"questions_sha256": digest}))
+    assert _run(script, {}, cwd=tmp_path).returncode == 0
+    (tmp_path / "run" / "run.json").write_text(json.dumps({"questions_sha256": "0" * 64}))
+    result = _run(script, {}, cwd=tmp_path)
+    assert result.returncode != 0
+    assert "different public file" in result.stderr
+
+
+def test_the_public_file_check_comes_before_conversion():
+    convert = jobs()["convert"]
+    assert convert.index("cmp system/public_questions.jsonl") < convert.index("bench.scorer.to_evaluator")
+    assert convert.index("questions_sha256") < convert.index("bench.scorer.to_evaluator")
+
+
+def test_model_text_is_printed_with_workflow_commands_paused():
+    convert = jobs()["convert"]
+    stop, cat, resume = (
+        convert.index('echo "::stop-commands::$stop_token"'),
+        convert.index("cat eval/answers.jsonl"),
+        convert.index('echo "::$stop_token::"'),
+    )
+    assert stop < cat < resume

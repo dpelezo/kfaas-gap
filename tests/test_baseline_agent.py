@@ -39,7 +39,7 @@ def _questions(tmp_path, n=3):
     return str(p)
 
 
-def _transport(contents):
+def _transport(contents, usage=(100, 20)):
     replies = list(contents)
     seen = []
 
@@ -55,7 +55,7 @@ def _transport(contents):
         return 200, json.dumps(
             {
                 "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
-                "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+                "usage": {"prompt_tokens": usage[0], "completion_tokens": usage[1]},
             }
         ).encode()
 
@@ -118,9 +118,11 @@ def test_a_rerun_resumes_where_it_stopped(tmp_path):
 
 
 def test_a_spent_budget_stops_cleanly(tmp_path):
-    transport, seen = _transport([GOOD] * 3)
-    summary = run(_questions(tmp_path), search, fetch, _client(transport, budget=150), str(tmp_path / "r"))
-    assert len(seen) == 2  # 120 tokens after one call, 240 after two; the third is refused
+    transport, seen = _transport([GOOD] * 3, usage=(500_000, 0))
+    summary = run(
+        _questions(tmp_path), search, fetch, _client(transport, budget=1_000_000), str(tmp_path / "r")
+    )
+    assert len(seen) == 2  # 500,000 tokens after one call, 1,000,000 after two; the third is refused
     assert summary["stopped_by_budget"] is True
     assert summary["complete"] is False
 

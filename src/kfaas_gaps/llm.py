@@ -6,13 +6,17 @@ Mirrors agent-launchpad's client (same environment variables), without httpx:
     LLM_MODEL         required, e.g. deepseek/deepseek-v4.1-flash
     LLM_API_KEY       or OPENROUTER_API_KEY; LLM_API_KEY wins when both are set
     LLM_EXTRA_BODY    optional JSON merged into each request (never secrets)
-    LLM_TOKEN_BUDGET  optional hard limit on prompt + completion tokens for this client
+    LLM_TOKEN_BUDGET  optional limit on prompt + completion tokens for this client
     LLM_RECORDING     off (default), record or replay
     LLM_RECORDING_PATH where recordings are read and written, one JSON object per line
 
 The key is sent only in the Authorization header; it is never logged, printed or put in
-an error message. With a budget, a call is refused once the budget is spent (the call in
-flight can overshoot by at most its own size). Recording saves each reply under a hash of
+an error message. With a budget, a call is refused unless its estimate fits what is left:
+prompt characters / 2 plus max_tokens, a deliberately high estimate (English text runs about
+4 characters per token), so spending stays under the budget unless the provider counts a
+prompt at under 2 characters per token. Reported usage is counted even when a reply is
+rejected, and a timed-out attempt (which may have been billed with no usage reported) keeps
+its estimate as unconfirmed spending. Recording saves each reply under a hash of
 its request; replay answers from those replies with no network call.
 """
 
@@ -105,6 +109,8 @@ class ChatClient:
     prompt_tokens: int = field(default=0, init=False)
     completion_tokens: int = field(default=0, init=False)
     unenforceable: str | None = field(default=None, init=False)
+    # tokens reserved for attempts that may have been billed but reported no usage (timeouts)
+    unconfirmed_tokens: int = field(default=0, init=False)
     calls: int = field(default=0, init=False)
     cost: float = field(default=0.0, init=False)
     providers: dict[str, int] = field(default_factory=dict, init=False)
@@ -153,7 +159,23 @@ class ChatClient:
 
     @property
     def used(self) -> int:
-        return self.prompt_tokens + self.completion_tokens
+        return self.prompt_tokens + self.completion_tokens + self.unconfirmed_tokens
+
+    @staticmethod
+    def estimate(messages: list[dict[str, str]], max_tokens: int) -> int:
+        """A high estimate of a call's tokens: prompt characters / 2, plus the answer allowance."""
+        return -(-sum(len(m.get("content") or "") for m in messages) // 2) + max_tokens
+
+    def _check_fits(self, estimate: int) -> None:
+        if self.budget is None:
+            return
+        if self.used >= self.budget:
+            raise BudgetExceededError(f"token budget of {self.budget} spent ({self.used} used)")
+        if self.used + estimate > self.budget:
+            raise BudgetExceededError(
+                f"the next call (estimated {estimate} tokens) doesn't fit the {self.budget - self.used} "
+                f"tokens left of the budget of {self.budget}"
+            )
 
     def usage_report(self) -> dict[str, Any]:
         return {
@@ -163,6 +185,7 @@ class ChatClient:
             "completion_tokens": self.completion_tokens,
             "budget": self.budget,
             "budget_unenforceable": self.unenforceable,
+            "unconfirmed_tokens": self.unconfirmed_tokens,
             "cost_usd": round(self.cost, 6),
             "providers": dict(self.providers),
         }
@@ -170,8 +193,8 @@ class ChatClient:
     def chat(self, messages: list[dict[str, str]], max_tokens: int = 800, temperature: float = 0.0) -> Reply:
         if self.unenforceable is not None:
             raise BudgetUnenforceableError(f"no further calls: {self.unenforceable}")
-        if self.budget is not None and self.used >= self.budget:
-            raise BudgetExceededError(f"token budget of {self.budget} spent ({self.used} used)")
+        estimate = self.estimate(messages, max_tokens)
+        self._check_fits(estimate)
         body = {
             "model": self.model,
             "messages": messages,
@@ -186,24 +209,29 @@ class ChatClient:
                 raise NotRecordedError(f"no recorded reply for request {key[:12]}")
             data = self._recorded[key]
         else:
-            data = self._post(body)
+            data = self._post(body, estimate)
             if self.recording == "record":
                 assert self.recording_path is not None
                 with open(self.recording_path, "a", encoding="utf-8") as fh:
                     fh.write(json.dumps({"key": key, "response": data}, ensure_ascii=False) + "\n")
         return self._read(data, time.monotonic() - started)
 
-    def _post(self, body: dict[str, Any]) -> dict[str, Any]:
+    def _post(self, body: dict[str, Any], estimate: int = 0) -> dict[str, Any]:
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
         payload = json.dumps(body).encode()
         delay = 2.0
         for attempt in range(self.retries + 1):
+            if attempt:
+                self._check_fits(estimate)  # a retry must fit what is left, too
             try:
                 status, raw = self.transport(
                     f"{self.base_url}/chat/completions", headers, payload, self.timeout
                 )
             except (TimeoutError, OSError) as err:
                 status, raw = 0, str(type(err).__name__).encode()
+                if self.budget is not None:
+                    # the provider may have processed and billed it: keep the estimate as spent
+                    self.unconfirmed_tokens += estimate
             if status == 200:
                 try:
                     return json.loads(raw)
@@ -217,6 +245,20 @@ class ChatClient:
         raise AssertionError("unreachable")
 
     def _read(self, data: dict[str, Any], seconds: float) -> Reply:
+        try:
+            return self._read_checked(data, seconds)
+        except BudgetUnenforceableError:
+            raise
+        except LLMError:
+            # a rejected reply may still have been billed: count its usage when it reports any
+            counts = _usable_counts(data.get("usage")) if isinstance(data, dict) else None
+            if counts is not None:
+                self.calls += 1
+                self.prompt_tokens += counts[0]
+                self.completion_tokens += counts[1]
+            raise
+
+    def _read_checked(self, data: dict[str, Any], seconds: float) -> Reply:
         if not isinstance(data, dict):
             raise LLMError("the reply is not a JSON object")
         if data.get("error"):
@@ -277,6 +319,17 @@ class ChatClient:
             provider if isinstance(provider, str) else None,
             round(seconds, 3),
         )
+
+
+def _usable_counts(usage: Any) -> tuple[int, int] | None:
+    """(prompt, completion) when a reply's usage carries both counts as non-negative whole numbers."""
+    if not isinstance(usage, dict) or "prompt_tokens" not in usage or "completion_tokens" not in usage:
+        return None
+    try:
+        prompt, completion = int(usage["prompt_tokens"]), int(usage["completion_tokens"])
+    except (TypeError, ValueError):
+        return None
+    return (prompt, completion) if prompt >= 0 and completion >= 0 else None
 
 
 def _error_text(raw: bytes, secret: str = "") -> str:
