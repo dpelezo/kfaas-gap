@@ -9,7 +9,7 @@ Every score is reported with its 95% Wilson interval and the count it comes from
 These turn the plan's words into rules code can apply. They are scorer-side: the system side never sees question types, gold documents or correctness.
 
 - **Answer key:** the benchmark's `questions.jsonl` at commit `d36685e27371`, read by `bench/scorer/` only.
-- **Correct:** the benchmark's own evaluator (`answer_evaluation`, run with `--no-correction`) judges the answer correct. For Info Not Found questions, correct means the agent said the answer isn't in the records.
+- **Correct:** the benchmark's own evaluator (`answer_evaluation`, run with `--no-correction`), using the judge chosen in T0, judges the answer correct. For Info Not Found questions, correct means the agent said the answer isn't in the records.
 - **Failed question:** an answer the evaluator judges not correct.
 - **Retrieved documents:** the documents in the agent's trace for that question (its top 10).
 - **Cause of a failure** (ground truth for T1, T2 and T3), in this order:
@@ -20,6 +20,18 @@ These turn the plan's words into rules code can apply. They are scorer-side: the
 - **Gold documents with shared IDs:** four document IDs belong to two files each; a gold ID counts as retrieved if any file with that ID was retrieved.
 
 ## The tests
+
+### T0. Choose the judge by measurement
+
+*Claim: a judge's verdicts are only ground truth if they agree with careful human ones. Every other test inherits the judge's errors, so the judge is chosen first, by an eval.*
+
+- **Reference:** the owner's hand labels: about 50 baseline-agent answers to tuning questions, each marked correct or incorrect against the official answer, written before any candidate's verdicts are seen. No candidate model produces the reference.
+- **Candidates:** Claude Haiku 5.5, GPT-5 mini, GPT-5.4 (the evaluator's default) and Claude Sonnet 5.5, each run as the benchmark evaluator's judge on the same answers. DeepSeek, the answer model, is excluded: it would grade its own answers.
+- **Measure:** agreement with the hand labels on correct/incorrect, with its 95% interval.
+- **Floor:** at least 90% agreement, with the lower bound at 80% or more. A candidate under the floor can't win.
+- **Winner:** the candidate with the highest agreement among those over the floor. Candidates whose intervals overlap the best one's count as tied, and among tied candidates the cheapest per full run wins.
+- **If none clears the floor:** the results are recorded as they are, and the owner decides whether to label more answers or accept the best candidate with its measured agreement stated on every result.
+- The winner judges every scored run in this plan; comparisons never mix judges.
 
 ### T1. Cause split: is it retrieval, missing knowledge or the model?
 
@@ -87,6 +99,7 @@ These turn the plan's words into rules code can apply. They are scorer-side: the
 
 | Test | Needs | Status |
 | --- | --- | --- |
+| T0 | baseline answers on ~50 tuning questions, owner's hand labels, four candidate judges | Not run |
 | T6 | corpus, duplicate finder | Done: FAIL 0/20 |
 | T7 | every step's timing | Collecting (corpus, keyword index, duplicates, vectors so far) |
 | T1, T2 | baseline agent run, evaluator, detector | Not run |
