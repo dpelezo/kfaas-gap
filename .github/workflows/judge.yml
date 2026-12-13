@@ -1,0 +1,187 @@
+name: judge
+
+# T0, the judge contest (bench/plan.md): runs the benchmark's own evaluator once per candidate
+# judge on the same baseline answers, then scores each candidate's correct/incorrect verdicts
+# against the owner's hand labels (bench/scorer/t0_labels.json). On demand only. Scorer side
+# throughout: no system-side code runs here.
+#
+# Each judge runs behind bench/scorer/budget_proxy.py, which holds OPENROUTER_API_KEY (the
+# evaluator gets a placeholder), refuses any call that doesn't fit what is left of the token
+# budget, and logs every call without its text. The evaluator turns a judge call that keeps
+# failing into "not correct" and exits 0, so score_t0 refuses a candidate with any refused or
+# failed call, a call to another model, or a question without a verdict.
+#
+# Cost, from a free dry run of these 50 answers through the real evaluator with a stand-in
+# model: 274 calls per judge (50 correctness checks + 224 answer facts), about 150,000 input
+# tokens counted as characters / 4, plus each judge's answer and reasoning tokens. The default
+# budget of 1,000,000 tokens per judge leaves room for reasoning at the evaluator's "medium".
+
+on:
+  workflow_dispatch:
+    inputs:
+      agent_run_id:
+        description: "Run of the agent workflow whose evaluator-input artifact is judged"
+        default: "49150255500"
+      token_budget:
+        description: "Token budget per judge (input + output, 100,000 to 3,000,000)"
+        default: "1000000"
+
+permissions:
+  contents: read
+  actions: read # to download the evaluator input from the agent run
+
+concurrency:
+  group: judge
+  cancel-in-progress: false
+
+env:
+  BENCHMARK_REPO: https://github.com/onyx-dot-app/EnterpriseRAG-Bench
+  BENCHMARK_COMMIT: d36685e273713975ee20299bbf1ab64165575b3c
+  QUESTIONS_SHA256: f9524b9157cd43aae36b99333a124738804306ea6d07f332d49faa6d3d147905
+
+jobs:
+  judge:
+    name: judge ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: claude-haiku-5.5
+            model: anthropic/claude-haiku-5.5
+          - name: gpt-5-mini
+            model: openai/gpt-5-mini
+          - name: gpt-5.4
+            model: openai/gpt-5.4
+          - name: claude-sonnet-5.5
+            model: anthropic/claude-sonnet-5.5
+    env:
+      NAME: ${{ matrix.name }}
+      MODEL: ${{ matrix.model }}
+      BUDGET: ${{ inputs.token_budget }}
+      RUN_ID: ${{ inputs.agent_run_id }}
+    steps:
+      - name: Check inputs
+        run: |
+          python3 - <<'EOF'
+          import os
+          run_id, budget = os.environ["RUN_ID"], os.environ["BUDGET"]
+          if not run_id.isdigit():
+              raise SystemExit(f"agent_run_id must be a run number, got {run_id!r}")
+          if not (budget.isdigit() and 100_000 <= int(budget) <= 3_000_000):
+              raise SystemExit(f"token_budget must be a whole number from 100,000 to 3,000,000, got {budget!r}")
+          EOF
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Take the benchmark's evaluator and questions at the pinned commit
+        run: |
+          git init -q bench-src
+          git -C bench-src fetch -q --depth 1 "$BENCHMARK_REPO" "$BENCHMARK_COMMIT"
+          test "$(git -C bench-src rev-parse FETCH_HEAD)" = "$BENCHMARK_COMMIT"
+          mkdir -p evaluator
+          git -C bench-src archive FETCH_HEAD src questions.jsonl | tar -x -C evaluator
+          rm -rf bench-src
+          echo "$QUESTIONS_SHA256  evaluator/questions.jsonl" | sha256sum -c -
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: evaluator-input
+          path: evaluator/answers
+          run-id: ${{ inputs.agent_run_id }}
+          github-token: ${{ github.token }}
+      - name: Check the answers are the ones the converter wrote
+        run: |
+          python3 - <<'EOF'
+          import hashlib, json
+          source = json.load(open("evaluator/answers/answers.jsonl.source.json"))
+          actual = hashlib.sha256(open("evaluator/answers/answers.jsonl", "rb").read()).hexdigest()
+          if source["eval_input_sha256"] != actual:
+              raise SystemExit("the evaluator input changed after it was made")
+          labels = json.load(open("bench/scorer/t0_labels.json"))["labels"]
+          ids = {json.loads(line)["question_id"] for line in open("evaluator/answers/answers.jsonl") if line.strip()}
+          if ids != set(labels):
+              raise SystemExit(f"the answers don't match the labelled questions ({len(ids ^ set(labels))} differ)")
+          print(f"{len(ids)} answers, matching the labels; input {actual[:12]}")
+          EOF
+      - name: Check the model exists on OpenRouter (free)
+        run: |
+          python3 - <<'EOF'
+          import json, os, urllib.request
+          with urllib.request.urlopen("https://openrouter.ai/api/v1/models", timeout=60) as r:
+              models = {m["id"]: m for m in json.load(r)["data"]}
+          model = os.environ["MODEL"]
+          if model not in models:
+              raise SystemExit(f"{model} is not an OpenRouter model id")
+          print(model, "pricing per token:", json.dumps(models[model].get("pricing", {})))
+          EOF
+      - name: Install the evaluator's packages (pinned, in their own environment)
+        run: |
+          python3 -m venv /tmp/evaluator-env
+          /tmp/evaluator-env/bin/pip install --quiet openai==3.68.0 anthropic==2.20.0 pydantic==2.14.4 \
+            python-dotenv==1.2.4 pyyaml==6.0.4
+      - name: Judge the answers through the budget proxy
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          mkdir -p "judges/$NAME"
+          printf '{"name": "%s", "model": "%s"}\n' "$NAME" "$MODEL" > "judges/$NAME/candidate.json"
+          python3 -m bench.scorer.budget_proxy --port 8787 --budget "$BUDGET" \
+            --log "$PWD/judges/$NAME/calls.jsonl" & proxy=$!
+          sleep 2
+          cd evaluator
+          env -u OPENROUTER_API_KEY LLM_PROVIDER=openai LLM_MODEL_NAME="$MODEL" LLM_API_KEY=held-by-proxy \
+            OPENAI_BASE_URL=http://127.0.0.1:8787/api/v1 \
+            /tmp/evaluator-env/bin/python -m src.scripts.answer_evaluation.metrics_based_eval \
+              --answers-file answers/answers.jsonl --questions-file questions.jsonl \
+              --results-file "../judges/$NAME/results.json" \
+              --no-correction --skip-citation-stripping --parallelism 2 > ../evaluator.log 2>&1 || status=$?
+          cd ..
+          kill "$proxy"
+          echo "evaluator exit status: ${status:-0}"
+          echo "=== BEGIN judges/$NAME/calls report"
+          python3 -m bench.scorer.budget_proxy --report "judges/$NAME/calls.jsonl"
+          echo "=== END"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: judge-${{ matrix.name }}
+          path: judges/${{ matrix.name }}
+          retention-days: 90
+          if-no-files-found: warn
+
+  score:
+    name: score the judges against the hand labels
+    needs: judge
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Take the benchmark's questions at the pinned commit
+        run: |
+          git init -q bench-src
+          git -C bench-src fetch -q --depth 1 "$BENCHMARK_REPO" "$BENCHMARK_COMMIT"
+          git -C bench-src show FETCH_HEAD:questions.jsonl > questions.jsonl
+          rm -rf bench-src
+          echo "$QUESTIONS_SHA256  questions.jsonl" | sha256sum -c -
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: judge-*
+          path: judges
+      - name: Score T0
+        run: |
+          for d in judges/judge-*; do mv "$d" "judges/${d#judges/judge-}"; done
+          python3 -m bench.scorer.score_t0 bench/scorer/t0_labels.json judges questions.jsonl t0.json > /dev/null
+          echo "=== BEGIN t0.json"
+          cat t0.json
+          echo  # the file may not end with a newline
+          echo "=== END"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t0-result
+          path: t0.json
+          retention-days: 90
+          if-no-files-found: error
