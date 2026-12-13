@@ -117,7 +117,14 @@ class ChatClient:
     _recorded: dict[str, dict[str, Any]] = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
-        reserved = sorted({"model", "messages", "max_tokens", "temperature"} & set(self.extra_body))
+        if not isinstance(self.extra_body, dict):
+            raise LLMError(f"LLM_EXTRA_BODY must be a JSON object, not {type(self.extra_body).__name__}")
+        # the client sets these, and the budget relies on them: one whole reply per call, with
+        # max_tokens as its answer allowance
+        reserved = sorted(
+            {"model", "messages", "max_tokens", "max_completion_tokens", "temperature", "stream", "n"}
+            & set(self.extra_body)
+        )
         if reserved:
             raise LLMError(f"LLM_EXTRA_BODY can't set {', '.join(reserved)}; those come from the client")
         if self.recording not in ("off", "record", "replay"):

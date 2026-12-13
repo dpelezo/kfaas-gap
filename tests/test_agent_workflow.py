@@ -130,3 +130,15 @@ def test_model_text_is_printed_with_workflow_commands_paused():
         convert.index('echo "::$stop_token::"'),
     )
     assert stop < cat < resume
+
+
+def test_the_agent_gets_the_extra_body_variable():
+    assert "LLM_EXTRA_BODY: ${{ vars.LLM_EXTRA_BODY }}" in jobs()["agent"]
+
+
+def test_every_printed_file_ends_its_line_before_the_end_marker():
+    lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
+    ends = [i for i, line in enumerate(lines) if line.strip() == 'echo "=== END"']
+    assert ends
+    for i in ends:
+        assert lines[i - 1].strip().startswith("echo  #"), lines[i - 2 : i + 1]
