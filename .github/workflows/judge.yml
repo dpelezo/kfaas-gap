@@ -26,6 +26,9 @@ on:
       token_budget:
         description: "Token budget per judge (input + output, 100,000 to 3,000,000)"
         default: "1000000"
+      max_concurrent:
+        description: "Model calls at once per judge (1 to 4). OpenRouter holds credit for each call in flight"
+        default: "2"
 
 permissions:
   contents: read
@@ -47,6 +50,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
+      max-parallel: 1 # one judge at a time, so credit held for calls in flight stays small
       matrix:
         include:
           - name: claude-haiku-5.5
@@ -62,6 +66,7 @@ jobs:
       MODEL: ${{ matrix.model }}
       BUDGET: ${{ inputs.token_budget }}
       RUN_ID: ${{ inputs.agent_run_id }}
+      MAX_CONCURRENT: ${{ inputs.max_concurrent }}
     steps:
       - name: Check inputs
         run: |
@@ -72,6 +77,9 @@ jobs:
               raise SystemExit(f"agent_run_id must be a run number, got {run_id!r}")
           if not (budget.isdigit() and 100_000 <= int(budget) <= 3_000_000):
               raise SystemExit(f"token_budget must be a whole number from 100,000 to 3,000,000, got {budget!r}")
+          concurrent = os.environ["MAX_CONCURRENT"]
+          if not (concurrent.isdigit() and 1 <= int(concurrent) <= 4):
+              raise SystemExit(f"max_concurrent must be a whole number from 1 to 4, got {concurrent!r}")
           EOF
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -127,7 +135,7 @@ jobs:
         run: |
           mkdir -p "judges/$NAME"
           printf '{"name": "%s", "model": "%s"}\n' "$NAME" "$MODEL" > "judges/$NAME/candidate.json"
-          python3 -m bench.scorer.budget_proxy --port 8787 --budget "$BUDGET" \
+          python3 -m bench.scorer.budget_proxy --port 8787 --budget "$BUDGET" --max-concurrent "$MAX_CONCURRENT" \
             --log "$PWD/judges/$NAME/calls.jsonl" & proxy=$!
           sleep 2
           cd evaluator

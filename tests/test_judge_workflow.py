@@ -45,3 +45,9 @@ def test_the_scorer_expects_every_candidate_in_the_matrix():
     assert expected is not None
     assert names == expected.group(1).split(",")
     assert len(names) == 4
+
+
+def test_judges_run_one_at_a_time_with_a_concurrency_input():
+    assert "max-parallel: 1" in TEXT
+    assert '--max-concurrent "$MAX_CONCURRENT"' in TEXT
+    assert "max_concurrent must be a whole number from 1 to 4" in TEXT

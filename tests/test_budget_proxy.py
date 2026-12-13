@@ -327,3 +327,24 @@ def test_a_connection_failure_shows_its_type_and_a_body_without_json_is_not_logg
     _call(proxy)
     assert "echo of the prompt" not in log2.read_text()
     assert report(str(log2))["error_samples"] == {"400": "(no JSON error message)"}
+
+
+def test_a_402_for_credit_held_in_flight_is_retried_but_other_402s_are_not(tmp_path):
+    held = (
+        402,
+        "application/json",
+        b'{"error": {"message": "would exceed your credits given your current in-flight requests"}}',
+    )
+    proxy, fake, log = _proxy(tmp_path, held, (200, "text/event-stream", _sse(usage=USAGE)))
+    assert _call(proxy)[0] == 200
+    assert report(str(log))["failed"] == 0
+    broke = (402, "application/json", b'{"error": {"message": "Insufficient credits"}}')
+    proxy, fake, log = _proxy(tmp_path / "b" if (tmp_path / "b").mkdir() is None else tmp_path, broke)
+    assert _call(proxy)[0] == 402
+    assert len(fake.seen) == 1
+
+
+def test_max_concurrent_must_be_positive(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_KEY)
+    with pytest.raises(SystemExit, match="max-concurrent"):
+        main(["--budget", "1000", "--log", str(tmp_path / "c.jsonl"), "--max-concurrent", "0"])

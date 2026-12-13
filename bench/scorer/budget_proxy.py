@@ -20,8 +20,9 @@ to this proxy instead of the provider:
   requested model, the reply's model, tokens, reported cost and any refusal. The scorer reads
   this log to refuse a run with failed or refused calls, or calls to another model.
 - Redirects are never followed, so the key reaches only the upstream host.
-- At most MAX_CONCURRENT calls are forwarded at once. A rate limit, a provider error or a
-  timeout is retried (MAX_ATTEMPTS in all, with backoff); each attempt is logged, and the
+- At most MAX_CONCURRENT calls (or --max-concurrent) are forwarded at once. A rate limit, a
+  provider error, a timeout, or OpenRouter's 402 for credit held by calls in flight is retried
+  (MAX_ATTEMPTS in all, with backoff); each attempt is logged, and the
   ones followed by another attempt are marked retried. Only the last attempt's outcome
   counts as the call's: the evaluator sees it, and the scorer counts it.
 - An error reply's message is logged (200 characters, key removed), so a run's failures can
@@ -53,6 +54,8 @@ TIMEOUT_SECONDS = 300
 MAX_CONCURRENT = 4  # calls forwarded at once; the evaluator fires one per answer fact in parallel
 MAX_ATTEMPTS = 4  # per call, for rate limits and provider errors (429, 5xx, timeouts)
 RETRYABLE = frozenset({0, 408, 429, 500, 502, 503, 504})
+# OpenRouter's 402 when credit held for calls in flight runs out; it asks for a retry once they settle
+IN_FLIGHT_CREDIT = "in-flight requests"
 BACKOFF_SECONDS = (5, 15, 45)
 MAX_RETRY_AFTER = 120  # longest provider cooldown waited out
 DEADLINE_SECONDS = 450  # no retry starts past this, inside the OpenAI client's 600 s timeout
@@ -255,8 +258,11 @@ class Proxy:
                 wait = float(BACKOFF_SECONDS[min(attempt - 1, len(BACKOFF_SECONDS) - 1)])
                 if retry_after is not None:
                     wait = max(wait, min(retry_after, MAX_RETRY_AFTER))
+                retryable = status in RETRYABLE or (
+                    status == 402 and IN_FLIGHT_CREDIT in row.get("error_message", "")
+                )
                 last = (
-                    status not in RETRYABLE
+                    not retryable
                     or "refused" in row
                     or attempt == MAX_ATTEMPTS
                     or self.clock() - started + wait > DEADLINE_SECONDS
@@ -379,6 +385,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--budget", type=int)
     parser.add_argument("--log")
     parser.add_argument("--upstream", default=DEFAULT_UPSTREAM)
+    parser.add_argument("--max-concurrent", type=int, default=MAX_CONCURRENT, help="calls forwarded at once")
     parser.add_argument("--report", metavar="LOG", help="print totals of a call log and exit")
     args = parser.parse_args(argv)
     if args.report:
@@ -393,7 +400,10 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(
             "the upstream must be https:// (or a local test server), so the key never travels in the clear"
         )
-    server = serve(Proxy(Budget(args.budget), key, args.log, args.upstream), args.port)
+    if args.max_concurrent < 1:
+        raise SystemExit("--max-concurrent must be at least 1")
+    proxy = Proxy(Budget(args.budget), key, args.log, args.upstream, max_concurrent=args.max_concurrent)
+    server = serve(proxy, args.port)
     print(f"budget proxy on 127.0.0.1:{args.port}, budget {args.budget} tokens", file=sys.stderr, flush=True)
     server.serve_forever()
 
