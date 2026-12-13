@@ -4,12 +4,15 @@ name: vectors
 # (BAAI/bge-small-en-v1.5 through fastembed, CPU only). Free: no API calls. On demand only.
 # Use `limit` for a timing sample before a full run (for example 5000 documents, 2 shards):
 # the sample is evenly spaced across the whole corpus, so every source is in it.
+# Measured on the 5,000-document sample: 4.63 chunks per document and 4.4 to 8.9 chunks per
+# second per job (runner speed varies about 2x). The full corpus (about 2.37 million chunks)
+# needs about 48 shards to stay well inside the 6-hour job limit on a slow runner.
 
 on:
   workflow_dispatch:
     inputs:
       shards:
-        description: "Parallel embedding jobs (1 to 32)"
+        description: "Parallel embedding jobs (1 to 64; the full corpus needs about 48)"
         default: "8"
       limit:
         description: "Only the first N corpus documents (0 = the full corpus)"
@@ -46,8 +49,8 @@ jobs:
           python3 - <<'EOF'
           import json, os
           shards, limit = os.environ["SHARDS"], os.environ["LIMIT"]
-          if not (shards.isdigit() and 1 <= int(shards) <= 32):
-              raise SystemExit(f"shards must be a whole number from 1 to 32, got {shards!r}")
+          if not (shards.isdigit() and 1 <= int(shards) <= 64):
+              raise SystemExit(f"shards must be a whole number from 1 to 64, got {shards!r}")
           if not limit.isdigit():
               raise SystemExit(f"limit must be a whole number (0 = full corpus), got {limit!r}")
           with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
