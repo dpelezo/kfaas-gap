@@ -43,6 +43,11 @@ class BudgetExceededError(LLMError):
     """The token budget is spent; no further calls are made."""
 
 
+class BudgetUnenforceableError(LLMError):
+    """With a budget, a reply came back without usable token counts. The budget can't be kept, so
+    this client makes no further calls."""
+
+
 class NotRecordedError(LLMError):
     """Replay mode met a request that was never recorded."""
 
@@ -99,6 +104,7 @@ class ChatClient:
     sleep: Callable[[float], None] = field(default=time.sleep, repr=False)
     prompt_tokens: int = field(default=0, init=False)
     completion_tokens: int = field(default=0, init=False)
+    unenforceable: str | None = field(default=None, init=False)
     calls: int = field(default=0, init=False)
     cost: float = field(default=0.0, init=False)
     providers: dict[str, int] = field(default_factory=dict, init=False)
@@ -156,11 +162,14 @@ class ChatClient:
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
             "budget": self.budget,
+            "budget_unenforceable": self.unenforceable,
             "cost_usd": round(self.cost, 6),
             "providers": dict(self.providers),
         }
 
     def chat(self, messages: list[dict[str, str]], max_tokens: int = 800, temperature: float = 0.0) -> Reply:
+        if self.unenforceable is not None:
+            raise BudgetUnenforceableError(f"no further calls: {self.unenforceable}")
         if self.budget is not None and self.used >= self.budget:
             raise BudgetExceededError(f"token budget of {self.budget} spent ({self.used} used)")
         body = {
@@ -228,16 +237,32 @@ class ChatClient:
         if not isinstance(content, str):
             raise LLMError(f"the reply's content is {type(content).__name__}, not text")
         usage = data.get("usage") or {}
+        problem = None
+        prompt = completion = 0
+        cost = 0.0
         if not isinstance(usage, dict):
-            raise LLMError("the reply's usage is not an object")
-        try:
-            prompt = int(usage.get("prompt_tokens") or 0)
-            completion = int(usage.get("completion_tokens") or 0)
-            cost = float(usage.get("cost") or 0.0)
-        except (TypeError, ValueError):
-            raise LLMError("the reply's token counts or cost aren't numbers") from None
-        if self.budget is not None and ("prompt_tokens" not in usage or "completion_tokens" not in usage):
-            raise LLMError("the endpoint returned no token counts, so the budget can't be enforced")
+            problem = "the reply's usage is not an object"
+            usage = {}
+        else:
+            try:
+                prompt = int(usage.get("prompt_tokens") or 0)
+                completion = int(usage.get("completion_tokens") or 0)
+                cost = float(usage.get("cost") or 0.0)
+            except (TypeError, ValueError):
+                problem = "the reply's token counts or cost aren't numbers"
+            else:
+                if prompt < 0 or completion < 0:
+                    problem = "the reply's token counts are negative"
+                elif "prompt_tokens" not in usage or "completion_tokens" not in usage:
+                    problem = "the endpoint returned no token counts"
+        if problem is not None:
+            if self.budget is not None:
+                # tokens were spent and can't be counted: stop for good rather than keep spending
+                self.calls += 1
+                self.unenforceable = f"{problem}, so the token budget can't be enforced"
+                raise BudgetUnenforceableError(self.unenforceable)
+            if problem != "the endpoint returned no token counts":
+                raise LLMError(problem)
         self.calls += 1
         self.prompt_tokens += prompt
         self.completion_tokens += completion

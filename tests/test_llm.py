@@ -2,7 +2,13 @@ import json
 
 import pytest
 
-from kfaas_gaps.llm import BudgetExceededError, ChatClient, LLMError, NotRecordedError
+from kfaas_gaps.llm import (
+    BudgetExceededError,
+    BudgetUnenforceableError,
+    ChatClient,
+    LLMError,
+    NotRecordedError,
+)
 
 FAKE_KEY = "sk-test-not-a-real-key"
 
@@ -42,6 +48,7 @@ def test_a_call_counts_tokens_cost_and_host():
         "prompt_tokens": 10,
         "completion_tokens": 5,
         "budget": None,
+        "budget_unenforceable": None,
         "cost_usd": 0.001,
         "providers": {"FakeHost": 1},
     }
@@ -166,3 +173,34 @@ def test_bad_replies_are_errors_not_crashes(data, message):
 def test_extra_body_cannot_override_the_request():
     with pytest.raises(LLMError, match="can't set model"):
         _client(FakeTransport(), extra_body={"model": "other", "provider": {}})
+
+
+def test_missing_token_counts_stop_a_budgeted_client_for_good():
+    no_usage = json.dumps({"choices": [{"message": {"content": "x"}, "finish_reason": "stop"}]}).encode()
+    t = FakeTransport((200, no_usage), (200, _reply(prompt=1, completion=1)))
+    c = _client(t, budget=1000)
+    with pytest.raises(BudgetUnenforceableError, match="no token counts"):
+        c.chat([{"role": "user", "content": "q"}])
+    with pytest.raises(BudgetUnenforceableError, match="no further calls"):
+        c.chat([{"role": "user", "content": "q"}])
+    assert len(t.requests) == 1  # the second call never reached the endpoint
+    assert c.usage_report()["budget_unenforceable"].startswith("the endpoint returned no token counts")
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        "lots",
+        {"prompt_tokens": "many", "completion_tokens": 1},
+        {"prompt_tokens": -5, "completion_tokens": 1},
+        {"prompt_tokens": 5},
+    ],
+)
+def test_any_unusable_token_counts_stop_a_budgeted_client(usage):
+    reply = json.dumps(
+        {"choices": [{"message": {"content": "x"}, "finish_reason": "stop"}], "usage": usage}
+    ).encode()
+    c = _client(FakeTransport((200, reply)), budget=1000)
+    with pytest.raises(BudgetUnenforceableError, match="can't be enforced"):
+        c.chat([{"role": "user", "content": "q"}])
+    assert c.unenforceable is not None

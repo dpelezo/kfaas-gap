@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from kfaas_gaps.keyword_index import Hit, KeywordIndex
-from kfaas_gaps.llm import BudgetExceededError, ChatClient, LLMError, Reply
+from kfaas_gaps.llm import BudgetExceededError, BudgetUnenforceableError, ChatClient, LLMError, Reply
 
 TOP_K = 10
 MAX_DOC_WORDS = 1500
@@ -293,6 +293,7 @@ def run(
     started = time.monotonic()
     answered = errors = parse_problems = 0
     stopped_by_budget = False
+    stopped_reason: str | None = None
     with (
         open(answers_path, "a", encoding="utf-8") as answers,
         open(traces_path, "a", encoding="utf-8") as traces,
@@ -309,6 +310,16 @@ def run(
                 reply = client.chat(messages, max_tokens=MAX_ANSWER_TOKENS)
             except BudgetExceededError:
                 stopped_by_budget = True
+                stopped_reason = "token budget spent"
+                break
+            except BudgetUnenforceableError as err:
+                # the budget can't be kept: stop the run instead of sending the remaining questions
+                stopped_reason = str(err)
+                trace = make_trace(item, docs, messages, None, "", [], [], str(err))
+                trace["observations"][1]["model"] = client.model
+                error_log.write(json.dumps(trace, ensure_ascii=False) + "\n")
+                error_log.flush()
+                errors += 1
                 break
             except LLMError as err:
                 error = str(err)
@@ -345,6 +356,7 @@ def run(
         "errors_this_run": errors,
         "replies_with_problems_this_run": parse_problems,
         "stopped_by_budget": stopped_by_budget,
+        "stopped_reason": stopped_reason,
         "complete": selected_ids <= have,
         "seconds": round(time.monotonic() - started, 1),
         "top_k": TOP_K,

@@ -48,6 +48,10 @@ def _transport(contents):
         content = replies.pop(0)
         if isinstance(content, int):
             return content, b"{}"
+        if content is NO_USAGE:
+            return 200, json.dumps(
+                {"choices": [{"message": {"content": GOOD}, "finish_reason": "stop"}]}
+            ).encode()
         return 200, json.dumps(
             {
                 "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
@@ -64,6 +68,7 @@ def _client(transport, **kw):
     )
 
 
+NO_USAGE = object()
 GOOD = json.dumps({"answer": "5000 requests per minute.", "document_ids": ["d1"]})
 
 
@@ -222,3 +227,17 @@ def test_a_missing_or_null_citation_list_is_flagged():
         answer, cited, problems = parse_reply(reply, {"d1"})
         assert (answer, cited) == ("x", [])
         assert problems == ["document_ids was missing or not a list"]
+
+
+def test_missing_token_counts_stop_a_budgeted_run(tmp_path):
+    transport, seen = _transport([GOOD, NO_USAGE, GOOD])
+    out = tmp_path / "r"
+    summary = run(_questions(tmp_path), search, fetch, _client(transport, budget=10_000), str(out))
+    assert len(seen) == 2  # the third question is never sent
+    assert summary["stopped_by_budget"] is False
+    assert "no token counts" in summary["stopped_reason"]
+    assert summary["complete"] is False
+    assert summary["answered_total"] == 1
+    errors = [json.loads(line) for line in (out / "errors.jsonl").read_text().splitlines()]
+    assert len(errors) == 1
+    assert "budget can't be enforced" in errors[0]["observations"][1]["statusMessage"]
