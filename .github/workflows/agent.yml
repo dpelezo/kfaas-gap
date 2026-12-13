@@ -16,7 +16,16 @@ name: agent
 #
 # Cost, measured on a dry run of 20 tuning questions: median prompt 60,568 characters (about
 # 15,000 tokens), largest 99,567. 50 questions are about 0.75 million prompt tokens plus at most
-# 40,000 answer tokens; the default budget of 1,500,000 is about twice that.
+# 40,000 answer tokens; the default budget of 1,500,000 is about twice that. The budget must be
+# at least 30,000 tokens per question.
+#
+# How the budget works (src/kfaas_gaps/llm.py): before each call, and each retry, the client
+# estimates it high (prompt characters / 2 + 800 answer tokens) and refuses it unless it fits
+# what is left. Reported usage is counted, even for rejected replies; a timed-out attempt keeps
+# its estimate as spent. Spending passes the budget only if the provider counts a prompt at
+# under 2 characters per token (English runs about 4).
+#
+# Anyone with write access can dispatch this workflow; in this repo that is the owner only.
 
 on:
   workflow_dispatch:
@@ -25,7 +34,7 @@ on:
         description: "Tuning questions to answer (1 to 150; the first N in opaque-id order)"
         default: "50"
       token_budget:
-        description: "Hard limit on prompt + completion tokens for the whole run"
+        description: "Token budget for the run (at least 30,000 per question; each call must fit what is left)"
         default: "1500000"
 
 permissions:
@@ -58,6 +67,11 @@ jobs:
               raise SystemExit(f"limit must be a whole number from 1 to 150, got {limit!r}")
           if not (budget.isdigit() and 1 <= int(budget) <= 5_000_000):
               raise SystemExit(f"token_budget must be a whole number from 1 to 5,000,000, got {budget!r}")
+          if int(budget) < 30_000 * int(limit):
+              raise SystemExit(
+                  f"token_budget {budget} is too small for {limit} questions: "
+                  f"allow at least 30,000 per question ({30_000 * int(limit)})"
+              )
           EOF
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -200,13 +214,27 @@ jobs:
         with:
           name: agent-run
           path: run
+      - name: Check the answers came from this public file (the hash the agent recorded)
+        run: |
+          python3 - <<'EOF'
+          import hashlib, json
+          recorded = json.load(open("run/run.json"))["questions_sha256"]
+          actual = hashlib.sha256(open("system/public_questions.jsonl", "rb").read()).hexdigest()
+          if recorded != actual:
+              raise SystemExit(f"the agent ran on a different public file ({recorded[:12]}, expected {actual[:12]})")
+          print("the agent's recorded question file matches:", actual[:12])
+          EOF
       - name: Convert the answers
         run: |
           mkdir -p eval
           python3 -m bench.scorer.to_evaluator answer-key run/answers.jsonl eval/answers.jsonl
+          # model text must not be read as workflow commands: pause command parsing around it
+          stop_token="$(openssl rand -hex 16)"
+          echo "::stop-commands::$stop_token"
           echo "=== BEGIN eval/answers.jsonl"
           cat eval/answers.jsonl
           echo "=== END"
+          echo "::$stop_token::"
           echo "=== BEGIN eval/answers.jsonl.source.json"
           cat eval/answers.jsonl.source.json
           echo "=== END"

@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import pathlib
 import re
+import subprocess
+import sys
+import textwrap
 
+import pytest
 from tests.test_boundary import FORBIDDEN
 
 WORKFLOW = pathlib.Path(__file__).resolve().parents[1] / ".github" / "workflows" / "agent.yml"
@@ -56,3 +62,71 @@ def test_actions_are_pinned_by_commit():
     uses = re.findall(r"uses: (\S+)", WORKFLOW.read_text(encoding="utf-8"))
     assert uses
     assert all(re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", u) for u in uses)
+
+
+def _script(job: str, step_name: str) -> str:
+    """The Python heredoc of a step, as the runner would run it."""
+    text = jobs()[job]
+    start = text.index(f"- name: {step_name}")
+    body = text[start:]
+    script = body.split("<<'EOF'\n", 1)[1].split("\n          EOF", 1)[0]
+    return textwrap.dedent(script)
+
+
+def _run(script: str, env: dict[str, str], cwd: pathlib.Path | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-I", "-c", script], env={**env, "PATH": ""}, cwd=cwd, capture_output=True, text=True
+    )
+
+
+@pytest.mark.parametrize(
+    ("limit", "budget", "error"),
+    [
+        ("50", "1500000", None),
+        ("150", "4500000", None),
+        ("0", "1500000", "limit must be"),
+        ("151", "5000000", "limit must be"),
+        ("ten", "1500000", "limit must be"),
+        ("50", "0", "token_budget must be"),
+        ("50", "5000001", "token_budget must be"),
+        ("150", "1500000", "too small for 150 questions"),
+    ],
+)
+def test_the_dispatch_inputs_are_checked(limit, budget, error):
+    result = _run(_script("questions", "Check inputs"), {"LIMIT": limit, "BUDGET": budget})
+    if error is None:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode != 0
+        assert error in result.stderr
+
+
+def test_answers_from_another_public_file_are_refused(tmp_path):
+    (tmp_path / "system").mkdir()
+    (tmp_path / "run").mkdir()
+    public = tmp_path / "system" / "public_questions.jsonl"
+    public.write_text('{"id": "q_1", "question": "?", "split": "tuning"}\n')
+    script = _script("convert", "Check the answers came from this public file")
+    digest = hashlib.sha256(public.read_bytes()).hexdigest()
+    (tmp_path / "run" / "run.json").write_text(json.dumps({"questions_sha256": digest}))
+    assert _run(script, {}, cwd=tmp_path).returncode == 0
+    (tmp_path / "run" / "run.json").write_text(json.dumps({"questions_sha256": "0" * 64}))
+    result = _run(script, {}, cwd=tmp_path)
+    assert result.returncode != 0
+    assert "different public file" in result.stderr
+
+
+def test_the_public_file_check_comes_before_conversion():
+    convert = jobs()["convert"]
+    assert convert.index("cmp system/public_questions.jsonl") < convert.index("bench.scorer.to_evaluator")
+    assert convert.index("questions_sha256") < convert.index("bench.scorer.to_evaluator")
+
+
+def test_model_text_is_printed_with_workflow_commands_paused():
+    convert = jobs()["convert"]
+    stop, cat, resume = (
+        convert.index('echo "::stop-commands::$stop_token"'),
+        convert.index("cat eval/answers.jsonl"),
+        convert.index('echo "::$stop_token::"'),
+    )
+    assert stop < cat < resume

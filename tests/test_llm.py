@@ -30,7 +30,10 @@ class FakeTransport:
 
     def __call__(self, url, headers, body, timeout):
         self.requests.append((url, headers, json.loads(body)))
-        return self.responses.pop(0)
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
 
 
 def _client(transport, **kw):
@@ -49,6 +52,7 @@ def test_a_call_counts_tokens_cost_and_host():
         "completion_tokens": 5,
         "budget": None,
         "budget_unenforceable": None,
+        "unconfirmed_tokens": 0,
         "cost_usd": 0.001,
         "providers": {"FakeHost": 1},
     }
@@ -59,10 +63,54 @@ def test_a_call_counts_tokens_cost_and_host():
 
 
 def test_the_budget_stops_further_calls():
-    c = _client(FakeTransport((200, _reply(prompt=60, completion=50))), budget=100)
-    c.chat([{"role": "user", "content": "q"}])
-    with pytest.raises(BudgetExceededError, match="budget of 100"):
+    t = FakeTransport((200, _reply(prompt=900, completion=150)))
+    c = _client(t, budget=1000)
+    c.chat([{"role": "user", "content": "q"}])  # estimated 801, fits; reports 1,050
+    with pytest.raises(BudgetExceededError, match="budget of 1000 spent"):
         c.chat([{"role": "user", "content": "again"}])
+    assert len(t.requests) == 1
+
+
+def test_a_call_that_may_not_fit_is_refused_before_it_is_sent():
+    t = FakeTransport((200, _reply(prompt=150, completion=50)))
+    c = _client(t, budget=1000)
+    c.chat([{"role": "user", "content": "q"}])  # 200 used; 800 left
+    assert ChatClient.estimate([{"role": "user", "content": "x" * 2}], 800) == 801
+    with pytest.raises(BudgetExceededError, match="doesn't fit"):
+        c.chat([{"role": "user", "content": "x" * 2}])
+    with pytest.raises(BudgetExceededError, match="doesn't fit"):  # an oversized first prompt, too
+        _client(FakeTransport(), budget=1000).chat([{"role": "user", "content": "x" * 1000}])
+    assert len(t.requests) == 1
+
+
+def test_a_timed_out_attempt_keeps_its_estimate_as_spent():
+    t = FakeTransport(TimeoutError(), (200, _reply(prompt=10, completion=5)))
+    c = _client(t, budget=10_000)
+    c.chat([{"role": "user", "content": "qq"}])  # estimated 801; times out, then succeeds on retry
+    assert c.unconfirmed_tokens == 801
+    assert c.used == 801 + 15
+    assert c.usage_report()["unconfirmed_tokens"] == 801
+
+
+def test_a_retry_must_fit_what_is_left():
+    t = FakeTransport(TimeoutError(), (200, _reply()))
+    c = _client(t, budget=1500)  # 801 fits; after the timeout keeps 801, a retry needs 1,602
+    with pytest.raises(BudgetExceededError, match="doesn't fit"):
+        c.chat([{"role": "user", "content": "qq"}])
+    assert len(t.requests) == 1
+
+
+def test_a_rejected_reply_still_counts_its_reported_usage():
+    rejected = json.dumps(
+        {
+            "choices": [{"message": {"content": "x"}, "finish_reason": "error"}],
+            "usage": {"prompt_tokens": 30, "completion_tokens": 5},
+        }
+    ).encode()
+    c = _client(FakeTransport((200, rejected)), budget=10_000)
+    with pytest.raises(LLMError, match="reported an error"):
+        c.chat([{"role": "user", "content": "q"}])
+    assert (c.calls, c.prompt_tokens, c.completion_tokens) == (1, 30, 5)
 
 
 def test_server_errors_are_retried_then_succeed():
