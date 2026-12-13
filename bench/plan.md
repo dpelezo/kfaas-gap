@@ -1,0 +1,109 @@
+# Test plan: pass marks, fixed before the runs
+
+This file fixes, in git, the pass mark and the prediction for every test of the EnterpriseRAG-Bench proof **before any paid run produces a result**. The plan itself is the doc "Proving the scale findings on EnterpriseRAG-Bench: test plan"; the marks below are copied from it. A mark changes only in its own pull request, before the run it governs, and never after seeing that run (AGENTS.md: "A miss is recorded as a miss").
+
+Every score is reported with its 95% Wilson interval and the count it comes from. Held-out is run once per condition; tuning is for building and tuning.
+
+## Working definitions
+
+These turn the plan's words into rules code can apply. They are scorer-side: the system side never sees question types, gold documents or correctness.
+
+- **Answer key:** the benchmark's `questions.jsonl` at commit `d36685e27371`, read by `bench/scorer/` only.
+- **Correct:** the benchmark's own evaluator (`answer_evaluation`, run with `--no-correction`), using the judge chosen in T0, judges the answer correct. For Info Not Found questions, correct means the agent said the answer isn't in the records.
+- **Failed question:** an answer the evaluator judges not correct.
+- **Retrieved documents:** the documents in the agent's trace for that question (its top 10).
+- **Cause of a failure** (ground truth for T1, T2 and T3), in this order:
+  1. *missing knowledge:* an Info Not Found question that failed (the agent answered anyway);
+  2. *retrieval:* at least one gold document is not among the retrieved documents;
+  3. *model:* every gold document was retrieved and the answer still failed.
+- **Excluded from cause scoring:** the 10 High Level questions (no gold documents), and any question on the disputed list (gold errors found in the data, such as `qst_0413`, which lists one gold document twice; the list is in `bench/results/`).
+- **Gold documents with shared IDs:** four document IDs belong to two files each; a gold ID counts as retrieved if any file with that ID was retrieved.
+
+## The tests
+
+### T0. Choose the judge by measurement
+
+*Claim: a judge's verdicts are only ground truth if they agree with careful human ones. Every other test inherits the judge's errors, so the judge is chosen first, by an eval.*
+
+- **Reference:** the owner's hand labels: about 50 baseline-agent answers to tuning questions, each marked correct or incorrect against the official answer, written before any candidate's verdicts are seen. No candidate model produces the reference.
+- **Candidates:** Claude Haiku 5.5, GPT-5 mini, GPT-5.4 (the evaluator's default) and Claude Sonnet 5.5, each run as the benchmark evaluator's judge on the same answers. DeepSeek, the answer model, is excluded: it would grade its own answers.
+- **Measure:** agreement with the hand labels on correct/incorrect, with its 95% interval.
+- **Floor:** at least 90% agreement, with the lower bound at 80% or more. A candidate under the floor can't win.
+- **Winner:** the candidate with the highest agreement among those over the floor. Candidates whose intervals overlap the best one's count as tied, and among tied candidates the cheapest per full run wins.
+- **If none clears the floor:** the results are recorded as they are, and the owner decides whether to label more answers or accept the best candidate with its measured agreement stated on every result.
+- The winner judges every scored run in this plan; comparisons never mix judges.
+
+### T1. Cause split: is it retrieval, missing knowledge or the model?
+
+*Claim: the gap detector can tell the causes apart (AskALCF: 77% on held-out).*
+
+- Detector (system side): reads the trace, searches the index deeper ("was it in the corpus?"), and labels the cause.
+- **Pass:** at least 70% agreement with the ground-truth cause on held-out failures, with the 95% interval's lower bound at 60% or more. A per-cause confusion table is reported.
+
+### T2. Most "gaps" are really retrieval
+
+*Claim: AskALCF found 76% of missing facts were already in the corpus.*
+
+- A measurement, not pass/fail: the share of failed answerable questions whose cause is *retrieval*, with its interval, per question type.
+- **Prediction, recorded now:** more than half.
+
+### T3. The deeper search finds what top-k missed
+
+*Claim: the customer's own index can answer "was it there?" without re-ingesting.*
+
+- For held-out failures whose cause is *retrieval*: how often the detector's deeper search, read-only on the existing index, returns a gold document.
+- **Pass:** at least 70%, with the lower bound at 60% or more, and zero writes to the index (a read-only database user, and the database log).
+- Runs in CI, where the vectors are.
+
+### T4. A small verifier catches unsupported answers cheaply
+
+*Claim: sub-1B checkers (HHEM, MiniCheck) triage at a fraction of an LLM judge's cost.*
+
+- The verifier, on CPU, scores each answer against the documents the agent retrieved. Ground truth: the evaluator's correctness, and the 20 Info Not Found questions.
+- **Pass:** balanced accuracy of at least 70% against the evaluator's correctness on held-out, and it flags at least 15 of the 20 Info Not Found answers that the agent made up.
+- **Also report:** time and cost per 1,000 checks on CPU, next to the LLM judge's cost for the same checks.
+
+### T5. Conflicts and staleness, found around facts that matter
+
+*Claim: retrieve-then-verify (as in CLAIRE) finds conflicts without comparing all pairs.*
+
+- For each of the 20 Conflicting questions, starting only from what the agent retrieved: does the detector flag a conflict, and does it pick the newer document as current?
+- **Pass:** a conflict flagged on at least 14 of 20, and the newer document picked in at least 12 of those flagged. With 20 cases the interval is wide, and the report says so.
+- **Also count:** conflicts flagged on other questions, checked by hand on the tuning split.
+- Since phase 0, T5 also carries the conflicting-pair question T6 failed on, with this mark unchanged.
+
+### T6. The duplicate filter, on 500K documents: done, FAIL
+
+*Claim: code-only near-duplicate detection shrinks the corpus before any model runs.*
+
+- **Pass mark (as written):** it pairs at least 16 of the 20 Conflicting questions' near-duplicate pairs.
+- **Result:** FAIL, 0/20 (95% CI 0% to 16%). See `bench/results/phase0.md`. Recorded as a miss; not re-run.
+
+### T7. Cost and time at scale
+
+*Claim: gap detection grows with conversations, not documents.*
+
+- Recorded for every step: indexing, detector cost per failed conversation, verifier cost per 1,000 checks, duplicate-filter time.
+- A one-line extrapolation to 1M documents, with its assumption stated.
+
+### T8. Fix what the detector found, and prove it with the official score
+
+*Claim: the gaps the detector finds are the ones worth fixing, and fixing them moves the benchmark's own score.*
+
+- Four fixes, built and tuned on the tuning split only: a sufficient-context check before answering; current and superseded facts with dates; a claim check on the draft answer; reviewed facts only where gaps were found.
+- How conflicts are resolved is tested on tuning, not assumed: recency alone against recency plus a source ranking.
+- **The run:** baseline against baseline plus fixes, on held-out, scored by the official evaluator, per question type, with intervals and the list of questions that went from pass to fail.
+- **Pass:** the overall score rises with a paired interval above zero; nothing in Info Not Found or Conflicting gets worse; every pass-to-fail question is explained. No point target is promised.
+
+## Runs and their status
+
+| Test | Needs | Status |
+| --- | --- | --- |
+| T0 | baseline answers on ~50 tuning questions, owner's hand labels, four candidate judges | Not run |
+| T6 | corpus, duplicate finder | Done: FAIL 0/20 |
+| T7 | every step's timing | Collecting (corpus, keyword index, duplicates, vectors so far) |
+| T1, T2 | baseline agent run, evaluator, detector | Not run |
+| T3 | vectors (CI), detector | Not run |
+| T4 | baseline agent run, verifier | Not run |
+| T5 | baseline agent run, detector | Not run |
+| T8 | T1 to T5, the fixes, your fact reviews | Not run |
