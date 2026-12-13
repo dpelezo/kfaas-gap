@@ -13,7 +13,7 @@ kfaas-gap finds why an AI agent fails, from the agent's traces and the search in
 - `tests/test_boundary.py` enforces this in CI. Never weaken it to make a change pass.
 - The system side sees questions only through `public_questions.jsonl`: opaque IDs, shuffled, question text and split only.
 - Never choose, sample or filter corpus documents using the answer key. A smaller corpus for fast work is a seeded random sample; results use the full corpus.
-- The split is made once (`bench/scorer/make_split.py` refuses to remake it). Tune on `tuning` only; run `held_out` once per condition.
+- The split is made once. Opaque IDs are an HMAC of each question ID under `SPLIT_KEY` (a repo secret, never committed or printed), so CI can rebuild the public file byte for byte; `make_split.py` refuses a key that doesn't reproduce an existing split. Tune on `tuning` only; run `held_out` once per condition.
 - Benchmark data is never committed and never used to train models.
 
 ## Scope of the benchmark tools
