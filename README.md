@@ -14,6 +14,7 @@ Work in progress: the first milestone proves the method on EnterpriseRAG-Bench.
 
 ## Results
 
+- [Test plan and pass marks](bench/plan.md), fixed before the runs.
 - [Phase 0](bench/results/phase0.md): corpus, split, keyword index, duplicate finder; T6 failed (0 of 20), with the reason.
 
 ## Benchmark data
