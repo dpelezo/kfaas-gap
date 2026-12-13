@@ -7,7 +7,8 @@ HuggingFace; install with the `vectors` extra), one shard per job:
 
 Each shard writes, under OUT_DIR:
 - shard-I.f16.npy: float16 vectors, one row per chunk (unit length, so dot product = cosine)
-- shard-I.chunks.jsonl: one row per vector: doc_id, path, chunk number, first word
+- shard-I.chunks.jsonl: one row per vector: doc_id, path, chunk number, first word of the body
+  (negative when the chunk starts in a long title that was put in front of the body)
 - shard-I.summary.json: counts, timing, settings, and SHA-256 of the corpus, the model files,
   the vectors and the chunk map. Written last and atomically: a shard without it is unfinished.
 
@@ -33,6 +34,9 @@ DIMENSIONS = 384
 WINDOW_WORDS = 200
 OVERLAP_WORDS = 40
 MAX_TOKENS = 510  # the model's limit is 512, including its two special tokens
+HEADER_WORDS = 30  # some benchmark "titles" are a whole Slack thread; the header keeps the first words
+HEADER_CHARS = 200  # and at most this many characters, which bounds its tokens (URLs, encoded blobs)
+PROGRESS_EVERY = 10_000  # chunks between progress lines on stderr
 
 
 @dataclass(frozen=True)
@@ -61,11 +65,22 @@ class Chunk:
 
 
 def chunk_document(doc: dict, window: int = WINDOW_WORDS, overlap: int = OVERLAP_WORDS) -> list[Chunk]:
-    """Overlapping word windows, each led by the document's source and title."""
+    """Overlapping word windows, each led by a short header: the source and the start of the
+    title (at most HEADER_WORDS words and HEADER_CHARS characters). A long title that isn't
+    already in the body is put at the start of the body, so none of its words are lost."""
     if not 0 <= overlap < window:
         raise ValueError(f"overlap must be at least 0 and below the window ({window}), got {overlap}")
-    header = f"[{doc['source']}] {doc['title']}".strip()
+    title_words = doc["title"].split()
     words = doc["text"].split()
+    short = " ".join(title_words[:HEADER_WORDS])
+    cut = len(title_words) > HEADER_WORDS or len(short) > HEADER_CHARS
+    prepended = 0
+    if cut:
+        short = short[:HEADER_CHARS] + " ..."
+        if " ".join(title_words) not in " ".join(words):
+            words = title_words + words
+            prepended = len(title_words)
+    header = f"[{doc['source']}] {short}".strip()
     if not words:
         return [Chunk(doc["doc_id"], doc["path"], 0, 0, header, ())]
     chunks = []
@@ -73,7 +88,8 @@ def chunk_document(doc: dict, window: int = WINDOW_WORDS, overlap: int = OVERLAP
     start = 0
     while True:
         piece = tuple(words[start : start + window])
-        chunks.append(Chunk(doc["doc_id"], doc["path"], len(chunks), start, header, piece))
+        # first_word counts words of the body; a negative value means the chunk starts in a prepended title
+        chunks.append(Chunk(doc["doc_id"], doc["path"], len(chunks), start - prepended, header, piece))
         if start + window >= len(words):
             return chunks
         start += step
@@ -214,10 +230,11 @@ def embed_shard(
     started = time.monotonic()
     vectors: list[np.ndarray] = []
     docs = chunks = splits = 0
+    next_report = PROGRESS_EVERY
     pending: list[Chunk] = []
 
     def flush(fh) -> None:
-        nonlocal chunks, splits
+        nonlocal chunks, splits, next_report
         if not pending:
             return
         fitted, n_splits = fit_to_tokens(pending, embedder.count_tokens)
@@ -240,6 +257,15 @@ def embed_shard(
             fh.write("\n")
         chunks += len(fitted)
         pending.clear()
+        if chunks >= next_report:
+            elapsed = time.monotonic() - started
+            print(
+                f"shard {shard}: {docs} documents, {chunks} chunks, {chunks / elapsed:.1f} chunks/s, "
+                f"{splits} token splits",
+                file=sys.stderr,
+                flush=True,
+            )
+            next_report = chunks + PROGRESS_EVERY
 
     with open(base + ".chunks.jsonl.tmp", "w", encoding="utf-8") as fh:
         for doc in shard_documents(corpus_path, shard, shards, limit):
@@ -269,6 +295,8 @@ def embed_shard(
         "window_words": WINDOW_WORDS,
         "overlap_words": OVERLAP_WORDS,
         "max_tokens": MAX_TOKENS,
+        "header_words": HEADER_WORDS,
+        "header_chars": HEADER_CHARS,
         "corpus_sha256": file_sha256(corpus_path),
         "vectors_sha256": file_sha256(base + ".f16.npy"),
         "chunks_sha256": file_sha256(base + ".chunks.jsonl"),
