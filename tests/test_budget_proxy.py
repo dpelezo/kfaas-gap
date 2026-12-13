@@ -28,10 +28,11 @@ USAGE = {
 
 class Fake:
     def __init__(self, *replies):
-        self.replies, self.seen = list(replies), []
+        self.replies, self.seen, self.timeouts = list(replies), [], []
 
-    def __call__(self, url, headers, body):
+    def __call__(self, url, headers, body, timeout: float = 300):
         self.seen.append((url, headers, body))
+        self.timeouts.append(timeout)
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
@@ -226,7 +227,7 @@ def test_a_bad_request_is_not_retried_and_its_message_is_logged_without_the_key(
 def test_at_most_max_concurrent_calls_are_forwarded_at_once(tmp_path):
     active, peak, lock = [0], [0], threading.Lock()
 
-    def slow(url, headers, body):
+    def slow(url, headers, body, timeout: float = 300):
         with lock:
             active[0] += 1
             peak[0] = max(peak[0], active[0])
@@ -327,3 +328,41 @@ def test_a_connection_failure_shows_its_type_and_a_body_without_json_is_not_logg
     _call(proxy)
     assert "echo of the prompt" not in log2.read_text()
     assert report(str(log2))["error_samples"] == {"400": "(no JSON error message)"}
+
+
+def test_a_402_for_credit_held_in_flight_is_retried_but_other_402s_are_not(tmp_path):
+    held = (
+        402,
+        "application/json",
+        b'{"error": {"message": "would exceed your credits given your current in-flight requests"}}',
+    )
+    proxy, fake, log = _proxy(tmp_path, held, (200, "text/event-stream", _sse(usage=USAGE)))
+    assert _call(proxy)[0] == 200
+    assert report(str(log))["failed"] == 0
+    broke = (402, "application/json", b'{"error": {"message": "Insufficient credits"}}')
+    proxy, fake, log = _proxy(tmp_path / "b" if (tmp_path / "b").mkdir() is None else tmp_path, broke)
+    assert _call(proxy)[0] == 402
+    assert len(fake.seen) == 1
+
+
+def test_max_concurrent_must_be_positive(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_KEY)
+    with pytest.raises(SystemExit, match="max-concurrent"):
+        main(["--budget", "1000", "--log", str(tmp_path / "c.jsonl"), "--max-concurrent", "0"])
+
+
+def test_each_attempt_ends_before_the_client_gives_up(tmp_path):
+    limited = (429, "application/json", b"{}")
+    fake = Fake(limited, (200, "text/event-stream", _sse(usage=USAGE)))
+    times = iter([0.0, 0.0, 440.0, 440.0])
+    proxy = Proxy(
+        Budget(1_000_000),
+        FAKE_KEY,
+        str(tmp_path / "c.jsonl"),
+        "https://up.example",
+        fake,
+        sleep=lambda s: None,
+        clock=lambda: next(times),
+    )
+    assert _call(proxy)[0] == 200
+    assert fake.timeouts == [300, 150.0]  # the retry may run only until 590 s after the call began

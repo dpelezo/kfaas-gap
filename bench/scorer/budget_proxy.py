@@ -20,8 +20,9 @@ to this proxy instead of the provider:
   requested model, the reply's model, tokens, reported cost and any refusal. The scorer reads
   this log to refuse a run with failed or refused calls, or calls to another model.
 - Redirects are never followed, so the key reaches only the upstream host.
-- At most MAX_CONCURRENT calls are forwarded at once. A rate limit, a provider error or a
-  timeout is retried (MAX_ATTEMPTS in all, with backoff); each attempt is logged, and the
+- At most MAX_CONCURRENT calls (or --max-concurrent) are forwarded at once. A rate limit, a
+  provider error, a timeout, or OpenRouter's 402 for credit held by calls in flight is retried
+  (MAX_ATTEMPTS in all, with backoff); each attempt is logged, and the
   ones followed by another attempt are marked retried. Only the last attempt's outcome
   counts as the call's: the evaluator sees it, and the scorer counts it.
 - An error reply's message is logged (200 characters, key removed), so a run's failures can
@@ -53,12 +54,15 @@ TIMEOUT_SECONDS = 300
 MAX_CONCURRENT = 4  # calls forwarded at once; the evaluator fires one per answer fact in parallel
 MAX_ATTEMPTS = 4  # per call, for rate limits and provider errors (429, 5xx, timeouts)
 RETRYABLE = frozenset({0, 408, 429, 500, 502, 503, 504})
+# OpenRouter's 402 when credit held for calls in flight runs out; it asks for a retry once they settle
+IN_FLIGHT_CREDIT = "in-flight requests"
 BACKOFF_SECONDS = (5, 15, 45)
 MAX_RETRY_AFTER = 120  # longest provider cooldown waited out
 DEADLINE_SECONDS = 450  # no retry starts past this, inside the OpenAI client's 600 s timeout
+CLIENT_TIMEOUT = 590  # every attempt ends by then, so the evaluator never resends a call still running
 
-# (url, headers, body) -> (status, content type, body, Retry-After seconds or None)
-Transport = Callable[[str, dict[str, str], bytes], tuple[int, str, bytes, float | None]]
+# (url, headers, body, timeout seconds) -> (status, content type, body, Retry-After seconds or None)
+Transport = Callable[[str, dict[str, str], bytes, float], tuple[int, str, bytes, float | None]]
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -77,10 +81,12 @@ def _retry_after(headers: Any) -> float | None:
         return None  # an HTTP date: fall back to the fixed backoff
 
 
-def http_transport(url: str, headers: dict[str, str], body: bytes) -> tuple[int, str, bytes, float | None]:
+def http_transport(
+    url: str, headers: dict[str, str], body: bytes, timeout: float = TIMEOUT_SECONDS
+) -> tuple[int, str, bytes, float | None]:
     request = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
-        with _OPENER.open(request, timeout=TIMEOUT_SECONDS) as response:
+        with _OPENER.open(request, timeout=timeout) as response:
             return response.status, response.headers.get("Content-Type", ""), response.read(), None
     except urllib.error.HTTPError as err:
         content_type = err.headers.get("Content-Type", "") if err.headers else ""
@@ -249,14 +255,18 @@ class Proxy:
             return 404, "application/json", json.dumps({"error": {"message": row["refused"]}}).encode()
         with self.slots:
             for attempt in range(1, MAX_ATTEMPTS + 1):
+                timeout = min(TIMEOUT_SECONDS, CLIENT_TIMEOUT - (self.clock() - started))
                 status, content_type, reply, row, retry_after = self._attempt(
-                    path, body, {**base, "attempt": attempt}
+                    path, body, {**base, "attempt": attempt}, timeout
                 )
                 wait = float(BACKOFF_SECONDS[min(attempt - 1, len(BACKOFF_SECONDS) - 1)])
                 if retry_after is not None:
                     wait = max(wait, min(retry_after, MAX_RETRY_AFTER))
+                retryable = status in RETRYABLE or (
+                    status == 402 and IN_FLIGHT_CREDIT in row.get("error_message", "")
+                )
                 last = (
-                    status not in RETRYABLE
+                    not retryable
                     or "refused" in row
                     or attempt == MAX_ATTEMPTS
                     or self.clock() - started + wait > DEADLINE_SECONDS
@@ -270,7 +280,7 @@ class Proxy:
         raise AssertionError("unreachable")  # pragma: no cover
 
     def _attempt(
-        self, path: str, body: bytes, row: dict[str, Any]
+        self, path: str, body: bytes, row: dict[str, Any], timeout: float = TIMEOUT_SECONDS
     ) -> tuple[int, str, bytes, dict[str, Any], float | None]:
         started = time.monotonic()
         estimate = -(-len(body) // 2) + OUTPUT_RESERVE
@@ -280,7 +290,9 @@ class Proxy:
             return 402, "application/json", json.dumps({"error": {"message": refusal}}).encode(), row, None
         headers = {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"}
         try:
-            status, content_type, reply, retry_after = self.transport(self.upstream + path, headers, body)
+            status, content_type, reply, retry_after = self.transport(
+                self.upstream + path, headers, body, timeout
+            )
         except (TimeoutError, OSError, http.client.HTTPException) as err:
             # a timeout, a dropped connection or a truncated reply (IncompleteRead)
             # it may have been processed and billed: keep the estimate as spent
@@ -379,6 +391,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--budget", type=int)
     parser.add_argument("--log")
     parser.add_argument("--upstream", default=DEFAULT_UPSTREAM)
+    parser.add_argument("--max-concurrent", type=int, default=MAX_CONCURRENT, help="calls forwarded at once")
     parser.add_argument("--report", metavar="LOG", help="print totals of a call log and exit")
     args = parser.parse_args(argv)
     if args.report:
@@ -393,7 +406,10 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(
             "the upstream must be https:// (or a local test server), so the key never travels in the clear"
         )
-    server = serve(Proxy(Budget(args.budget), key, args.log, args.upstream), args.port)
+    if args.max_concurrent < 1:
+        raise SystemExit("--max-concurrent must be at least 1")
+    proxy = Proxy(Budget(args.budget), key, args.log, args.upstream, max_concurrent=args.max_concurrent)
+    server = serve(proxy, args.port)
     print(f"budget proxy on 127.0.0.1:{args.port}, budget {args.budget} tokens", file=sys.stderr, flush=True)
     server.serve_forever()
 
