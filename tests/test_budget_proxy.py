@@ -35,13 +35,17 @@ class Fake:
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
-        return reply
+        return (*reply, None) if len(reply) == 3 else reply
 
 
 def _proxy(tmp_path, *replies, budget=1_000_000):
     fake = Fake(*replies)
     log = tmp_path / "calls.jsonl"
-    return Proxy(Budget(budget), FAKE_KEY, str(log), "https://up.example", fake), fake, log
+    proxy = Proxy(Budget(budget), FAKE_KEY, str(log), "https://up.example", fake, sleep=SLEEPS.append)
+    return proxy, fake, log
+
+
+SLEEPS: list[float] = []
 
 
 def _call(proxy, model="m/x", text="hello"):
@@ -87,7 +91,7 @@ def test_a_reply_without_usage_stops_the_proxy_for_good(tmp_path):
 
 
 def test_a_timeout_keeps_its_estimate_as_spent(tmp_path):
-    proxy, _, log = _proxy(tmp_path, TimeoutError())
+    proxy, _, log = _proxy(tmp_path, *[TimeoutError()] * 4)
     status, _, _ = _call(proxy)
     assert status == 504
     assert proxy.budget.used >= OUTPUT_RESERVE
@@ -96,7 +100,7 @@ def test_a_timeout_keeps_its_estimate_as_spent(tmp_path):
 
 
 def test_an_error_reply_is_passed_on_and_logged_as_failed(tmp_path):
-    proxy, _, log = _proxy(tmp_path, (500, "application/json", b'{"error": {"message": "boom"}}'))
+    proxy, _, log = _proxy(tmp_path, *[(500, "application/json", b'{"error": {"message": "boom"}}')] * 4)
     assert _call(proxy)[0] == 500
     assert proxy.budget.used == 0
     assert report(str(log))["failed"] == 1
@@ -125,7 +129,7 @@ def test_usage_is_read_from_json_replies_too():
 
 
 def test_a_truncated_reply_counts_as_failed_and_keeps_its_estimate(tmp_path):
-    proxy, _, log = _proxy(tmp_path, http.client.IncompleteRead(b"partial"))
+    proxy, _, log = _proxy(tmp_path, *[http.client.IncompleteRead(b"partial")] * 4)
     assert _call(proxy)[0] == 504
     assert proxy.budget.in_flight == 0
     assert proxy.budget.used >= OUTPUT_RESERVE
@@ -169,7 +173,7 @@ def test_redirects_are_never_followed():
         threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         url = f"http://127.0.0.1:{redirector.server_port}/api/v1/responses"
-        status, _, _ = http_transport(url, {"Authorization": f"Bearer {FAKE_KEY}"}, b"{}")
+        status, _, _, _ = http_transport(url, {"Authorization": f"Bearer {FAKE_KEY}"}, b"{}")
     finally:
         target.shutdown()
         redirector.shutdown()
@@ -181,3 +185,145 @@ def test_the_upstream_must_be_https(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_KEY)
     with pytest.raises(SystemExit, match="https"):
         main(["--budget", "1000", "--log", str(tmp_path / "c.jsonl"), "--upstream", "http://example.com"])
+
+
+def test_a_rate_limit_is_retried_and_only_the_last_attempt_counts(tmp_path):
+    limited = (429, "application/json", b'{"error": {"message": "Rate limit exceeded"}}')
+    proxy, fake, log = _proxy(tmp_path, limited, (200, "text/event-stream", _sse(usage=USAGE)))
+    SLEEPS.clear()
+    assert _call(proxy)[0] == 200
+    assert len(fake.seen) == 2
+    assert SLEEPS == [5]
+    totals = report(str(log))
+    assert (totals["calls"], totals["ok"], totals["failed"], totals["retried_attempts"]) == (1, 1, 0, 1)
+    assert totals["statuses_all_attempts"] == {"200": 1, "429": 1}
+    assert totals["error_samples"] == {"429": "Rate limit exceeded"}
+
+
+def test_a_lasting_rate_limit_fails_after_four_attempts(tmp_path):
+    limited = (429, "application/json", b'{"error": {"message": "slow down"}}')
+    proxy, fake, log = _proxy(tmp_path, *[limited] * 4)
+    SLEEPS.clear()
+    assert _call(proxy)[0] == 429
+    assert len(fake.seen) == 4
+    assert SLEEPS == [5, 15, 45]
+    assert report(str(log))["failed"] == 1
+
+
+def test_a_bad_request_is_not_retried_and_its_message_is_logged_without_the_key(tmp_path):
+    bad = (
+        400,
+        "application/json",
+        json.dumps({"error": {"message": f"bad key {FAKE_KEY} or param"}}).encode(),
+    )
+    proxy, fake, log = _proxy(tmp_path, bad)
+    assert _call(proxy)[0] == 400
+    assert len(fake.seen) == 1
+    assert report(str(log))["error_samples"] == {"400": "bad key [key] or param"}
+    assert FAKE_KEY not in log.read_text()
+
+
+def test_at_most_max_concurrent_calls_are_forwarded_at_once(tmp_path):
+    active, peak, lock = [0], [0], threading.Lock()
+
+    def slow(url, headers, body):
+        with lock:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        threading.Event().wait(0.05)
+        with lock:
+            active[0] -= 1
+        return 200, "text/event-stream", _sse(usage=USAGE), None
+
+    proxy = Proxy(
+        Budget(10_000_000), FAKE_KEY, str(tmp_path / "c.jsonl"), "https://up.example", slow, max_concurrent=2
+    )
+    threads = [threading.Thread(target=_call, args=(proxy,)) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert peak[0] == 2
+    assert report(str(tmp_path / "c.jsonl"))["ok"] == 6
+
+
+def test_a_provider_timeout_408_is_retried(tmp_path):
+    proxy, fake, log = _proxy(
+        tmp_path, (408, "application/json", b"{}"), (200, "text/event-stream", _sse(usage=USAGE))
+    )
+    assert _call(proxy)[0] == 200
+    assert report(str(log))["failed"] == 0
+
+
+def test_a_provider_cooldown_is_waited_out_up_to_a_limit(tmp_path):
+    proxy, _, _ = _proxy(
+        tmp_path,
+        (429, "application/json", b"{}", 30.0),
+        (429, "application/json", b"{}", 999.0),
+        (200, "text/event-stream", _sse(usage=USAGE)),
+    )
+    SLEEPS.clear()
+    assert _call(proxy)[0] == 200
+    assert SLEEPS == [30.0, 120.0]
+
+
+def test_a_failed_stream_is_retried_without_stopping_the_budget(tmp_path):
+    failed = (
+        b'event: response.failed\ndata: {"type": "response.failed", "response": '
+        b'{"error": {"message": "provider disconnected"}}}\n\n'
+    )
+    proxy, _, log = _proxy(
+        tmp_path, (200, "text/event-stream", failed), (200, "text/event-stream", _sse(usage=USAGE))
+    )
+    assert _call(proxy)[0] == 200
+    assert proxy.budget.stopped is None
+    totals = report(str(log))
+    assert (totals["ok"], totals["failed"], totals["no_usage"]) == (1, 0, 0)
+    assert totals["error_samples"] == {"stream_failed": "response.failed: provider disconnected"}
+
+
+def test_a_failed_stream_that_never_recovers_is_a_failed_call(tmp_path):
+    failed = b'data: {"type": "response.failed", "response": {}}\n\n'
+    proxy, _, log = _proxy(tmp_path, *[(200, "text/event-stream", failed)] * 4)
+    assert _call(proxy)[0] == 502
+    assert report(str(log))["failed"] == 1
+
+
+def test_no_retry_starts_past_the_deadline(tmp_path):
+    limited = (429, "application/json", b"{}")
+    fake = Fake(limited, limited)
+    now = [0.0]
+    times = iter([0.0, 446.0, 446.0])
+    proxy = Proxy(
+        Budget(1_000_000),
+        FAKE_KEY,
+        str(tmp_path / "c.jsonl"),
+        "https://up.example",
+        fake,
+        sleep=lambda s: now.__setitem__(0, now[0] + s),
+        clock=lambda: next(times),
+    )
+    assert _call(proxy)[0] == 429
+    assert len(fake.seen) == 1  # 446 s spent + a 5 s wait would pass the 450 s deadline
+
+
+def test_a_call_cut_off_mid_retry_counts_as_failed(tmp_path):
+    log = tmp_path / "c.jsonl"
+    log.write_text(
+        json.dumps({"call_id": "a1", "status": 429, "retried": True, "requested_model": "m"}) + "\n"
+    )
+    totals = report(str(log))
+    assert (totals["calls"], totals["interrupted"], totals["failed"]) == (1, 1, 1)
+
+
+def test_a_connection_failure_shows_its_type_and_a_body_without_json_is_not_logged(tmp_path):
+    proxy, _, log = _proxy(tmp_path, *[ConnectionResetError()] * 4)
+    _call(proxy)
+    assert report(str(log))["error_samples"] == {"0": "ConnectionResetError"}
+    proxy, _, log2 = _proxy(
+        tmp_path / "b" if (tmp_path / "b").mkdir() is None else tmp_path,
+        (400, "text/html", b"<p>echo of the prompt</p>"),
+    )
+    _call(proxy)
+    assert "echo of the prompt" not in log2.read_text()
+    assert report(str(log2))["error_samples"] == {"400": "(no JSON error message)"}

@@ -20,6 +20,12 @@ to this proxy instead of the provider:
   requested model, the reply's model, tokens, reported cost and any refusal. The scorer reads
   this log to refuse a run with failed or refused calls, or calls to another model.
 - Redirects are never followed, so the key reaches only the upstream host.
+- At most MAX_CONCURRENT calls are forwarded at once. A rate limit, a provider error or a
+  timeout is retried (MAX_ATTEMPTS in all, with backoff); each attempt is logged, and the
+  ones followed by another attempt are marked retried. Only the last attempt's outcome
+  counts as the call's: the evaluator sees it, and the scorer counts it.
+- An error reply's message is logged (200 characters, key removed), so a run's failures can
+  be diagnosed from the log alone.
 
     python -m bench.scorer.budget_proxy --report calls.jsonl   # totals, as JSON
 """
@@ -35,6 +41,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -43,9 +50,15 @@ from typing import Any
 DEFAULT_UPSTREAM = "https://openrouter.ai"
 OUTPUT_RESERVE = 8_000  # answer plus reasoning tokens reserved per call before it is sent
 TIMEOUT_SECONDS = 300
+MAX_CONCURRENT = 4  # calls forwarded at once; the evaluator fires one per answer fact in parallel
+MAX_ATTEMPTS = 4  # per call, for rate limits and provider errors (429, 5xx, timeouts)
+RETRYABLE = frozenset({0, 408, 429, 500, 502, 503, 504})
+BACKOFF_SECONDS = (5, 15, 45)
+MAX_RETRY_AFTER = 120  # longest provider cooldown waited out
+DEADLINE_SECONDS = 450  # no retry starts past this, inside the OpenAI client's 600 s timeout
 
-# (url, headers, body) -> (status, content type, body)
-Transport = Callable[[str, dict[str, str], bytes], tuple[int, str, bytes]]
+# (url, headers, body) -> (status, content type, body, Retry-After seconds or None)
+Transport = Callable[[str, dict[str, str], bytes], tuple[int, str, bytes, float | None]]
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -56,13 +69,49 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
-def http_transport(url: str, headers: dict[str, str], body: bytes) -> tuple[int, str, bytes]:
+def _retry_after(headers: Any) -> float | None:
+    value = headers.get("Retry-After") if headers else None
+    try:
+        return max(0.0, float(value)) if value is not None else None
+    except ValueError:
+        return None  # an HTTP date: fall back to the fixed backoff
+
+
+def http_transport(url: str, headers: dict[str, str], body: bytes) -> tuple[int, str, bytes, float | None]:
     request = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
         with _OPENER.open(request, timeout=TIMEOUT_SECONDS) as response:
-            return response.status, response.headers.get("Content-Type", ""), response.read()
+            return response.status, response.headers.get("Content-Type", ""), response.read(), None
     except urllib.error.HTTPError as err:
-        return err.code, err.headers.get("Content-Type", "") if err.headers else "", err.read()
+        content_type = err.headers.get("Content-Type", "") if err.headers else ""
+        return err.code, content_type, err.read(), _retry_after(err.headers)
+
+
+def stream_failure(content_type: str, body: bytes) -> str | None:
+    """The message of a stream that ended in failure (response.failed, response.incomplete or an
+    error event), else None."""
+    text = body.decode("utf-8", "replace")
+    if not ("text/event-stream" in content_type or text.lstrip().startswith(("event:", "data:"))):
+        return None
+    for line in text.splitlines():
+        if not line.startswith("data:"):
+            continue
+        try:
+            event = json.loads(line[5:].strip())
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict) or event.get("type") not in {
+            "response.failed",
+            "response.incomplete",
+            "error",
+        }:
+            continue
+        response = event.get("response")
+        response = response if isinstance(response, dict) else {}
+        error = response.get("error") or response.get("incomplete_details") or event
+        message = (error.get("message") or error.get("reason")) if isinstance(error, dict) else None
+        return f"{event['type']}: {message}" if isinstance(message, str) else str(event["type"])
+    return None
 
 
 def read_usage(content_type: str, body: bytes) -> tuple[dict[str, Any] | None, str | None]:
@@ -78,7 +127,7 @@ def read_usage(content_type: str, body: bytes) -> tuple[dict[str, Any] | None, s
                 event = json.loads(line[5:].strip())
             except json.JSONDecodeError:
                 continue
-            if isinstance(event, dict) and event.get("type") == "response.completed":
+            if isinstance(event, dict) and event.get("type") in {"response.completed", "response.failed"}:
                 response = event.get("response") or {}
                 usage = response.get("usage") if isinstance(response, dict) else None
                 model = response.get("model") if isinstance(response, dict) else None
@@ -154,49 +203,102 @@ class Proxy:
         log_path: str,
         upstream: str = DEFAULT_UPSTREAM,
         transport: Transport = http_transport,
+        sleep: Callable[[float], None] = time.sleep,
+        max_concurrent: int = MAX_CONCURRENT,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        self.clock = clock
         self.budget, self.key, self.log_path = budget, key, log_path
-        self.upstream, self.transport = upstream.rstrip("/"), transport
+        self.upstream, self.transport, self.sleep = upstream.rstrip("/"), transport, sleep
         self.log_lock = threading.Lock()
+        self.slots = threading.BoundedSemaphore(max_concurrent)
 
     def _log(self, row: dict[str, Any]) -> None:
         with self.log_lock, open(self.log_path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(row) + "\n")
 
+    def _short(self, message: str) -> str:
+        return message.replace(self.key, "[key]")[:200]
+
+    def _error_message(self, reply: bytes) -> str:
+        """An error reply's JSON error.message, short and with the key removed. Anything else in
+        the body is never logged, since it could echo the request."""
+        try:
+            data = json.loads(reply.decode("utf-8", "replace"))
+        except json.JSONDecodeError:
+            return "(no JSON error message)"
+        error = data.get("error") if isinstance(data, dict) else None
+        message = error.get("message") if isinstance(error, dict) else None
+        return self._short(message) if isinstance(message, str) else "(no JSON error message)"
+
     def handle(self, path: str, body: bytes) -> tuple[int, str, bytes]:
-        """Forward one call under the budget; return what the evaluator gets."""
-        started = time.monotonic()
+        """Forward one call under the budget, retrying rate limits and provider errors."""
+        started = self.clock()
         try:
             requested = json.loads(body).get("model")
         except (json.JSONDecodeError, AttributeError):
             requested = None
-        row: dict[str, Any] = {
+        base: dict[str, Any] = {
+            "call_id": uuid.uuid4().hex[:12],
             "path": path,
             "requested_model": requested if isinstance(requested, str) else None,
         }
         if not path.startswith("/api/v1/"):
-            row.update(status=404, refused="only /api/v1/ paths are forwarded")
+            row = {**base, "status": 404, "refused": "only /api/v1/ paths are forwarded"}
             self._log(row)
             return 404, "application/json", json.dumps({"error": {"message": row["refused"]}}).encode()
+        with self.slots:
+            for attempt in range(1, MAX_ATTEMPTS + 1):
+                status, content_type, reply, row, retry_after = self._attempt(
+                    path, body, {**base, "attempt": attempt}
+                )
+                wait = float(BACKOFF_SECONDS[min(attempt - 1, len(BACKOFF_SECONDS) - 1)])
+                if retry_after is not None:
+                    wait = max(wait, min(retry_after, MAX_RETRY_AFTER))
+                last = (
+                    status not in RETRYABLE
+                    or "refused" in row
+                    or attempt == MAX_ATTEMPTS
+                    or self.clock() - started + wait > DEADLINE_SECONDS
+                )
+                if not last:
+                    row["retried"] = True
+                self._log(row)
+                if last:
+                    return status, content_type, reply
+                self.sleep(wait)
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _attempt(
+        self, path: str, body: bytes, row: dict[str, Any]
+    ) -> tuple[int, str, bytes, dict[str, Any], float | None]:
+        started = time.monotonic()
         estimate = -(-len(body) // 2) + OUTPUT_RESERVE
         refusal = self.budget.reserve(estimate)
         if refusal:
             row.update(status=402, refused=refusal, estimate=estimate)
-            self._log(row)
-            return 402, "application/json", json.dumps({"error": {"message": refusal}}).encode()
+            return 402, "application/json", json.dumps({"error": {"message": refusal}}).encode(), row, None
         headers = {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"}
         try:
-            status, content_type, reply = self.transport(self.upstream + path, headers, body)
+            status, content_type, reply, retry_after = self.transport(self.upstream + path, headers, body)
         except (TimeoutError, OSError, http.client.HTTPException) as err:
             # a timeout, a dropped connection or a truncated reply (IncompleteRead)
             # it may have been processed and billed: keep the estimate as spent
             self.budget.settle(estimate, None)
             row.update(status=0, error=type(err).__name__, estimate=estimate, unconfirmed=True)
-            self._log(row)
-            return 504, "application/json", json.dumps({"error": {"message": "upstream timed out"}}).encode()
+            message = json.dumps({"error": {"message": f"upstream failed: {type(err).__name__}"}}).encode()
+            return 504, "application/json", message, row, None
         usage, model = read_usage(content_type, reply)
         counts = token_counts(usage)
         row.update(status=status, model=model, seconds=round(time.monotonic() - started, 2))
+        failure = stream_failure(content_type, reply) if status == 200 else None
+        if failure is not None:
+            # the provider accepted the call, then failed it: count what it reports, else keep the
+            # estimate as spent, and let the call be retried; the budget still holds
+            self.budget.settle(estimate, None if counts is None else counts[0] + counts[1])
+            row.update(stream_failed=True, error_message=self._short(failure), estimate=estimate)
+            message = json.dumps({"error": {"message": "the provider failed the response"}}).encode()
+            return 502, "application/json", message, row, None
         if counts is not None:
             row.update(input_tokens=counts[0], output_tokens=counts[1], reasoning_tokens=counts[2])
             if counts[3] is not None:
@@ -208,21 +310,43 @@ class Proxy:
             row.update(no_usage=True, estimate=estimate)
         else:
             self.budget.settle(estimate, 0)  # an error reply with no usage: assumed not billed
-        self._log(row)
-        return status, content_type or "application/json", reply
+        if status != 200:
+            row["error_message"] = self._error_message(reply)
+        return status, content_type or "application/json", reply, row, retry_after
 
 
 def report(log_path: str) -> dict[str, Any]:
     with open(log_path, encoding="utf-8") as fh:
-        rows = [json.loads(line) for line in fh if line.strip()]
-    ok = [r for r in rows if r.get("status") == 200 and "input_tokens" in r]
+        attempts = [json.loads(line) for line in fh if line.strip()]
+    by_call: dict[str, list[dict[str, Any]]] = {}
+    for i, r in enumerate(attempts):
+        by_call.setdefault(str(r.get("call_id", f"row-{i}")), []).append(r)
+    # each call's outcome is its last attempt; a call whose attempts were all followed by another
+    # (the proxy stopped mid-retry) has no outcome and counts as interrupted
+    last = [rows[-1] for rows in by_call.values() if not rows[-1].get("retried")]
+    interrupted = sum(1 for rows in by_call.values() if rows[-1].get("retried"))
+    ok = [r for r in last if r.get("status") == 200 and "input_tokens" in r and not r.get("stream_failed")]
+    refused = sum("refused" in r for r in last)
+    no_usage = sum(bool(r.get("no_usage")) for r in last)
+    statuses: dict[str, int] = {}
+    samples: dict[str, str] = {}
+    for r in attempts:
+        key = "stream_failed" if r.get("stream_failed") else str(r.get("status"))
+        statuses[key] = statuses.get(key, 0) + 1
+        sample = r.get("error_message") or r.get("error")
+        if sample and key not in samples:
+            samples[key] = sample
     return {
-        "calls": len(rows),
+        "calls": len(by_call),
         "ok": len(ok),
-        "refused": sum("refused" in r for r in rows),
-        "failed": sum(r.get("status") != 200 and "refused" not in r for r in rows),
-        "no_usage": sum(bool(r.get("no_usage")) for r in rows),
-        "requested_models": sorted({str(r.get("requested_model")) for r in rows}),
+        "refused": refused,
+        "failed": len(last) - len(ok) - refused - no_usage + interrupted,
+        "interrupted": interrupted,
+        "retried_attempts": sum(bool(r.get("retried")) for r in attempts),
+        "statuses_all_attempts": dict(sorted(statuses.items())),
+        "error_samples": dict(sorted(samples.items())),
+        "no_usage": no_usage,
+        "requested_models": sorted({str(r.get("requested_model")) for r in attempts}),
         "reply_models": sorted({str(r.get("model")) for r in ok}),
         "input_tokens": sum(r["input_tokens"] for r in ok),
         "output_tokens": sum(r["output_tokens"] for r in ok),
