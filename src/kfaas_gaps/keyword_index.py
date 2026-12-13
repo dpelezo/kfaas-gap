@@ -171,10 +171,14 @@ class KeywordIndex:
         match = to_match(query)
         if not match:
             return []
+        # Rank inside the FTS index first and join only the top k to the stored fields: joining
+        # every match before sorting cost about 40% more time for the same results. Equal scores
+        # are ordered by rowid, so results never depend on the query plan.
         rows = self._con.execute(
-            "SELECT d.doc_id, d.source, d.path, d.date, d.title, bm25(docs, 2.0, 1.0) AS s "
-            "FROM docs JOIN doc_store AS d ON d.rowid = docs.rowid "
-            "WHERE docs MATCH ? ORDER BY s LIMIT ?",
+            "SELECT d.doc_id, d.source, d.path, d.date, d.title, top.s "
+            "FROM (SELECT rowid, bm25(docs, 2.0, 1.0) AS s FROM docs WHERE docs MATCH ? "
+            "ORDER BY s, rowid LIMIT ?) AS top "
+            "JOIN doc_store AS d ON d.rowid = top.rowid ORDER BY top.s, top.rowid",
             (match, k),
         ).fetchall()
         return [Hit(*r[:5], score=-r[5]) for r in rows]

@@ -221,3 +221,46 @@ def test_lookups_return_the_original_text(tmp_path):
     idx = KeywordIndex(str(tmp_path / "i.sqlite"))
     assert idx.text("m") == "Area\nsize is 2\u00b2 m in the o\ufb03ce"
     assert [h.doc_id for h in idx.search("office")] == ["m"]
+
+
+def test_search_returns_what_joining_every_match_would(tmp_path):
+    docs = [
+        {
+            "doc_id": f"d{i}",
+            "source": "s",
+            "path": f"s/{i}.json",
+            "date": "",
+            "title": f"t{i % 3}",
+            "text": " ".join(["nebula"] * (1 + i % 4) + ["limit"] * (i % 3) + [f"w{i}"]),
+        }
+        for i in range(40)
+    ]
+    p = tmp_path / "corpus.jsonl"
+    p.write_text("\n".join(json.dumps(d) for d in docs) + "\n")
+    build(str(p), str(tmp_path / "i.sqlite"))
+    idx = KeywordIndex(str(tmp_path / "i.sqlite"))
+    reference = idx._con.execute(
+        "SELECT d.doc_id FROM docs JOIN doc_store AS d ON d.rowid = docs.rowid "
+        "WHERE docs MATCH ? ORDER BY bm25(docs, 2.0, 1.0), docs.rowid LIMIT 10",
+        (to_match("nebula limit"),),
+    ).fetchall()
+    assert [h.doc_id for h in idx.search("nebula limit", k=10)] == [r[0] for r in reference]
+
+
+def test_equal_scores_come_back_in_a_fixed_order(tmp_path):
+    docs = [
+        {
+            "doc_id": f"d{i}",
+            "source": "s",
+            "path": f"s/{i}.json",
+            "date": "",
+            "title": "",
+            "text": "same words here",
+        }
+        for i in range(5)
+    ]
+    p = tmp_path / "corpus.jsonl"
+    p.write_text("\n".join(json.dumps(d) for d in docs) + "\n")
+    build(str(p), str(tmp_path / "i.sqlite"))
+    idx = KeywordIndex(str(tmp_path / "i.sqlite"))
+    assert [h.doc_id for h in idx.search("same words", k=5)] == ["d0", "d1", "d2", "d3", "d4"]
