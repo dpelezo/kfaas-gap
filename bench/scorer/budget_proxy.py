@@ -59,9 +59,10 @@ IN_FLIGHT_CREDIT = "in-flight requests"
 BACKOFF_SECONDS = (5, 15, 45)
 MAX_RETRY_AFTER = 120  # longest provider cooldown waited out
 DEADLINE_SECONDS = 450  # no retry starts past this, inside the OpenAI client's 600 s timeout
+CLIENT_TIMEOUT = 590  # every attempt ends by then, so the evaluator never resends a call still running
 
-# (url, headers, body) -> (status, content type, body, Retry-After seconds or None)
-Transport = Callable[[str, dict[str, str], bytes], tuple[int, str, bytes, float | None]]
+# (url, headers, body, timeout seconds) -> (status, content type, body, Retry-After seconds or None)
+Transport = Callable[[str, dict[str, str], bytes, float], tuple[int, str, bytes, float | None]]
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -80,10 +81,12 @@ def _retry_after(headers: Any) -> float | None:
         return None  # an HTTP date: fall back to the fixed backoff
 
 
-def http_transport(url: str, headers: dict[str, str], body: bytes) -> tuple[int, str, bytes, float | None]:
+def http_transport(
+    url: str, headers: dict[str, str], body: bytes, timeout: float = TIMEOUT_SECONDS
+) -> tuple[int, str, bytes, float | None]:
     request = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
-        with _OPENER.open(request, timeout=TIMEOUT_SECONDS) as response:
+        with _OPENER.open(request, timeout=timeout) as response:
             return response.status, response.headers.get("Content-Type", ""), response.read(), None
     except urllib.error.HTTPError as err:
         content_type = err.headers.get("Content-Type", "") if err.headers else ""
@@ -252,8 +255,9 @@ class Proxy:
             return 404, "application/json", json.dumps({"error": {"message": row["refused"]}}).encode()
         with self.slots:
             for attempt in range(1, MAX_ATTEMPTS + 1):
+                timeout = min(TIMEOUT_SECONDS, CLIENT_TIMEOUT - (self.clock() - started))
                 status, content_type, reply, row, retry_after = self._attempt(
-                    path, body, {**base, "attempt": attempt}
+                    path, body, {**base, "attempt": attempt}, timeout
                 )
                 wait = float(BACKOFF_SECONDS[min(attempt - 1, len(BACKOFF_SECONDS) - 1)])
                 if retry_after is not None:
@@ -276,7 +280,7 @@ class Proxy:
         raise AssertionError("unreachable")  # pragma: no cover
 
     def _attempt(
-        self, path: str, body: bytes, row: dict[str, Any]
+        self, path: str, body: bytes, row: dict[str, Any], timeout: float = TIMEOUT_SECONDS
     ) -> tuple[int, str, bytes, dict[str, Any], float | None]:
         started = time.monotonic()
         estimate = -(-len(body) // 2) + OUTPUT_RESERVE
@@ -286,7 +290,9 @@ class Proxy:
             return 402, "application/json", json.dumps({"error": {"message": refusal}}).encode(), row, None
         headers = {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"}
         try:
-            status, content_type, reply, retry_after = self.transport(self.upstream + path, headers, body)
+            status, content_type, reply, retry_after = self.transport(
+                self.upstream + path, headers, body, timeout
+            )
         except (TimeoutError, OSError, http.client.HTTPException) as err:
             # a timeout, a dropped connection or a truncated reply (IncompleteRead)
             # it may have been processed and billed: keep the estimate as spent
