@@ -20,6 +20,12 @@ to this proxy instead of the provider:
   requested model, the reply's model, tokens, reported cost and any refusal. The scorer reads
   this log to refuse a run with failed or refused calls, or calls to another model.
 - Redirects are never followed, so the key reaches only the upstream host.
+- At most MAX_CONCURRENT calls are forwarded at once. A rate limit, a provider error or a
+  timeout is retried (MAX_ATTEMPTS in all, with backoff); each attempt is logged, and the
+  ones followed by another attempt are marked retried. Only the last attempt's outcome
+  counts as the call's: the evaluator sees it, and the scorer counts it.
+- An error reply's message is logged (200 characters, key removed), so a run's failures can
+  be diagnosed from the log alone.
 
     python -m bench.scorer.budget_proxy --report calls.jsonl   # totals, as JSON
 """
@@ -43,6 +49,10 @@ from typing import Any
 DEFAULT_UPSTREAM = "https://openrouter.ai"
 OUTPUT_RESERVE = 8_000  # answer plus reasoning tokens reserved per call before it is sent
 TIMEOUT_SECONDS = 300
+MAX_CONCURRENT = 4  # calls forwarded at once; the evaluator fires one per answer fact in parallel
+MAX_ATTEMPTS = 4  # per call, for rate limits and provider errors (429, 5xx, timeouts)
+RETRYABLE = frozenset({0, 429, 500, 502, 503, 504})
+BACKOFF_SECONDS = (5, 15, 45)
 
 # (url, headers, body) -> (status, content type, body)
 Transport = Callable[[str, dict[str, str], bytes], tuple[int, str, bytes]]
@@ -154,36 +164,63 @@ class Proxy:
         log_path: str,
         upstream: str = DEFAULT_UPSTREAM,
         transport: Transport = http_transport,
+        sleep: Callable[[float], None] = time.sleep,
+        max_concurrent: int = MAX_CONCURRENT,
     ) -> None:
         self.budget, self.key, self.log_path = budget, key, log_path
-        self.upstream, self.transport = upstream.rstrip("/"), transport
+        self.upstream, self.transport, self.sleep = upstream.rstrip("/"), transport, sleep
         self.log_lock = threading.Lock()
+        self.slots = threading.BoundedSemaphore(max_concurrent)
 
     def _log(self, row: dict[str, Any]) -> None:
         with self.log_lock, open(self.log_path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(row) + "\n")
 
+    def _error_message(self, reply: bytes) -> str:
+        """An error reply's message, short, with the key removed (never logged otherwise)."""
+        text = reply.decode("utf-8", "replace")
+        try:
+            data = json.loads(text)
+            error = data.get("error") if isinstance(data, dict) else None
+            message = error.get("message") if isinstance(error, dict) else None
+            text = message if isinstance(message, str) else text
+        except json.JSONDecodeError:
+            pass
+        return text.replace(self.key, "[key]")[:200]
+
     def handle(self, path: str, body: bytes) -> tuple[int, str, bytes]:
-        """Forward one call under the budget; return what the evaluator gets."""
-        started = time.monotonic()
+        """Forward one call under the budget, retrying rate limits and provider errors."""
         try:
             requested = json.loads(body).get("model")
         except (json.JSONDecodeError, AttributeError):
             requested = None
-        row: dict[str, Any] = {
+        base: dict[str, Any] = {
             "path": path,
             "requested_model": requested if isinstance(requested, str) else None,
         }
         if not path.startswith("/api/v1/"):
-            row.update(status=404, refused="only /api/v1/ paths are forwarded")
+            row = {**base, "status": 404, "refused": "only /api/v1/ paths are forwarded"}
             self._log(row)
             return 404, "application/json", json.dumps({"error": {"message": row["refused"]}}).encode()
+        with self.slots:
+            for attempt in range(1, MAX_ATTEMPTS + 1):
+                status, content_type, reply, row = self._attempt(path, body, {**base, "attempt": attempt})
+                last = status not in RETRYABLE or "refused" in row or attempt == MAX_ATTEMPTS
+                if not last:
+                    row["retried"] = True
+                self._log(row)
+                if last:
+                    return status, content_type, reply
+                self.sleep(BACKOFF_SECONDS[min(attempt - 1, len(BACKOFF_SECONDS) - 1)])
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _attempt(self, path: str, body: bytes, row: dict[str, Any]) -> tuple[int, str, bytes, dict[str, Any]]:
+        started = time.monotonic()
         estimate = -(-len(body) // 2) + OUTPUT_RESERVE
         refusal = self.budget.reserve(estimate)
         if refusal:
             row.update(status=402, refused=refusal, estimate=estimate)
-            self._log(row)
-            return 402, "application/json", json.dumps({"error": {"message": refusal}}).encode()
+            return 402, "application/json", json.dumps({"error": {"message": refusal}}).encode(), row
         headers = {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"}
         try:
             status, content_type, reply = self.transport(self.upstream + path, headers, body)
@@ -192,8 +229,12 @@ class Proxy:
             # it may have been processed and billed: keep the estimate as spent
             self.budget.settle(estimate, None)
             row.update(status=0, error=type(err).__name__, estimate=estimate, unconfirmed=True)
-            self._log(row)
-            return 504, "application/json", json.dumps({"error": {"message": "upstream timed out"}}).encode()
+            return (
+                504,
+                "application/json",
+                json.dumps({"error": {"message": "upstream timed out"}}).encode(),
+                row,
+            )
         usage, model = read_usage(content_type, reply)
         counts = token_counts(usage)
         row.update(status=status, model=model, seconds=round(time.monotonic() - started, 2))
@@ -208,19 +249,32 @@ class Proxy:
             row.update(no_usage=True, estimate=estimate)
         else:
             self.budget.settle(estimate, 0)  # an error reply with no usage: assumed not billed
-        self._log(row)
-        return status, content_type or "application/json", reply
+        if status != 200:
+            row["error_message"] = self._error_message(reply)
+        return status, content_type or "application/json", reply, row
 
 
 def report(log_path: str) -> dict[str, Any]:
     with open(log_path, encoding="utf-8") as fh:
         rows = [json.loads(line) for line in fh if line.strip()]
+    retried = [r for r in rows if r.get("retried")]
+    rows = [r for r in rows if not r.get("retried")]  # each call's last attempt is its outcome
     ok = [r for r in rows if r.get("status") == 200 and "input_tokens" in r]
+    statuses: dict[str, int] = {}
+    samples: dict[str, str] = {}
+    for r in rows + retried:
+        key = str(r.get("status"))
+        statuses[key] = statuses.get(key, 0) + 1
+        if r.get("error_message") and key not in samples:
+            samples[key] = r["error_message"]
     return {
         "calls": len(rows),
         "ok": len(ok),
         "refused": sum("refused" in r for r in rows),
         "failed": sum(r.get("status") != 200 and "refused" not in r for r in rows),
+        "retried_attempts": len(retried),
+        "statuses_all_attempts": dict(sorted(statuses.items())),
+        "error_samples": dict(sorted(samples.items())),
         "no_usage": sum(bool(r.get("no_usage")) for r in rows),
         "requested_models": sorted({str(r.get("requested_model")) for r in rows}),
         "reply_models": sorted({str(r.get("model")) for r in ok}),
