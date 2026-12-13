@@ -1,0 +1,220 @@
+name: agent
+
+# Runs the baseline agent (bench/system/baseline_agent.py) on EnterpriseRAG-Bench tuning
+# questions with a paid model, then converts its answers for the benchmark's evaluator.
+# On demand only, with a hard token budget. Held-out is not offered here: it runs once per
+# condition, from its own change, after tuning is done.
+#
+# The two sides stay apart, job by job:
+# - questions (scorer side): has SPLIT_KEY; reads the benchmark's questions.jsonl and hands on
+#   only public_questions.jsonl (opaque id, question, split).
+# - agent (system side): never gets SPLIT_KEY or the answer key. It exports the corpus, builds
+#   the keyword index, deletes the benchmark checkout, then runs the agent.
+# - convert (scorer side): rebuilds the split with the same key, checks it matches the public
+#   file the agent used, and maps the answers back to benchmark question ids.
+# tests/test_agent_workflow.py checks this layout.
+#
+# Cost, measured on a dry run of 20 tuning questions: median prompt 60,568 characters (about
+# 15,000 tokens), largest 99,567. 50 questions are about 0.75 million prompt tokens plus at most
+# 40,000 answer tokens; the default budget of 1,500,000 is about twice that.
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Tuning questions to answer (1 to 150; the first N in opaque-id order)"
+        default: "50"
+      token_budget:
+        description: "Hard limit on prompt + completion tokens for the whole run"
+        default: "1500000"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent
+  cancel-in-progress: false
+
+env:
+  BENCHMARK_REPO: https://github.com/onyx-dot-app/EnterpriseRAG-Bench
+  BENCHMARK_COMMIT: d36685e273713975ee20299bbf1ab64165575b3c
+  QUESTIONS_SHA256: f9524b9157cd43aae36b99333a124738804306ea6d07f332d49faa6d3d147905
+
+jobs:
+  questions:
+    name: make the public question file (scorer side)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      LIMIT: ${{ inputs.limit }}
+      BUDGET: ${{ inputs.token_budget }}
+    steps:
+      - name: Check inputs
+        run: |
+          python3 - <<'EOF'
+          import os
+          limit, budget = os.environ["LIMIT"], os.environ["BUDGET"]
+          if not (limit.isdigit() and 1 <= int(limit) <= 150):
+              raise SystemExit(f"limit must be a whole number from 1 to 150, got {limit!r}")
+          if not (budget.isdigit() and 1 <= int(budget) <= 5_000_000):
+              raise SystemExit(f"token_budget must be a whole number from 1 to 5,000,000, got {budget!r}")
+          EOF
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Take the benchmark's questions at the pinned commit
+        run: |
+          git init -q bench-src
+          git -C bench-src fetch -q --depth 1 "$BENCHMARK_REPO" "$BENCHMARK_COMMIT"
+          test "$(git -C bench-src rev-parse FETCH_HEAD)" = "$BENCHMARK_COMMIT"
+          mkdir -p answer-key system
+          git -C bench-src show FETCH_HEAD:questions.jsonl > answer-key/questions.jsonl
+          echo "$QUESTIONS_SHA256  answer-key/questions.jsonl" | sha256sum -c -
+      - name: Make the split and the public file
+        env:
+          SPLIT_KEY: ${{ secrets.SPLIT_KEY }}
+        run: python3 -m bench.scorer.make_split answer-key system
+      - name: Show what the system side gets (no answer-key data)
+        run: |
+          python3 - <<'EOF'
+          import collections, hashlib, json
+          rows = [json.loads(line) for line in open("system/public_questions.jsonl")]
+          assert all(set(r) == {"id", "question", "split"} for r in rows), "unexpected fields"
+          print(json.dumps({
+              "questions": len(rows),
+              "by_split": dict(collections.Counter(r["split"] for r in rows)),
+              "public_sha256": hashlib.sha256(open("system/public_questions.jsonl", "rb").read()).hexdigest(),
+          }, indent=1))
+          EOF
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-questions
+          path: system/public_questions.jsonl
+          retention-days: 90
+          if-no-files-found: error
+
+  agent:
+    name: run the baseline agent (system side)
+    needs: questions
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      PYTHONPATH: src
+      LIMIT: ${{ inputs.limit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install (fails if uv.lock is out of date)
+        run: uv sync --locked --python 3.12
+      - name: Fetch the benchmark at the pinned commit (no checkout of its files)
+        run: |
+          git init -q bench-src
+          git -C bench-src fetch -q --depth 1 "$BENCHMARK_REPO" "$BENCHMARK_COMMIT"
+          git -C bench-src update-ref --no-deref HEAD FETCH_HEAD
+          test "$(git -C bench-src rev-parse HEAD)" = "$BENCHMARK_COMMIT"
+      - name: Export in two parts, then merge and seal the corpus
+        run: |
+          mkdir -p data
+          python3 -I tools/export_corpus.py bench-src data/corpus.jsonl 0 2 & p0=$!
+          python3 -I tools/export_corpus.py bench-src data/corpus.jsonl 1 2 & p1=$!
+          wait "$p0"
+          wait "$p1"
+          python3 -I tools/export_corpus.py --merge bench-src data/corpus.jsonl 2
+          echo "=== BEGIN data/corpus.jsonl.manifest.json"
+          cat data/corpus.jsonl.manifest.json
+          echo "=== END"
+      - name: Delete the benchmark checkout (the agent sees only the corpus)
+        run: rm -rf bench-src
+      - name: Build the keyword index
+        run: |
+          uv run python -c "import sys; from kfaas_gaps.keyword_index import build; print(build(sys.argv[1], sys.argv[2]), 'documents indexed')" \
+            data/corpus.jsonl data/keyword.sqlite
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: public-questions
+          path: system
+      - name: Run the agent on tuning questions
+        env:
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          LLM_TOKEN_BUDGET: ${{ inputs.token_budget }}
+        run: |
+          test -n "$LLM_MODEL" || { echo "set the LLM_MODEL repository variable"; exit 1; }
+          uv run python -m bench.system.baseline_agent system/public_questions.jsonl data/keyword.sqlite run \
+            --split tuning --limit "$LIMIT"
+      - name: Print the run summary
+        if: always()
+        run: |
+          echo "=== BEGIN run/summary.json"
+          cat run/summary.json || true
+          echo "=== END"
+          echo "=== BEGIN run/run.json"
+          cat run/run.json || true
+          echo "=== END"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: agent-run
+          path: |
+            run/answers.jsonl
+            run/traces.jsonl
+            run/errors.jsonl
+            run/run.json
+            run/summary.json
+          retention-days: 90
+          if-no-files-found: warn
+
+  convert:
+    name: map answers to benchmark ids for the evaluator (scorer side)
+    needs: agent
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Take the benchmark's questions at the pinned commit
+        run: |
+          git init -q bench-src
+          git -C bench-src fetch -q --depth 1 "$BENCHMARK_REPO" "$BENCHMARK_COMMIT"
+          test "$(git -C bench-src rev-parse FETCH_HEAD)" = "$BENCHMARK_COMMIT"
+          mkdir -p answer-key system
+          git -C bench-src show FETCH_HEAD:questions.jsonl > answer-key/questions.jsonl
+          echo "$QUESTIONS_SHA256  answer-key/questions.jsonl" | sha256sum -c -
+      - name: Rebuild the split with the same key
+        env:
+          SPLIT_KEY: ${{ secrets.SPLIT_KEY }}
+        run: python3 -m bench.scorer.make_split answer-key system
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: public-questions
+          path: used
+      - name: Check the agent used this exact public file
+        run: cmp system/public_questions.jsonl used/public_questions.jsonl
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-run
+          path: run
+      - name: Convert the answers
+        run: |
+          mkdir -p eval
+          python3 -m bench.scorer.to_evaluator answer-key run/answers.jsonl eval/answers.jsonl
+          echo "=== BEGIN eval/answers.jsonl"
+          cat eval/answers.jsonl
+          echo "=== END"
+          echo "=== BEGIN eval/answers.jsonl.source.json"
+          cat eval/answers.jsonl.source.json
+          echo "=== END"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evaluator-input
+          path: |
+            eval/answers.jsonl
+            eval/answers.jsonl.source.json
+          retention-days: 90
+          if-no-files-found: error
