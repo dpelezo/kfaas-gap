@@ -33,9 +33,9 @@ ID_SCHEME = "hmac-sha256/12"
 def read_key(env: str = "SPLIT_KEY") -> bytes:
     """The secret key from the environment: at least 64 hex characters (32 bytes)."""
     value = os.environ.get(env, "").strip()
-    if not re.fullmatch(r"[0-9a-fA-F]{64,}", value):
-        raise SystemExit(f"set {env} to at least 64 hex characters (for example: openssl rand -hex 32)")
-    return bytes.fromhex(value[: len(value) // 2 * 2])
+    if not re.fullmatch(r"(?:[0-9a-fA-F]{2}){32,}", value):
+        raise SystemExit(f"set {env} to an even number of hex characters, at least 64 (openssl rand -hex 32)")
+    return bytes.fromhex(value)
 
 
 def opaque_id(key: bytes, question_id: str) -> str:
@@ -71,6 +71,12 @@ def _separate(answer_key_dir: str, system_dir: str) -> None:
 
 def build(rows: list[dict], key: bytes) -> tuple[dict, list[dict]]:
     """(split.json content, public rows), deterministic for a given key."""
+    ids = [row["question_id"] for row in rows]
+    repeated = sorted({q for q in ids if ids.count(q) > 1})
+    if repeated:
+        raise SystemExit(
+            f"the answer key repeats question ids {repeated[:3]}; fix the answer key, not the key"
+        )
     split = assign_split(rows)
     mapping: dict[str, dict] = {}
     for row in rows:
@@ -84,10 +90,13 @@ def build(rows: list[dict], key: bytes) -> tuple[dict, list[dict]]:
         {"id": opaque, "question": by_id[m["question_id"]]["question"], "split": m["split"]}
         for opaque, m in sorted(mapping.items())
     ]
+    public_text = "".join(json.dumps(p, ensure_ascii=False) + "\n" for p in public)
     content = {
         "seed": SEED,
         "tuning_share": TUNING_SHARE,
         "id_scheme": ID_SCHEME,
+        # the public file's exact bytes: a rebuild can't publish different wording under the same ids
+        "public_sha256": hashlib.sha256(public_text.encode()).hexdigest(),
         "questions": dict(sorted(mapping.items())),
     }
     return content, public
@@ -113,6 +122,11 @@ def make_split(answer_key_dir: str, system_dir: str, key: bytes) -> dict[str, di
         if os.path.exists(split_path):
             with open(split_path, encoding="utf-8") as fh:
                 existing = json.load(fh)
+            if existing.get("id_scheme") != ID_SCHEME:
+                raise SystemExit(
+                    "split.json was made with an older id scheme (random ids, no key); move it and the "
+                    "public file aside, and any outputs keyed by its ids, then make the split with a key"
+                )
             if existing != content:
                 raise SystemExit(
                     "split.json exists and this key doesn't reproduce it; the split is made once "

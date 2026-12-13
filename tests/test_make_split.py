@@ -75,7 +75,7 @@ def test_different_keys_give_unrelated_ids_and_order(tmp_path):
 
 def test_the_key_must_be_long_enough(monkeypatch):
     monkeypatch.setenv("SPLIT_KEY", "abc123")
-    with pytest.raises(SystemExit, match="64 hex characters"):
+    with pytest.raises(SystemExit, match="at least 64"):
         read_key()
     monkeypatch.setenv("SPLIT_KEY", "0f" * 32)
     assert read_key() == bytes([15] * 32)
@@ -132,3 +132,33 @@ def test_publish_failure_before_the_marker_can_be_retried(tmp_path, monkeypatch)
     assert not (key / "split.lock").exists()
     make_split(str(key), str(system), KEY)
     assert (key / "split.json").exists()
+
+
+def test_changed_question_wording_cannot_reuse_the_ids(tmp_path):
+    key, system = _answer_key(tmp_path)
+    make_split(str(key), str(system), KEY)
+    text = (key / "questions.jsonl").read_text().replace("question 3?", "question three, reworded?")
+    (key / "questions.jsonl").write_text(text)
+    with pytest.raises(SystemExit, match="made once"):
+        make_split(str(key), str(system), KEY)
+
+
+def test_an_odd_length_key_is_refused(monkeypatch):
+    monkeypatch.setenv("SPLIT_KEY", "0f" * 32 + "a")
+    with pytest.raises(SystemExit, match="even number"):
+        read_key()
+
+
+def test_a_split_from_the_old_random_scheme_gets_clear_advice(tmp_path):
+    key, system = _answer_key(tmp_path)
+    (key / "split.json").write_text(json.dumps({"seed": 20261212, "questions": {}}))
+    with pytest.raises(SystemExit, match="older id scheme"):
+        make_split(str(key), str(system), KEY)
+
+
+def test_a_repeated_question_id_is_an_answer_key_error(tmp_path):
+    key, system = _answer_key(tmp_path)
+    rows = (key / "questions.jsonl").read_text().splitlines()
+    (key / "questions.jsonl").write_text("\n".join([*rows, rows[0]]) + "\n")
+    with pytest.raises(SystemExit, match="repeats question ids"):
+        make_split(str(key), str(system), KEY)
