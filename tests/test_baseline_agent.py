@@ -243,3 +243,48 @@ def test_missing_token_counts_stop_a_budgeted_run(tmp_path):
     errors = [json.loads(line) for line in (out / "errors.jsonl").read_text().splitlines()]
     assert len(errors) == 1
     assert "budget can't be enforced" in errors[0]["observations"][1]["statusMessage"]
+
+
+def test_the_summary_counts_why_replies_went_wrong(tmp_path):
+    replies = [
+        (
+            "length",
+            "",
+            {
+                "prompt_tokens": 100,
+                "completion_tokens": 800,
+                "completion_tokens_details": {"reasoning_tokens": 800},
+            },
+        ),
+        (
+            "stop",
+            GOOD,
+            {
+                "prompt_tokens": 100,
+                "completion_tokens": 20,
+                "completion_tokens_details": {"reasoning_tokens": 5},
+            },
+        ),
+        (
+            "stop",
+            json.dumps({"answer": "x", "document_ids": ["not-retrieved"]}),
+            {"prompt_tokens": 100, "completion_tokens": 20},
+        ),
+    ]
+
+    def transport(url, headers, body, timeout):
+        finish, content, usage = replies.pop(0)
+        reply = {"choices": [{"message": {"content": content}, "finish_reason": finish}], "usage": usage}
+        return 200, json.dumps(reply).encode()
+
+    summary = run(_questions(tmp_path), search, fetch, _client(transport), str(tmp_path / "r"))
+    assert summary["replies_this_run"] == {
+        "finish_reasons": {"length": 1, "stop": 2},
+        "problems": {
+            "dropped a cited id that wasn't retrieved": 1,
+            "reply stopped at the token limit": 1,
+            "reply was not the requested JSON": 1,
+        },
+        "empty_answers": 1,
+        "reasoning_tokens": 805,
+    }

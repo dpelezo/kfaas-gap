@@ -33,6 +33,7 @@ import re
 import sys
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -92,6 +93,13 @@ def build_messages(question: str, docs: list[Retrieved]) -> list[dict[str, str]]
 
 
 _JSON_OBJECT = re.compile(r"\{.*\}", re.S)
+
+
+def _reasoning_tokens(usage: Any) -> int:
+    """Reasoning tokens a reply reports (usage.completion_tokens_details.reasoning_tokens), else 0."""
+    details = usage.get("completion_tokens_details") if isinstance(usage, dict) else None
+    value = details.get("reasoning_tokens") if isinstance(details, dict) else None
+    return value if isinstance(value, int) and value >= 0 else 0
 
 
 def parse_reply(content: str, retrieved_ids: set[str]) -> tuple[str, list[str], list[str]]:
@@ -291,7 +299,9 @@ def run(
         selected = selected[:limit]
     done = reconcile(answers_path, traces_path)
     started = time.monotonic()
-    answered = errors = parse_problems = 0
+    answered = errors = parse_problems = empty_answers = reasoning_tokens = 0
+    finish_reasons: Counter[str] = Counter()
+    problem_kinds: Counter[str] = Counter()
     stopped_by_budget = False
     stopped_reason: str | None = None
     with (
@@ -339,6 +349,11 @@ def run(
             traces.write(json.dumps(trace, ensure_ascii=False) + "\n")
             traces.flush()
             parse_problems += bool(problems)
+            assert reply is not None
+            finish_reasons[str(reply.finish_reason)] += 1
+            problem_kinds.update(p.split(":", 1)[0] for p in problems)
+            empty_answers += not answer
+            reasoning_tokens += _reasoning_tokens(reply.usage)
             answers.write(
                 json.dumps({"id": item["id"], "answer": answer, "document_ids": cited}, ensure_ascii=False)
                 + "\n"
@@ -355,6 +370,13 @@ def run(
         "answered_this_run": answered,
         "errors_this_run": errors,
         "replies_with_problems_this_run": parse_problems,
+        # counts only (no model text), so the job log shows why replies went wrong
+        "replies_this_run": {
+            "finish_reasons": dict(sorted(finish_reasons.items())),
+            "problems": dict(sorted(problem_kinds.items())),
+            "empty_answers": empty_answers,
+            "reasoning_tokens": reasoning_tokens,
+        },
         "stopped_by_budget": stopped_by_budget,
         "stopped_reason": stopped_reason,
         "complete": selected_ids <= have,

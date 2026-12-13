@@ -141,6 +141,7 @@ jobs:
           python3 -I tools/export_corpus.py --merge bench-src data/corpus.jsonl 2
           echo "=== BEGIN data/corpus.jsonl.manifest.json"
           cat data/corpus.jsonl.manifest.json
+          echo  # the file may not end with a newline
           echo "=== END"
       - name: Delete the benchmark checkout (the agent sees only the corpus)
         run: rm -rf bench-src
@@ -157,6 +158,7 @@ jobs:
           LLM_MODEL: ${{ vars.LLM_MODEL }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           LLM_TOKEN_BUDGET: ${{ inputs.token_budget }}
+          LLM_EXTRA_BODY: ${{ vars.LLM_EXTRA_BODY }}
         run: |
           test -n "$LLM_MODEL" || { echo "set the LLM_MODEL repository variable"; exit 1; }
           uv run python -m bench.system.baseline_agent system/public_questions.jsonl data/keyword.sqlite run \
@@ -166,9 +168,11 @@ jobs:
         run: |
           echo "=== BEGIN run/summary.json"
           cat run/summary.json || true
+          echo  # the file may not end with a newline
           echo "=== END"
           echo "=== BEGIN run/run.json"
           cat run/run.json || true
+          echo  # the file may not end with a newline
           echo "=== END"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -233,10 +237,12 @@ jobs:
           echo "::stop-commands::$stop_token"
           echo "=== BEGIN eval/answers.jsonl"
           cat eval/answers.jsonl
+          echo  # the file may not end with a newline
           echo "=== END"
           echo "::$stop_token::"
           echo "=== BEGIN eval/answers.jsonl.source.json"
           cat eval/answers.jsonl.source.json
+          echo  # the file may not end with a newline
           echo "=== END"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
