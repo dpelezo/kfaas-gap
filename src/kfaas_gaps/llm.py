@@ -1,0 +1,222 @@
+"""One model client: OpenAI-compatible chat completions, standard library only.
+
+Mirrors agent-launchpad's client (same environment variables), without httpx:
+
+    LLM_BASE_URL      default https://openrouter.ai/api/v1
+    LLM_MODEL         required, e.g. deepseek/deepseek-v4.1-flash
+    LLM_API_KEY       or OPENROUTER_API_KEY; LLM_API_KEY wins when both are set
+    LLM_EXTRA_BODY    optional JSON merged into each request (never secrets)
+    LLM_TOKEN_BUDGET  optional hard limit on prompt + completion tokens for this client
+    LLM_RECORDING     off (default), record or replay
+    LLM_RECORDING_PATH where recordings are read and written, one JSON object per line
+
+The key is sent only in the Authorization header; it is never logged, printed or put in
+an error message. With a budget, a call is refused once the budget is spent (the call in
+flight can overshoot by at most its own size). Recording saves each reply under a hash of
+its request; replay answers from those replies with no network call.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
+RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
+
+# (url, headers, body bytes, timeout) -> (status, response bytes). Swapped out in tests.
+Transport = Callable[[str, dict[str, str], bytes, float], tuple[int, bytes]]
+
+
+class LLMError(Exception):
+    """A model call failed. The message never contains the API key."""
+
+
+class BudgetExceededError(LLMError):
+    """The token budget is spent; no further calls are made."""
+
+
+class NotRecordedError(LLMError):
+    """Replay mode met a request that was never recorded."""
+
+
+def urllib_transport(url: str, headers: dict[str, str], body: bytes, timeout: float) -> tuple[int, bytes]:
+    request = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - fixed https URL
+            return response.status, response.read()
+    except urllib.error.HTTPError as err:
+        return err.code, err.read()
+
+
+def request_key(body: dict[str, Any]) -> str:
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class Reply:
+    content: str
+    usage: dict[str, Any]
+    finish_reason: str | None
+    provider: str | None
+    seconds: float
+
+    @property
+    def truncated(self) -> bool:
+        return self.finish_reason == "length"
+
+
+@dataclass
+class ChatClient:
+    model: str
+    api_key: str = field(repr=False)
+    base_url: str = DEFAULT_BASE_URL
+    timeout: float = 120.0
+    retries: int = 4
+    extra_body: dict[str, Any] = field(default_factory=dict)
+    budget: int | None = None
+    recording: str = "off"
+    recording_path: str | None = None
+    transport: Transport = field(default=urllib_transport, repr=False)
+    sleep: Callable[[float], None] = field(default=time.sleep, repr=False)
+    prompt_tokens: int = field(default=0, init=False)
+    completion_tokens: int = field(default=0, init=False)
+    calls: int = field(default=0, init=False)
+    cost: float = field(default=0.0, init=False)
+    providers: dict[str, int] = field(default_factory=dict, init=False)
+    _recorded: dict[str, dict[str, Any]] = field(default_factory=dict, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.recording not in ("off", "record", "replay"):
+            raise LLMError(f"LLM_RECORDING must be off, record or replay, not {self.recording!r}")
+        if self.recording != "off" and not self.recording_path:
+            raise LLMError("set LLM_RECORDING_PATH to record or replay")
+        if self.recording == "replay":
+            assert self.recording_path is not None
+            with open(self.recording_path, encoding="utf-8") as fh:
+                for line in fh:
+                    row = json.loads(line)
+                    self._recorded[row["key"]] = row["response"]
+
+    @classmethod
+    def from_env(cls, **overrides: Any) -> ChatClient:
+        recording = os.environ.get("LLM_RECORDING") or "off"
+        key = os.environ.get("LLM_API_KEY") or os.environ.get("OPENROUTER_API_KEY") or ""
+        model = os.environ.get("LLM_MODEL") or ""
+        if not key and recording != "replay":
+            raise LLMError("set LLM_API_KEY or OPENROUTER_API_KEY")
+        if not model:
+            raise LLMError("set LLM_MODEL")
+        budget = os.environ.get("LLM_TOKEN_BUDGET")
+        extra = os.environ.get("LLM_EXTRA_BODY")
+        try:
+            extra_body = json.loads(extra) if extra else {}
+        except json.JSONDecodeError as err:
+            raise LLMError(f"LLM_EXTRA_BODY is not valid JSON: {err.msg}") from None
+        return cls(
+            model=model,
+            api_key=key,
+            base_url=(os.environ.get("LLM_BASE_URL") or DEFAULT_BASE_URL).rstrip("/"),
+            extra_body=extra_body,
+            budget=int(budget) if budget else None,
+            recording=recording,
+            recording_path=os.environ.get("LLM_RECORDING_PATH") or None,
+            **overrides,
+        )
+
+    @property
+    def used(self) -> int:
+        return self.prompt_tokens + self.completion_tokens
+
+    def usage_report(self) -> dict[str, Any]:
+        return {
+            "model": self.model,
+            "calls": self.calls,
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+            "budget": self.budget,
+            "cost_usd": round(self.cost, 6),
+            "providers": dict(self.providers),
+        }
+
+    def chat(self, messages: list[dict[str, str]], max_tokens: int = 800, temperature: float = 0.0) -> Reply:
+        if self.budget is not None and self.used >= self.budget:
+            raise BudgetExceededError(f"token budget of {self.budget} spent ({self.used} used)")
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        }
+        body.update(self.extra_body)
+        key = request_key(body)
+        started = time.monotonic()
+        if self.recording == "replay":
+            if key not in self._recorded:
+                raise NotRecordedError(f"no recorded reply for request {key[:12]}")
+            data = self._recorded[key]
+        else:
+            data = self._post(body)
+            if self.recording == "record":
+                assert self.recording_path is not None
+                with open(self.recording_path, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"key": key, "response": data}, ensure_ascii=False) + "\n")
+        return self._read(data, time.monotonic() - started)
+
+    def _post(self, body: dict[str, Any]) -> dict[str, Any]:
+        headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+        payload = json.dumps(body).encode()
+        delay = 2.0
+        for attempt in range(self.retries + 1):
+            try:
+                status, raw = self.transport(
+                    f"{self.base_url}/chat/completions", headers, payload, self.timeout
+                )
+            except (TimeoutError, OSError) as err:
+                status, raw = 0, str(type(err).__name__).encode()
+            if status == 200:
+                try:
+                    return json.loads(raw)
+                except json.JSONDecodeError:
+                    raise LLMError("the endpoint returned a reply that isn't JSON") from None
+            if (status in RETRY_STATUS or status == 0) and attempt < self.retries:
+                self.sleep(delay)
+                delay *= 2
+                continue
+            raise LLMError(f"model call failed with HTTP {status}: {_error_text(raw)}")
+        raise AssertionError("unreachable")
+
+    def _read(self, data: dict[str, Any], seconds: float) -> Reply:
+        try:
+            choice = data["choices"][0]
+            content = choice["message"].get("content") or ""
+        except (KeyError, IndexError, TypeError, AttributeError):
+            raise LLMError("the reply has no choices[0].message") from None
+        usage = data.get("usage") or {}
+        self.calls += 1
+        self.prompt_tokens += int(usage.get("prompt_tokens") or 0)
+        self.completion_tokens += int(usage.get("completion_tokens") or 0)
+        self.cost += float(usage.get("cost") or 0.0)
+        provider = data.get("provider")
+        if provider:
+            self.providers[provider] = self.providers.get(provider, 0) + 1
+        return Reply(content, usage, choice.get("finish_reason"), provider, round(seconds, 3))
+
+
+def _error_text(raw: bytes) -> str:
+    """A short, key-free description of an error body."""
+    try:
+        data = json.loads(raw)
+        message = data.get("error", {}).get("message") if isinstance(data, dict) else None
+    except (json.JSONDecodeError, AttributeError):
+        message = None
+    text = str(message or raw[:200].decode("utf-8", "replace"))
+    return text.replace("\n", " ")[:200]
