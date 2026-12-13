@@ -1,0 +1,206 @@
+import json
+
+import pytest
+
+from kfaas_gaps.llm import (
+    BudgetExceededError,
+    BudgetUnenforceableError,
+    ChatClient,
+    LLMError,
+    NotRecordedError,
+)
+
+FAKE_KEY = "sk-test-not-a-real-key"
+
+
+def _reply(content="hi", prompt=10, completion=5, cost=0.001, provider="FakeHost", finish="stop"):
+    return json.dumps(
+        {
+            "choices": [{"message": {"content": content}, "finish_reason": finish}],
+            "usage": {"prompt_tokens": prompt, "completion_tokens": completion, "cost": cost},
+            "provider": provider,
+        }
+    ).encode()
+
+
+class FakeTransport:
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.requests = []
+
+    def __call__(self, url, headers, body, timeout):
+        self.requests.append((url, headers, json.loads(body)))
+        return self.responses.pop(0)
+
+
+def _client(transport, **kw):
+    return ChatClient(model="test/model", api_key=FAKE_KEY, transport=transport, sleep=lambda s: None, **kw)
+
+
+def test_a_call_counts_tokens_cost_and_host():
+    t = FakeTransport((200, _reply()))
+    c = _client(t)
+    reply = c.chat([{"role": "user", "content": "q"}])
+    assert reply.content == "hi"
+    assert c.usage_report() == {
+        "model": "test/model",
+        "calls": 1,
+        "prompt_tokens": 10,
+        "completion_tokens": 5,
+        "budget": None,
+        "budget_unenforceable": None,
+        "cost_usd": 0.001,
+        "providers": {"FakeHost": 1},
+    }
+    url, headers, body = t.requests[0]
+    assert url.endswith("/chat/completions")
+    assert headers["Authorization"] == f"Bearer {FAKE_KEY}"
+    assert body["model"] == "test/model"
+
+
+def test_the_budget_stops_further_calls():
+    c = _client(FakeTransport((200, _reply(prompt=60, completion=50))), budget=100)
+    c.chat([{"role": "user", "content": "q"}])
+    with pytest.raises(BudgetExceededError, match="budget of 100"):
+        c.chat([{"role": "user", "content": "again"}])
+
+
+def test_server_errors_are_retried_then_succeed():
+    c = _client(FakeTransport((429, b"{}"), (503, b"{}"), (200, _reply("ok"))))
+    assert c.chat([{"role": "user", "content": "q"}]).content == "ok"
+
+
+def test_a_failure_never_includes_the_key():
+    body = json.dumps({"error": {"message": f"bad key {FAKE_KEY}"}}).encode()
+    c = _client(FakeTransport((401, body)))
+    with pytest.raises(LLMError, match="HTTP 401") as err:
+        c.chat([{"role": "user", "content": "q"}])
+    assert FAKE_KEY not in str(err.value)
+    assert "[redacted]" in str(err.value)
+    assert repr(c).count(FAKE_KEY) == 0
+
+
+def test_a_reply_without_choices_is_an_error():
+    c = _client(FakeTransport((200, b'{"choices": []}')))
+    with pytest.raises(LLMError, match="no choices"):
+        c.chat([{"role": "user", "content": "q"}])
+
+
+def test_record_then_replay_without_network(tmp_path):
+    path = str(tmp_path / "rec.jsonl")
+    _client(FakeTransport((200, _reply("saved"))), recording="record", recording_path=path).chat(
+        [{"role": "user", "content": "q"}]
+    )
+    replay = _client(FakeTransport(), recording="replay", recording_path=path)
+    assert replay.chat([{"role": "user", "content": "q"}]).content == "saved"
+    with pytest.raises(NotRecordedError):
+        replay.chat([{"role": "user", "content": "a question never recorded"}])
+
+
+def test_from_env(monkeypatch):
+    for name in (
+        "LLM_API_KEY",
+        "OPENROUTER_API_KEY",
+        "LLM_MODEL",
+        "LLM_TOKEN_BUDGET",
+        "LLM_EXTRA_BODY",
+        "LLM_RECORDING",
+        "LLM_RECORDING_PATH",
+        "LLM_BASE_URL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(LLMError, match="API_KEY"):
+        ChatClient.from_env()
+    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_KEY)
+    with pytest.raises(LLMError, match="LLM_MODEL"):
+        ChatClient.from_env()
+    monkeypatch.setenv("LLM_MODEL", "deepseek/deepseek-v4.1-flash")
+    monkeypatch.setenv("LLM_TOKEN_BUDGET", "5000")
+    monkeypatch.setenv("LLM_EXTRA_BODY", '{"provider": {"allow_fallbacks": false}}')
+    c = ChatClient.from_env()
+    assert (c.model, c.budget, c.extra_body) == (
+        "deepseek/deepseek-v4.1-flash",
+        5000,
+        {"provider": {"allow_fallbacks": False}},
+    )
+    monkeypatch.setenv("LLM_EXTRA_BODY", "{not json")
+    with pytest.raises(LLMError, match="LLM_EXTRA_BODY"):
+        ChatClient.from_env()
+
+
+def test_redirects_are_refused():
+    import http.client
+    import io
+    import urllib.request
+
+    from kfaas_gaps.llm import _NoRedirect
+
+    req = urllib.request.Request(
+        "https://openrouter.ai/api/v1/chat/completions", headers={"Authorization": "x"}
+    )
+    headers = http.client.HTTPMessage()
+    refused = _NoRedirect().redirect_request(
+        req, io.BytesIO(), 307, "Temporary Redirect", headers, "https://elsewhere.invalid/"
+    )
+    assert refused is None
+
+
+def test_a_budget_needs_token_counts():
+    reply = json.dumps({"choices": [{"message": {"content": "x"}, "finish_reason": "stop"}]}).encode()
+    with pytest.raises(LLMError, match="no token counts"):
+        _client(FakeTransport((200, reply)), budget=1000).chat([{"role": "user", "content": "q"}])
+    assert _client(FakeTransport((200, reply))).chat([{"role": "user", "content": "q"}]).content == "x"
+
+
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        (
+            {"error": {"message": "upstream failed"}, "choices": [{"message": {"content": "partial"}}]},
+            "returned an error",
+        ),
+        ({"choices": [{"message": {"content": "partial"}, "finish_reason": "error"}]}, "first choice"),
+        ({"choices": [{"message": {"content": ["not", "text"]}}]}, "not text"),
+        ({"choices": [{"message": {"content": "x"}}], "usage": {"prompt_tokens": "many"}}, "aren't numbers"),
+        ({"choices": ["not an object"]}, "malformed"),
+    ],
+)
+def test_bad_replies_are_errors_not_crashes(data, message):
+    with pytest.raises(LLMError, match=message):
+        _client(FakeTransport((200, json.dumps(data).encode()))).chat([{"role": "user", "content": "q"}])
+
+
+def test_extra_body_cannot_override_the_request():
+    with pytest.raises(LLMError, match="can't set model"):
+        _client(FakeTransport(), extra_body={"model": "other", "provider": {}})
+
+
+def test_missing_token_counts_stop_a_budgeted_client_for_good():
+    no_usage = json.dumps({"choices": [{"message": {"content": "x"}, "finish_reason": "stop"}]}).encode()
+    t = FakeTransport((200, no_usage), (200, _reply(prompt=1, completion=1)))
+    c = _client(t, budget=1000)
+    with pytest.raises(BudgetUnenforceableError, match="no token counts"):
+        c.chat([{"role": "user", "content": "q"}])
+    with pytest.raises(BudgetUnenforceableError, match="no further calls"):
+        c.chat([{"role": "user", "content": "q"}])
+    assert len(t.requests) == 1  # the second call never reached the endpoint
+    assert c.usage_report()["budget_unenforceable"].startswith("the endpoint returned no token counts")
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        "lots",
+        {"prompt_tokens": "many", "completion_tokens": 1},
+        {"prompt_tokens": -5, "completion_tokens": 1},
+        {"prompt_tokens": 5},
+    ],
+)
+def test_any_unusable_token_counts_stop_a_budgeted_client(usage):
+    reply = json.dumps(
+        {"choices": [{"message": {"content": "x"}, "finish_reason": "stop"}], "usage": usage}
+    ).encode()
+    c = _client(FakeTransport((200, reply)), budget=1000)
+    with pytest.raises(BudgetUnenforceableError, match="can't be enforced"):
+        c.chat([{"role": "user", "content": "q"}])
+    assert c.unenforceable is not None

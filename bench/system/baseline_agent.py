@@ -1,0 +1,399 @@
+"""The baseline agent: a plain RAG agent whose failures the gap detector diagnoses.
+
+System side: reads only the public question file (opaque id, question, split), the
+keyword index and the model. For each question it retrieves the top-k documents, asks the
+model to answer from them alone, and writes:
+
+- answers.jsonl: {"id", "answer", "document_ids"}; the scorer maps ids back for the
+  benchmark's evaluator
+- traces.jsonl: one trace per question, shaped like Langfuse's data model (a trace with a
+  retrieval SPAN and a GENERATION with model, usage and timing), which is the input the
+  gap detector reads
+- errors.jsonl: one row per failed model call (a log; the question is retried on resume)
+- run.json: the settings the run started with; a resume with different settings is refused
+- summary.json: counts, token use, cost and whether the run is complete; written last
+
+Resumable: on start, answers and traces are reconciled to the questions that have both (so
+each answered question has exactly one trace), and only the rest are asked. A spent token
+budget stops the run cleanly with complete: false.
+
+From the repo root:
+
+    PYTHONPATH=src uv run python -m bench.system.baseline_agent PUBLIC_QUESTIONS INDEX OUT_DIR \
+        [--split held_out] [--limit N]
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from kfaas_gaps.keyword_index import Hit, KeywordIndex
+from kfaas_gaps.llm import BudgetExceededError, BudgetUnenforceableError, ChatClient, LLMError, Reply
+
+TOP_K = 10
+MAX_DOC_WORDS = 1500
+MAX_ANSWER_TOKENS = 800
+NOT_FOUND = "The information is not found in the company records."
+
+SYSTEM_PROMPT = f"""You answer questions about a company using only its internal documents, given below.
+
+Rules:
+- Use only facts stated in the documents. Don't guess or use outside knowledge.
+- If the documents don't contain the answer, the answer is exactly: "{NOT_FOUND}"
+- When documents disagree, prefer the most recent one and say what changed.
+- Be complete but concise.
+
+Reply with JSON only, no other text:
+{{"answer": "<your answer>", "document_ids": ["<id of each document your answer relies on>"]}}"""
+
+
+@dataclass(frozen=True)
+class Retrieved:
+    hit: Hit
+    text: str
+    truncated: bool
+
+
+Search = Callable[[str, int], list[Hit]]
+Fetch = Callable[[str, str], str]
+
+
+def retrieve(question: str, search: Search, fetch: Fetch, k: int = TOP_K) -> list[Retrieved]:
+    docs = []
+    for hit in search(question, k):
+        words = fetch(hit.doc_id, hit.path).split()
+        docs.append(Retrieved(hit, " ".join(words[:MAX_DOC_WORDS]), len(words) > MAX_DOC_WORDS))
+    return docs
+
+
+def build_messages(question: str, docs: list[Retrieved]) -> list[dict[str, str]]:
+    blocks = []
+    for n, d in enumerate(docs, 1):
+        h = d.hit
+        note = " (cut to its first 1,500 words)" if d.truncated else ""
+        blocks.append(
+            f"[document {n}] id={h.doc_id} source={h.source} date={h.date or 'unknown'}{note}\n{d.text}"
+        )
+    context = "\n\n".join(blocks) if blocks else "(no documents were found)"
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": f"Documents:\n\n{context}\n\nQuestion: {question}"},
+    ]
+
+
+_JSON_OBJECT = re.compile(r"\{.*\}", re.S)
+
+
+def parse_reply(content: str, retrieved_ids: set[str]) -> tuple[str, list[str], list[str]]:
+    """(answer, cited ids that were retrieved, problems). Never raises on a bad reply."""
+    problems: list[str] = []
+    match = _JSON_OBJECT.search(content)
+    data: Any = None
+    if match:
+        try:
+            data = json.loads(match.group(0))
+        except json.JSONDecodeError:
+            data = None
+    if not isinstance(data, dict) or not isinstance(data.get("answer"), str):
+        return content.strip(), [], ["reply was not the requested JSON"]
+    cited = data.get("document_ids")
+    if not isinstance(cited, list):
+        cited, problems = [], ["document_ids was missing or not a list"]
+    kept = []
+    for doc_id in cited:
+        if isinstance(doc_id, str) and doc_id in retrieved_ids and doc_id not in kept:
+            kept.append(doc_id)
+        else:
+            problems.append(f"dropped a cited id that wasn't retrieved: {str(doc_id)[:60]}")
+    return data["answer"].strip(), kept, problems
+
+
+def make_trace(
+    item: dict,
+    docs: list[Retrieved],
+    messages: list[dict[str, str]],
+    reply: Reply | None,
+    answer: str,
+    cited: list[str],
+    problems: list[str],
+    error: str | None,
+) -> dict:
+    trace_id = str(uuid.uuid4())
+    retrieval = {
+        "id": str(uuid.uuid4()),
+        "traceId": trace_id,
+        "type": "SPAN",
+        "name": "retrieve",
+        "input": {"query": item["question"], "k": TOP_K, "index": "keyword-bm25"},
+        "output": {
+            "documents": [
+                {
+                    "doc_id": d.hit.doc_id,
+                    "path": d.hit.path,
+                    "source": d.hit.source,
+                    "date": d.hit.date,
+                    "title": d.hit.title,
+                    "score": round(d.hit.score, 4),
+                    "truncated": d.truncated,
+                }
+                for d in docs
+            ]
+        },
+    }
+    generation = {
+        "id": str(uuid.uuid4()),
+        "traceId": trace_id,
+        "type": "GENERATION",
+        "name": "answer",
+        "model": None,
+        "input": messages,
+        "output": reply.content if reply else None,
+        "usage": reply.usage if reply else {},
+        "metadata": {
+            "finish_reason": reply.finish_reason if reply else None,
+            "provider": reply.provider if reply else None,
+            "seconds": reply.seconds if reply else None,
+            "problems": problems,
+        },
+        "level": "ERROR" if error else "DEFAULT",
+        "statusMessage": error,
+    }
+    return {
+        "id": trace_id,
+        "name": "baseline-agent",
+        "input": {"question_id": item["id"], "question": item["question"]},
+        "output": {"answer": answer, "document_ids": cited} if not error else None,
+        "metadata": {"split": item["split"]},
+        "observations": [retrieval, generation],
+    }
+
+
+def _cut_unfinished(path: str) -> None:
+    if not os.path.exists(path):
+        return
+    with open(path, "rb+") as fh:
+        data = fh.read()
+        if data and not data.endswith(b"\n"):
+            fh.seek(0)
+            fh.truncate(data.rfind(b"\n") + 1)
+
+
+def _rows(path: str) -> list[dict]:
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh if line.endswith("\n")]
+
+
+def _rewrite(path: str, rows: list[dict]) -> None:
+    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+        for row in rows:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    os.replace(path + ".tmp", path)
+
+
+def reconcile(answers_path: str, traces_path: str) -> set[str]:
+    """Keep only questions with both an answer and a trace (the first of each); return their ids."""
+    for path in (answers_path, traces_path):
+        _cut_unfinished(path)
+    answers, traces = _rows(answers_path), _rows(traces_path)
+    answered = {a["id"] for a in answers}
+    traced = {t["input"]["question_id"] for t in traces}
+    keep = answered & traced
+    seen_a: set[str] = set()
+    seen_t: set[str] = set()
+    kept_answers = [a for a in answers if a["id"] in keep and not (a["id"] in seen_a or seen_a.add(a["id"]))]
+    kept_traces = [
+        t
+        for t in traces
+        if t["input"]["question_id"] in keep
+        and not (t["input"]["question_id"] in seen_t or seen_t.add(t["input"]["question_id"]))
+    ]
+    if len(kept_answers) != len(answers):
+        _rewrite(answers_path, kept_answers)
+    if len(kept_traces) != len(traces):
+        _rewrite(traces_path, kept_traces)
+    return keep
+
+
+def _sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def check_settings(path: str, settings: dict) -> None:
+    """Record a new run's settings, or refuse to resume one that started with different settings."""
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            recorded = json.load(fh)
+        changed = sorted(k for k in set(recorded) | set(settings) if recorded.get(k) != settings.get(k))
+        if changed:
+            raise SystemExit(
+                f"this output folder was started with different settings ({', '.join(changed)}); "
+                "use a new folder, so one run never mixes answers from two set-ups"
+            )
+        return
+    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(settings, fh, indent=1)
+    os.replace(path + ".tmp", path)
+
+
+def run(
+    questions_path: str,
+    search: Search,
+    fetch: Fetch,
+    client: ChatClient,
+    out_dir: str,
+    split: str = "all",
+    limit: int = 0,
+    index_id: str = "",
+) -> dict:
+    if split not in ("all", "tuning", "held_out"):
+        raise ValueError(f"split must be all, tuning or held_out, not {split!r}")
+    if limit < 0:
+        raise ValueError(f"limit must be 0 (all) or more, got {limit}")
+    os.makedirs(out_dir, exist_ok=True)
+    answers_path, traces_path = os.path.join(out_dir, "answers.jsonl"), os.path.join(out_dir, "traces.jsonl")
+    errors_path, summary_path = os.path.join(out_dir, "errors.jsonl"), os.path.join(out_dir, "summary.json")
+    check_settings(
+        os.path.join(out_dir, "run.json"),
+        {
+            "model": client.model,
+            "base_url": client.base_url,
+            "extra_body": client.extra_body,
+            "top_k": TOP_K,
+            "max_doc_words": MAX_DOC_WORDS,
+            "max_answer_tokens": MAX_ANSWER_TOKENS,
+            "system_prompt_sha256": hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest(),
+            "index": index_id,
+            "questions_sha256": _sha256(questions_path),
+        },
+    )
+    if os.path.exists(summary_path):
+        os.unlink(summary_path)
+    with open(questions_path, encoding="utf-8") as fh:
+        items = [json.loads(line) for line in fh]
+    selected = [q for q in items if split == "all" or q["split"] == split]
+    if limit:
+        selected = selected[:limit]
+    done = reconcile(answers_path, traces_path)
+    started = time.monotonic()
+    answered = errors = parse_problems = 0
+    stopped_by_budget = False
+    stopped_reason: str | None = None
+    with (
+        open(answers_path, "a", encoding="utf-8") as answers,
+        open(traces_path, "a", encoding="utf-8") as traces,
+        open(errors_path, "a", encoding="utf-8") as error_log,
+    ):
+        for item in selected:
+            if item["id"] in done:
+                continue
+            docs = retrieve(item["question"], search, fetch)
+            messages = build_messages(item["question"], docs)
+            reply: Reply | None = None
+            error: str | None = None
+            try:
+                reply = client.chat(messages, max_tokens=MAX_ANSWER_TOKENS)
+            except BudgetExceededError:
+                stopped_by_budget = True
+                stopped_reason = "token budget spent"
+                break
+            except BudgetUnenforceableError as err:
+                # the budget can't be kept: stop the run instead of sending the remaining questions
+                stopped_reason = str(err)
+                trace = make_trace(item, docs, messages, None, "", [], [], str(err))
+                trace["observations"][1]["model"] = client.model
+                error_log.write(json.dumps(trace, ensure_ascii=False) + "\n")
+                error_log.flush()
+                errors += 1
+                break
+            except LLMError as err:
+                error = str(err)
+            if reply is not None:
+                answer, cited, problems = parse_reply(reply.content, {d.hit.doc_id for d in docs})
+                if reply.truncated:
+                    problems.append("reply stopped at the token limit")
+            else:
+                answer, cited, problems = "", [], []
+            trace = make_trace(item, docs, messages, reply, answer, cited, problems, error)
+            trace["observations"][1]["model"] = client.model
+            if error:
+                error_log.write(json.dumps(trace, ensure_ascii=False) + "\n")
+                error_log.flush()
+                errors += 1
+                continue
+            traces.write(json.dumps(trace, ensure_ascii=False) + "\n")
+            traces.flush()
+            parse_problems += bool(problems)
+            answers.write(
+                json.dumps({"id": item["id"], "answer": answer, "document_ids": cited}, ensure_ascii=False)
+                + "\n"
+            )
+            answers.flush()
+            answered += 1
+    have = reconcile(answers_path, traces_path)
+    selected_ids = {q["id"] for q in selected}
+    summary = {
+        "split": split,
+        "limit": limit,
+        "selected": len(selected_ids),
+        "answered_total": len(selected_ids & have),
+        "answered_this_run": answered,
+        "errors_this_run": errors,
+        "replies_with_problems_this_run": parse_problems,
+        "stopped_by_budget": stopped_by_budget,
+        "stopped_reason": stopped_reason,
+        "complete": selected_ids <= have,
+        "seconds": round(time.monotonic() - started, 1),
+        "top_k": TOP_K,
+        "max_doc_words": MAX_DOC_WORDS,
+        "usage": client.usage_report(),
+    }
+    with open(summary_path + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(summary, fh, indent=1)
+    os.replace(summary_path + ".tmp", summary_path)
+    return summary
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Run the baseline agent over the public questions.")
+    parser.add_argument("questions")
+    parser.add_argument("index")
+    parser.add_argument("out_dir")
+    parser.add_argument("--split", default="all", choices=["all", "tuning", "held_out"])
+    parser.add_argument("--limit", type=int, default=0)
+    args = parser.parse_args(argv)
+    index = KeywordIndex(args.index)
+    index_id = f"{os.path.basename(args.index)}:{os.path.getsize(args.index)}"
+    summary = run(
+        args.questions,
+        index.search,
+        index.text,
+        ChatClient.from_env(),
+        args.out_dir,
+        args.split,
+        args.limit,
+        index_id=index_id,
+    )
+    json.dump(summary, sys.stdout, indent=1)
+    print()
+    if not summary["complete"]:
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

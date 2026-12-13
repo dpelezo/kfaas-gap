@@ -1,0 +1,243 @@
+import json
+
+import pytest
+from bench.system.baseline_agent import NOT_FOUND, parse_reply, run
+
+from kfaas_gaps.keyword_index import Hit
+from kfaas_gaps.llm import ChatClient
+
+FAKE_KEY = "sk-test-not-a-real-key"
+DOCS = {
+    ("d1", "slack/a.json"): "The Nebula rate limit is 5000 requests per minute.",
+    ("d2", "jira/b.json"): " ".join(["word"] * 2000),
+}
+
+
+def search(question, k):
+    hits = [
+        Hit("d1", "slack", "slack/a.json", "2026-03-04", "eng", 3.2),
+        Hit("d2", "jira", "jira/b.json", "", "t", 1.1),
+    ]
+    return hits[:k]
+
+
+def fetch(doc_id, path):
+    return DOCS[(doc_id, path)]
+
+
+def _questions(tmp_path, n=3):
+    p = tmp_path / "public_questions.jsonl"
+    rows = [
+        {
+            "id": f"q_{i}",
+            "question": f"What is the Nebula limit {i}?",
+            "split": "tuning" if i % 2 else "held_out",
+        }
+        for i in range(n)
+    ]
+    p.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    return str(p)
+
+
+def _transport(contents):
+    replies = list(contents)
+    seen = []
+
+    def transport(url, headers, body, timeout):
+        seen.append(json.loads(body))
+        content = replies.pop(0)
+        if isinstance(content, int):
+            return content, b"{}"
+        if content is NO_USAGE:
+            return 200, json.dumps(
+                {"choices": [{"message": {"content": GOOD}, "finish_reason": "stop"}]}
+            ).encode()
+        return 200, json.dumps(
+            {
+                "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+            }
+        ).encode()
+
+    return transport, seen
+
+
+def _client(transport, **kw):
+    return ChatClient(
+        model="test/model", api_key=FAKE_KEY, transport=transport, sleep=lambda s: None, retries=0, **kw
+    )
+
+
+NO_USAGE = object()
+GOOD = json.dumps({"answer": "5000 requests per minute.", "document_ids": ["d1"]})
+
+
+def test_answers_and_traces_are_written(tmp_path):
+    transport, seen = _transport([GOOD] * 3)
+    out = tmp_path / "run"
+    summary = run(_questions(tmp_path), search, fetch, _client(transport), str(out))
+    answers = [json.loads(line) for line in (out / "answers.jsonl").read_text().splitlines()]
+    traces = [json.loads(line) for line in (out / "traces.jsonl").read_text().splitlines()]
+    assert answers[0] == {"id": "q_0", "answer": "5000 requests per minute.", "document_ids": ["d1"]}
+    assert summary["complete"] is True
+    assert summary["usage"]["calls"] == 3
+    span, gen = traces[0]["observations"]
+    assert span["type"] == "SPAN"
+    assert [d["doc_id"] for d in span["output"]["documents"]] == ["d1", "d2"]
+    assert span["output"]["documents"][1]["truncated"] is True
+    assert gen["type"] == "GENERATION"
+    assert gen["model"] == "test/model"
+    assert "cut to its first 1,500 words" in seen[0]["messages"][1]["content"]
+    assert NOT_FOUND in seen[0]["messages"][0]["content"]
+
+
+def test_split_and_limit_select_questions(tmp_path):
+    transport, _ = _transport([GOOD] * 3)
+    summary = run(
+        _questions(tmp_path, 5),
+        search,
+        fetch,
+        _client(transport),
+        str(tmp_path / "r"),
+        split="held_out",
+        limit=2,
+    )
+    assert (summary["selected"], summary["answered_total"]) == (2, 2)
+
+
+def test_a_rerun_resumes_where_it_stopped(tmp_path):
+    out = str(tmp_path / "run")
+    transport, _ = _transport([GOOD, GOOD])
+    with pytest.raises(IndexError):  # the fake runs out of replies on the third question
+        run(_questions(tmp_path), search, fetch, _client(transport), out)
+    transport, seen = _transport([GOOD])
+    summary = run(_questions(tmp_path), search, fetch, _client(transport), out)
+    assert len(seen) == 1
+    assert summary["answered_total"] == 3
+    assert summary["complete"] is True
+
+
+def test_a_spent_budget_stops_cleanly(tmp_path):
+    transport, seen = _transport([GOOD] * 3)
+    summary = run(_questions(tmp_path), search, fetch, _client(transport, budget=150), str(tmp_path / "r"))
+    assert len(seen) == 2  # 120 tokens after one call, 240 after two; the third is refused
+    assert summary["stopped_by_budget"] is True
+    assert summary["complete"] is False
+
+
+def test_a_failed_call_is_logged_and_the_run_is_incomplete(tmp_path):
+    transport, _ = _transport([GOOD, 500, GOOD])
+    out = tmp_path / "r"
+    summary = run(_questions(tmp_path), search, fetch, _client(transport), str(out))
+    traces = [json.loads(line) for line in (out / "traces.jsonl").read_text().splitlines()]
+    errors = [json.loads(line) for line in (out / "errors.jsonl").read_text().splitlines()]
+    assert summary["errors_this_run"] == 1
+    assert summary["complete"] is False
+    assert len(traces) == 2
+    assert errors[0]["observations"][1]["level"] == "ERROR"
+    for name in ("traces.jsonl", "errors.jsonl"):
+        assert FAKE_KEY not in (out / name).read_text()
+
+
+def test_a_retried_question_ends_with_exactly_one_trace(tmp_path):
+    out = tmp_path / "r"
+    transport, _ = _transport([GOOD, 500, GOOD])
+    run(_questions(tmp_path), search, fetch, _client(transport), str(out))
+    with open(out / "traces.jsonl", "a") as fh:  # an interruption between the trace and the answer
+        fh.write(json.dumps({"id": "t", "input": {"question_id": "q_1"}, "observations": []}) + "\n")
+    transport, seen = _transport([GOOD])
+    summary = run(_questions(tmp_path), search, fetch, _client(transport), str(out))
+    traces = [
+        json.loads(line)["input"]["question_id"] for line in (out / "traces.jsonl").read_text().splitlines()
+    ]
+    assert len(seen) == 1
+    assert sorted(traces) == ["q_0", "q_1", "q_2"]
+    assert summary["complete"] is True
+
+
+def test_complete_means_every_selected_question_was_answered(tmp_path):
+    out = str(tmp_path / "r")
+    transport, _ = _transport([GOOD] * 3)
+    run(_questions(tmp_path, 5), search, fetch, _client(transport), out, split="held_out")
+    transport, seen = _transport([GOOD] * 2)
+    summary = run(_questions(tmp_path, 5), search, fetch, _client(transport), out, split="tuning")
+    assert len(seen) == 2
+    assert (summary["selected"], summary["answered_total"], summary["complete"]) == (2, 2, True)
+
+
+def test_resuming_with_other_settings_is_refused(tmp_path):
+    out = str(tmp_path / "r")
+    transport, _ = _transport([GOOD] * 3)
+    run(_questions(tmp_path), search, fetch, _client(transport), out, index_id="keyword.sqlite:100")
+    other = ChatClient(model="other/model", api_key=FAKE_KEY, transport=transport, retries=0)
+    with pytest.raises(SystemExit, match="model"):
+        run(_questions(tmp_path), search, fetch, other, out, index_id="keyword.sqlite:100")
+    with pytest.raises(SystemExit, match="index"):
+        run(_questions(tmp_path), search, fetch, _client(transport), out, index_id="keyword.sqlite:999")
+
+
+def test_the_documented_command_starts_from_the_repo_root():
+    import os
+    import pathlib
+    import subprocess
+    import sys
+
+    root = pathlib.Path(__file__).resolve().parents[1]
+    env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": "src"}
+    done = subprocess.run(
+        [sys.executable, "-m", "bench.system.baseline_agent", "--help"],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert "public questions" in done.stdout
+
+
+def test_bad_arguments_are_refused(tmp_path):
+    transport, _ = _transport([])
+    with pytest.raises(ValueError, match="split"):
+        run(_questions(tmp_path), search, fetch, _client(transport), str(tmp_path / "r"), split="test")
+    with pytest.raises(ValueError, match="limit"):
+        run(_questions(tmp_path), search, fetch, _client(transport), str(tmp_path / "r"), limit=-1)
+
+
+def test_parse_reply_keeps_only_retrieved_citations():
+    answer, cited, problems = parse_reply(
+        '```json\n{"answer": "x", "document_ids": ["d1", "d9", "d1"]}\n```', {"d1"}
+    )
+    assert (answer, cited) == ("x", ["d1"])
+    assert any("d9" in p for p in problems)
+
+
+def test_parse_reply_survives_a_reply_that_is_not_json():
+    answer, cited, problems = parse_reply("I think it is 5000.", {"d1"})
+    assert (answer, cited) == ("I think it is 5000.", [])
+    assert problems == ["reply was not the requested JSON"]
+
+
+def test_a_missing_or_null_citation_list_is_flagged():
+    for reply in (
+        '{"answer": "x"}',
+        '{"answer": "x", "document_ids": null}',
+        '{"answer": "x", "document_ids": false}',
+    ):
+        answer, cited, problems = parse_reply(reply, {"d1"})
+        assert (answer, cited) == ("x", [])
+        assert problems == ["document_ids was missing or not a list"]
+
+
+def test_missing_token_counts_stop_a_budgeted_run(tmp_path):
+    transport, seen = _transport([GOOD, NO_USAGE, GOOD])
+    out = tmp_path / "r"
+    summary = run(_questions(tmp_path), search, fetch, _client(transport, budget=10_000), str(out))
+    assert len(seen) == 2  # the third question is never sent
+    assert summary["stopped_by_budget"] is False
+    assert "no token counts" in summary["stopped_reason"]
+    assert summary["complete"] is False
+    assert summary["answered_total"] == 1
+    errors = [json.loads(line) for line in (out / "errors.jsonl").read_text().splitlines()]
+    assert len(errors) == 1
+    assert "budget can't be enforced" in errors[0]["observations"][1]["statusMessage"]
