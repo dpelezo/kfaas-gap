@@ -8,9 +8,11 @@ to this proxy instead of the provider:
     OPENAI_BASE_URL=http://127.0.0.1:8787/api/v1 LLM_API_KEY=held-by-proxy python -m ...
 
 - The real key (OPENROUTER_API_KEY) stays in the proxy; the evaluator gets a placeholder.
-- Before forwarding, a call must fit what is left of the budget by a high estimate (body
+- Before forwarding, a call must fit what is left of the budget by an estimate (body
   characters / 2 plus OUTPUT_RESERVE), counting calls still in flight. Otherwise it gets
-  HTTP 402 and is logged as refused.
+  HTTP 402 and is logged as refused. The estimate is not a hard cap: the evaluator sets no
+  output limit, so a call can spend more than its reservation, and spending can pass the
+  budget by what the calls in flight spend over their estimates.
 - Usage is read from each reply (Responses API streams: the response.completed event; JSON
   replies: usage). A successful reply with no usable usage stops the proxy for good: every
   later call is refused, since the budget can no longer be kept.
@@ -25,6 +27,7 @@ to this proxy instead of the provider:
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import sys
@@ -91,8 +94,9 @@ def read_usage(content_type: str, body: bytes) -> tuple[dict[str, Any] | None, s
     return (usage if isinstance(usage, dict) else None), (model if isinstance(model, str) else None)
 
 
-def token_counts(usage: dict[str, Any] | None) -> tuple[int, int, int, float] | None:
-    """(input, output, reasoning, cost) from Responses or Chat Completions usage, or None."""
+def token_counts(usage: dict[str, Any] | None) -> tuple[int, int, int, float | None] | None:
+    """(input, output, reasoning, cost) from Responses or Chat Completions usage, or None.
+    cost is None when the reply reports none: unknown, not free."""
     if not isinstance(usage, dict):
         return None
     prompt = usage.get("input_tokens", usage.get("prompt_tokens"))
@@ -106,7 +110,7 @@ def token_counts(usage: dict[str, Any] | None) -> tuple[int, int, int, float] | 
         prompt,
         output,
         reasoning if isinstance(reasoning, int) and reasoning >= 0 else 0,
-        float(cost) if isinstance(cost, (int, float)) and cost >= 0 else 0.0,
+        float(cost) if isinstance(cost, (int, float)) and cost >= 0 else None,
     )
 
 
@@ -183,7 +187,8 @@ class Proxy:
         headers = {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"}
         try:
             status, content_type, reply = self.transport(self.upstream + path, headers, body)
-        except (TimeoutError, OSError) as err:
+        except (TimeoutError, OSError, http.client.HTTPException) as err:
+            # a timeout, a dropped connection or a truncated reply (IncompleteRead)
             # it may have been processed and billed: keep the estimate as spent
             self.budget.settle(estimate, None)
             row.update(status=0, error=type(err).__name__, estimate=estimate, unconfirmed=True)
@@ -193,9 +198,9 @@ class Proxy:
         counts = token_counts(usage)
         row.update(status=status, model=model, seconds=round(time.monotonic() - started, 2))
         if counts is not None:
-            row.update(
-                input_tokens=counts[0], output_tokens=counts[1], reasoning_tokens=counts[2], cost=counts[3]
-            )
+            row.update(input_tokens=counts[0], output_tokens=counts[1], reasoning_tokens=counts[2])
+            if counts[3] is not None:
+                row["cost"] = counts[3]
             self.budget.settle(estimate, counts[0] + counts[1])
         elif status == 200:
             stop = "a reply came back with no usable token counts, so the budget can't be enforced"
@@ -223,6 +228,7 @@ def report(log_path: str) -> dict[str, Any]:
         "output_tokens": sum(r["output_tokens"] for r in ok),
         "reasoning_tokens": sum(r.get("reasoning_tokens", 0) for r in ok),
         "cost_usd": round(sum(r.get("cost", 0.0) for r in ok), 6),
+        "calls_without_cost": sum("cost" not in r for r in ok),
     }
 
 

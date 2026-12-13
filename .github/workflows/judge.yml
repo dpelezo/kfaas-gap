@@ -7,7 +7,8 @@ name: judge
 #
 # Each judge runs behind bench/scorer/budget_proxy.py, which holds OPENROUTER_API_KEY (the
 # evaluator gets a placeholder), refuses any call that doesn't fit what is left of the token
-# budget, and logs every call without its text. The evaluator turns a judge call that keeps
+# budget by an estimate, and logs every call without its text. The budget is not a hard cap:
+# the evaluator sets no output limit, so calls in flight can spend past their estimates. The evaluator turns a judge call that keeps
 # failing into "not correct" and exits 0, so score_t0 refuses a candidate with any refused or
 # failed call, a call to another model, or a question without a verdict.
 #
@@ -173,8 +174,10 @@ jobs:
           path: judges
       - name: Score T0
         run: |
-          for d in judges/judge-*; do mv "$d" "judges/${d#judges/judge-}"; done
-          python3 -m bench.scorer.score_t0 bench/scorer/t0_labels.json judges questions.jsonl t0.json > /dev/null
+          mkdir -p judges
+          for d in judges/judge-*; do [ -d "$d" ] && mv "$d" "judges/${d#judges/judge-}"; done
+          python3 -m bench.scorer.score_t0 bench/scorer/t0_labels.json judges questions.jsonl t0.json \
+            claude-haiku-5.5,gpt-5-mini,gpt-5.4,claude-sonnet-5.5 > /dev/null
           echo "=== BEGIN t0.json"
           cat t0.json
           echo  # the file may not end with a newline

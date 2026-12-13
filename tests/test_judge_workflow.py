@@ -37,3 +37,11 @@ def test_actions_are_pinned_by_commit():
     uses = re.findall(r"uses: (\S+)", TEXT)
     assert uses
     assert all(re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", u) for u in uses)
+
+
+def test_the_scorer_expects_every_candidate_in_the_matrix():
+    names = re.findall(r"(?m)^          - name: (\S+)$", TEXT)
+    expected = re.search(r"t0\.json \\\n\s+(\S+) >", TEXT)
+    assert expected is not None
+    assert names == expected.group(1).split(",")
+    assert len(names) == 4

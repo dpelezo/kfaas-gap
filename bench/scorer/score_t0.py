@@ -8,12 +8,15 @@ Rules, fixed in bench/plan.md before the run:
 - Winner: the highest agreement over the floor. Candidates whose intervals overlap the best
   one's count as tied, and the cheapest of those per full run wins.
 
-    python -m bench.scorer.score_t0 LABELS JUDGES_DIR QUESTIONS_JSONL OUT_JSON
+    python -m bench.scorer.score_t0 LABELS JUDGES_DIR QUESTIONS_JSONL OUT_JSON EXPECTED
+
+EXPECTED is the comma-separated candidate names the contest ran; a missing one is not scored.
 
 JUDGES_DIR holds one folder per candidate, each with candidate.json ({"name", "model"}), the
 evaluator's results.json and the budget proxy's calls.jsonl. A candidate is scored only if its
 run is verifiable: every call went through, under the budget, to the candidate's own model,
-and the evaluator gave a verdict, with its reason, for exactly the labelled questions. (The
+the replies came from that model, and the evaluator gave a verdict, with its reason, for
+exactly the labelled questions. (The
 evaluator turns a judge call that keeps failing into "not correct" with an empty reason; that
 is no verdict.) The winner is decided only when every candidate was scored.
 
@@ -46,7 +49,12 @@ def check_candidate(folder: str, labels: dict[str, bool]) -> dict[str, Any]:
     with open(os.path.join(folder, "candidate.json"), encoding="utf-8") as fh:
         candidate = json.load(fh)
     problems: list[str] = []
-    calls = report(os.path.join(folder, "calls.jsonl"))
+    out: dict[str, Any] = {"name": candidate["name"], "model": candidate["model"]}
+    try:
+        calls = report(os.path.join(folder, "calls.jsonl"))
+    except FileNotFoundError:
+        return {**out, "scored": False, "problems": ["no call log: the judge made no calls"]}
+    out["calls"] = calls
     if calls["refused"] or calls["failed"] or calls["no_usage"]:
         problems.append(
             f"{calls['refused']} calls refused by the budget, {calls['failed']} failed, "
@@ -54,6 +62,10 @@ def check_candidate(folder: str, labels: dict[str, bool]) -> dict[str, Any]:
         )
     if calls["requested_models"] != [candidate["model"]]:
         problems.append(f"calls asked for {calls['requested_models']}, not only {candidate['model']}")
+    wanted = candidate["model"].rsplit("/", 1)[-1]
+    others = [m for m in calls["reply_models"] if not m.rsplit("/", 1)[-1].startswith(wanted)]
+    if others:
+        problems.append(f"replies came from {others}, not {candidate['model']}")
     verdicts: dict[str, bool] = {}
     try:
         with open(os.path.join(folder, "results.json"), encoding="utf-8") as fh:
@@ -82,7 +94,6 @@ def check_candidate(folder: str, labels: dict[str, bool]) -> dict[str, Any]:
     extra = sorted(set(verdicts) - set(labels))
     if missing or extra:
         problems.append(f"verdicts don't cover the labels ({len(missing)} missing, {len(extra)} extra)")
-    out: dict[str, Any] = {"name": candidate["name"], "model": candidate["model"], "calls": calls}
     if problems:
         return {**out, "scored": False, "problems": problems}
     agree = sum(verdicts[q] == labels[q] for q in labels)
@@ -109,9 +120,13 @@ def check_candidate(folder: str, labels: dict[str, bool]) -> dict[str, Any]:
 
 
 def decide(candidates: list[dict[str, Any]], full_calls: int) -> dict[str, Any]:
+    cost: dict[str, float | None] = {}
     for c in candidates:
-        if c["scored"] and c["calls"]["ok"]:
-            c["full_run_cost_usd_estimate"] = round(c["calls"]["cost_usd"] * full_calls / c["calls"]["ok"], 2)
+        if c["scored"]:
+            known = c["calls"]["ok"] and not c["calls"]["calls_without_cost"]
+            estimate = c["calls"]["cost_usd"] * full_calls / c["calls"]["ok"] if known else None
+            cost[c["name"]] = estimate
+            c["full_run_cost_usd_estimate"] = None if estimate is None else round(estimate, 2)
     unscored = [c["name"] for c in candidates if not c["scored"]]
     if unscored:
         return {"winner": None, "why": f"not every candidate was scored: {', '.join(unscored)}"}
@@ -123,7 +138,14 @@ def decide(candidates: list[dict[str, Any]], full_calls: int) -> dict[str, Any]:
         }
     best = max(over, key=lambda c: c["share"])
     tied = [c for c in over if c["ci95"][1] >= best["ci95"][0]]
-    winner = min(tied, key=lambda c: (c.get("full_run_cost_usd_estimate", float("inf")), -c["share"]))
+    if len(tied) > 1 and any(cost[c["name"]] is None for c in tied):
+        return {
+            "winner": None,
+            "best_agreement": best["name"],
+            "tied_with_best": [c["name"] for c in tied],
+            "why": "tied candidates include one whose cost wasn't reported, so the cheapest can't be told",
+        }
+    winner = min(tied, key=lambda c: (cost[c["name"]] or 0.0, -c["share"]))
     return {
         "winner": winner["name"],
         "model": winner["model"],
@@ -135,17 +157,21 @@ def decide(candidates: list[dict[str, Any]], full_calls: int) -> dict[str, Any]:
     }
 
 
-def main(labels_path: str, judges_dir: str, questions_path: str, out_path: str) -> None:
+def main(labels_path: str, judges_dir: str, questions_path: str, out_path: str, expected: str) -> None:
     with open(labels_path, encoding="utf-8") as fh:
         labels: dict[str, bool] = json.load(fh)["labels"]
-    folders = sorted(
-        os.path.join(judges_dir, d)
-        for d in os.listdir(judges_dir)
-        if os.path.isdir(os.path.join(judges_dir, d))
-    )
-    if not folders:
-        raise SystemExit(f"no candidate folders in {judges_dir}")
-    candidates = [check_candidate(f, labels) for f in folders]
+    names = [n for n in expected.split(",") if n]
+    if not names:
+        raise SystemExit("name the candidates the contest ran")
+    candidates: list[dict[str, Any]] = []
+    for name in names:
+        folder = os.path.join(judges_dir, name)
+        if not os.path.isfile(os.path.join(folder, "candidate.json")):
+            candidates.append(
+                {"name": name, "scored": False, "problems": ["no results: the judge's job left none"]}
+            )
+            continue
+        candidates.append(check_candidate(folder, labels))
     full_calls = full_run_calls(questions_path)
     result = {
         "test": "T0",
@@ -162,6 +188,6 @@ def main(labels_path: str, judges_dir: str, questions_path: str, out_path: str) 
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 5:
+    if len(sys.argv) != 6:
         raise SystemExit(__doc__)
-    main(*sys.argv[1:5])
+    main(*sys.argv[1:6])

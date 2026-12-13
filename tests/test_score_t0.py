@@ -6,7 +6,9 @@ from bench.scorer.score_t0 import check_candidate, decide, main
 LABELS = {f"qst_{i:04d}": i % 3 != 0 for i in range(1, 51)}
 
 
-def _candidate(root, name, model, verdicts, *, calls=None, reasons=True, cost=0.01):
+def _candidate(
+    root, name, model, verdicts, *, calls=None, reasons=True, cost: float | None = 0.01, reply_model=None
+):
     folder = root / name
     folder.mkdir(parents=True)
     (folder / "candidate.json").write_text(json.dumps({"name": name, "model": model}))
@@ -15,9 +17,16 @@ def _candidate(root, name, model, verdicts, *, calls=None, reasons=True, cost=0.
         for q, v in verdicts.items()
     ]
     (folder / "results.json").write_text(json.dumps({"questions": rows}))
-    calls = calls or [
-        {"status": 200, "requested_model": model, "input_tokens": 10, "output_tokens": 1, "cost": cost}
-    ]
+    call = {
+        "status": 200,
+        "requested_model": model,
+        "model": reply_model or model,
+        "input_tokens": 10,
+        "output_tokens": 1,
+    }
+    if cost is not None:
+        call["cost"] = cost
+    calls = calls or [call]
     (folder / "calls.jsonl").write_text("".join(json.dumps(c) + "\n" for c in calls))
     return str(folder)
 
@@ -97,7 +106,50 @@ def test_main_writes_the_result(tmp_path):
         "".join(json.dumps({"question_id": q, "answer_facts": ["f1", "f2"]}) + "\n" for q in LABELS)
     )
     out = tmp_path / "t0.json"
-    main(str(labels), str(judges), str(questions), str(out))
+    main(str(labels), str(judges), str(questions), str(out), "a")
     result = json.loads(out.read_text())
     assert result["full_run_calls"] == 150
     assert result["decision"]["winner"] == "a"
+    # a candidate the contest ran but whose job left nothing blocks the decision
+    main(str(labels), str(judges), str(questions), str(out), "a,b")
+    result = json.loads(out.read_text())
+    assert result["decision"]["winner"] is None
+    assert result["candidates"][1] == {
+        "name": "b",
+        "scored": False,
+        "problems": ["no results: the judge's job left none"],
+    }
+
+
+def test_a_missing_call_log_is_not_scored(tmp_path):
+    folder = _candidate(tmp_path, "a", "x/a", dict(LABELS))
+    (tmp_path / "a" / "calls.jsonl").unlink()
+    c = check_candidate(folder, LABELS)
+    assert c["scored"] is False
+    assert "no call log" in c["problems"][0]
+
+
+def test_replies_from_another_model_are_not_scored(tmp_path):
+    c = check_candidate(_candidate(tmp_path, "a", "x/haiku", dict(LABELS), reply_model="x/sonnet"), LABELS)
+    assert any("replies came from" in p for p in c["problems"])
+    dated = check_candidate(
+        _candidate(tmp_path, "b", "x/haiku", dict(LABELS), reply_model="x/haiku-20261007"), LABELS
+    )
+    assert dated["scored"] is True
+
+
+def test_an_unknown_cost_among_the_tied_leaves_the_winner_undecided(tmp_path):
+    a = check_candidate(_candidate(tmp_path, "a", "x/a", _flip(1), cost=None), LABELS)
+    b = check_candidate(_candidate(tmp_path, "b", "x/b", _flip(2), cost=0.1), LABELS)
+    decision = decide([a, b], 2927)
+    assert decision["winner"] is None
+    assert "cost" in decision["why"]
+
+
+def test_costs_are_compared_before_rounding(tmp_path):
+    # both estimates round to the same cent, but b's is lower
+    a = check_candidate(_candidate(tmp_path, "a", "x/a", _flip(1), cost=0.00099), LABELS)
+    b = check_candidate(_candidate(tmp_path, "b", "x/b", _flip(2), cost=0.00098), LABELS)
+    decision = decide([a, b], 293)
+    assert a["full_run_cost_usd_estimate"] == b["full_run_cost_usd_estimate"]
+    assert decision["winner"] == "b"

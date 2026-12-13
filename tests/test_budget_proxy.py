@@ -1,6 +1,10 @@
+import http.client
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from bench.scorer.budget_proxy import OUTPUT_RESERVE, Budget, Proxy, read_usage, report
+import pytest
+from bench.scorer.budget_proxy import OUTPUT_RESERVE, Budget, Proxy, http_transport, main, read_usage, report
 
 FAKE_KEY = "sk-or-test-not-a-real-key"
 
@@ -118,3 +122,62 @@ def test_usage_is_read_from_json_replies_too():
         "application/json", json.dumps({"model": "m", "usage": {"prompt_tokens": 3}}).encode()
     )
     assert (usage, model) == ({"prompt_tokens": 3}, "m")
+
+
+def test_a_truncated_reply_counts_as_failed_and_keeps_its_estimate(tmp_path):
+    proxy, _, log = _proxy(tmp_path, http.client.IncompleteRead(b"partial"))
+    assert _call(proxy)[0] == 504
+    assert proxy.budget.in_flight == 0
+    assert proxy.budget.used >= OUTPUT_RESERVE
+    assert report(str(log))["failed"] == 1
+
+
+def test_a_reply_without_cost_is_counted_as_unknown(tmp_path):
+    usage = {"input_tokens": 10, "output_tokens": 2}
+    proxy, _, log = _proxy(tmp_path, (200, "text/event-stream", _sse(usage=usage)))
+    _call(proxy)
+    totals = report(str(log))
+    assert (totals["ok"], totals["calls_without_cost"], totals["cost_usd"]) == (1, 1, 0.0)
+
+
+def test_redirects_are_never_followed():
+    hits = []
+
+    class Target(BaseHTTPRequestHandler):
+        def do_POST(self):
+            hits.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    target = ThreadingHTTPServer(("127.0.0.1", 0), Target)
+
+    class Redirector(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(307)
+            self.send_header("Location", f"http://127.0.0.1:{target.server_port}/stolen")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    redirector = ThreadingHTTPServer(("127.0.0.1", 0), Redirector)
+    for server in (target, redirector):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{redirector.server_port}/api/v1/responses"
+        status, _, _ = http_transport(url, {"Authorization": f"Bearer {FAKE_KEY}"}, b"{}")
+    finally:
+        target.shutdown()
+        redirector.shutdown()
+    assert status == 307
+    assert hits == []
+
+
+def test_the_upstream_must_be_https(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_KEY)
+    with pytest.raises(SystemExit, match="https"):
+        main(["--budget", "1000", "--log", str(tmp_path / "c.jsonl"), "--upstream", "http://example.com"])
