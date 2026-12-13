@@ -12,8 +12,8 @@ on:
   workflow_dispatch:
     inputs:
       shards:
-        description: "Parallel embedding jobs (1 to 64; the full corpus needs about 48)"
-        default: "8"
+        description: "Parallel embedding jobs (1 to 64; 48 for the full corpus, 2 for a timing sample)"
+        default: "48"
       limit:
         description: "Only the first N corpus documents (0 = the full corpus)"
         default: "0"
