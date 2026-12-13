@@ -47,12 +47,22 @@ class NotRecordedError(LLMError):
     """Replay mode met a request that was never recorded."""
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect, so the Authorization header never reaches another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: PLR0913 - urllib's signature
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def urllib_transport(url: str, headers: dict[str, str], body: bytes, timeout: float) -> tuple[int, bytes]:
     request = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - fixed https URL
+        with _OPENER.open(request, timeout=timeout) as response:
             return response.status, response.read()
-    except urllib.error.HTTPError as err:
+    except urllib.error.HTTPError as err:  # includes a refused redirect (3xx)
         return err.code, err.read()
 
 
@@ -95,6 +105,9 @@ class ChatClient:
     _recorded: dict[str, dict[str, Any]] = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
+        reserved = sorted({"model", "messages", "max_tokens", "temperature"} & set(self.extra_body))
+        if reserved:
+            raise LLMError(f"LLM_EXTRA_BODY can't set {', '.join(reserved)}; those come from the client")
         if self.recording not in ("off", "record", "replay"):
             raise LLMError(f"LLM_RECORDING must be off, record or replay, not {self.recording!r}")
         if self.recording != "off" and not self.recording_path:
@@ -191,32 +204,64 @@ class ChatClient:
                 self.sleep(delay)
                 delay *= 2
                 continue
-            raise LLMError(f"model call failed with HTTP {status}: {_error_text(raw)}")
+            raise LLMError(f"model call failed with HTTP {status}: {_error_text(raw, self.api_key)}")
         raise AssertionError("unreachable")
 
     def _read(self, data: dict[str, Any], seconds: float) -> Reply:
-        try:
-            choice = data["choices"][0]
-            content = choice["message"].get("content") or ""
-        except (KeyError, IndexError, TypeError, AttributeError):
-            raise LLMError("the reply has no choices[0].message") from None
+        if not isinstance(data, dict):
+            raise LLMError("the reply is not a JSON object")
+        if data.get("error"):
+            detail = _error_text(json.dumps(data["error"]).encode(), self.api_key)
+            raise LLMError(f"the endpoint returned an error: {detail}")
+        choices = data.get("choices")
+        if not isinstance(choices, list) or not choices:
+            raise LLMError("the reply has no choices[0].message")
+        choice = choices[0]
+        if not isinstance(choice, dict):
+            raise LLMError("the reply's first choice is malformed")
+        message = choice.get("message")
+        if not isinstance(message, dict):
+            raise LLMError("the reply has no choices[0].message")
+        if choice.get("error") or choice.get("finish_reason") == "error":
+            raise LLMError("the endpoint reported an error in the reply's first choice")
+        content = message.get("content") or ""
+        if not isinstance(content, str):
+            raise LLMError(f"the reply's content is {type(content).__name__}, not text")
         usage = data.get("usage") or {}
+        if not isinstance(usage, dict):
+            raise LLMError("the reply's usage is not an object")
+        try:
+            prompt = int(usage.get("prompt_tokens") or 0)
+            completion = int(usage.get("completion_tokens") or 0)
+            cost = float(usage.get("cost") or 0.0)
+        except (TypeError, ValueError):
+            raise LLMError("the reply's token counts or cost aren't numbers") from None
+        if self.budget is not None and ("prompt_tokens" not in usage or "completion_tokens" not in usage):
+            raise LLMError("the endpoint returned no token counts, so the budget can't be enforced")
         self.calls += 1
-        self.prompt_tokens += int(usage.get("prompt_tokens") or 0)
-        self.completion_tokens += int(usage.get("completion_tokens") or 0)
-        self.cost += float(usage.get("cost") or 0.0)
+        self.prompt_tokens += prompt
+        self.completion_tokens += completion
+        self.cost += cost
         provider = data.get("provider")
-        if provider:
+        if isinstance(provider, str) and provider:
             self.providers[provider] = self.providers.get(provider, 0) + 1
-        return Reply(content, usage, choice.get("finish_reason"), provider, round(seconds, 3))
+        return Reply(
+            content,
+            usage,
+            choice.get("finish_reason"),
+            provider if isinstance(provider, str) else None,
+            round(seconds, 3),
+        )
 
 
-def _error_text(raw: bytes) -> str:
-    """A short, key-free description of an error body."""
+def _error_text(raw: bytes, secret: str = "") -> str:
+    """A short description of an error body, with the key removed if the provider echoed it."""
     try:
         data = json.loads(raw)
         message = data.get("error", {}).get("message") if isinstance(data, dict) else None
     except (json.JSONDecodeError, AttributeError):
         message = None
-    text = str(message or raw[:200].decode("utf-8", "replace"))
+    text = str(message or raw[:400].decode("utf-8", "replace"))
+    if secret:
+        text = text.replace(secret, "[redacted]")
     return text.replace("\n", " ")[:200]

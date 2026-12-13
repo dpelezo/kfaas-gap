@@ -120,15 +120,75 @@ def test_a_spent_budget_stops_cleanly(tmp_path):
     assert summary["complete"] is False
 
 
-def test_a_failed_call_is_traced_and_the_run_is_incomplete(tmp_path):
+def test_a_failed_call_is_logged_and_the_run_is_incomplete(tmp_path):
     transport, _ = _transport([GOOD, 500, GOOD])
     out = tmp_path / "r"
     summary = run(_questions(tmp_path), search, fetch, _client(transport), str(out))
     traces = [json.loads(line) for line in (out / "traces.jsonl").read_text().splitlines()]
+    errors = [json.loads(line) for line in (out / "errors.jsonl").read_text().splitlines()]
     assert summary["errors_this_run"] == 1
     assert summary["complete"] is False
-    assert traces[1]["observations"][1]["level"] == "ERROR"
-    assert FAKE_KEY not in (out / "traces.jsonl").read_text()
+    assert len(traces) == 2
+    assert errors[0]["observations"][1]["level"] == "ERROR"
+    for name in ("traces.jsonl", "errors.jsonl"):
+        assert FAKE_KEY not in (out / name).read_text()
+
+
+def test_a_retried_question_ends_with_exactly_one_trace(tmp_path):
+    out = tmp_path / "r"
+    transport, _ = _transport([GOOD, 500, GOOD])
+    run(_questions(tmp_path), search, fetch, _client(transport), str(out))
+    with open(out / "traces.jsonl", "a") as fh:  # an interruption between the trace and the answer
+        fh.write(json.dumps({"id": "t", "input": {"question_id": "q_1"}, "observations": []}) + "\n")
+    transport, seen = _transport([GOOD])
+    summary = run(_questions(tmp_path), search, fetch, _client(transport), str(out))
+    traces = [
+        json.loads(line)["input"]["question_id"] for line in (out / "traces.jsonl").read_text().splitlines()
+    ]
+    assert len(seen) == 1
+    assert sorted(traces) == ["q_0", "q_1", "q_2"]
+    assert summary["complete"] is True
+
+
+def test_complete_means_every_selected_question_was_answered(tmp_path):
+    out = str(tmp_path / "r")
+    transport, _ = _transport([GOOD] * 3)
+    run(_questions(tmp_path, 5), search, fetch, _client(transport), out, split="held_out")
+    transport, seen = _transport([GOOD] * 2)
+    summary = run(_questions(tmp_path, 5), search, fetch, _client(transport), out, split="tuning")
+    assert len(seen) == 2
+    assert (summary["selected"], summary["answered_total"], summary["complete"]) == (2, 2, True)
+
+
+def test_resuming_with_other_settings_is_refused(tmp_path):
+    out = str(tmp_path / "r")
+    transport, _ = _transport([GOOD] * 3)
+    run(_questions(tmp_path), search, fetch, _client(transport), out, index_id="keyword.sqlite:100")
+    other = ChatClient(model="other/model", api_key=FAKE_KEY, transport=transport, retries=0)
+    with pytest.raises(SystemExit, match="model"):
+        run(_questions(tmp_path), search, fetch, other, out, index_id="keyword.sqlite:100")
+    with pytest.raises(SystemExit, match="index"):
+        run(_questions(tmp_path), search, fetch, _client(transport), out, index_id="keyword.sqlite:999")
+
+
+def test_the_documented_command_starts_from_the_repo_root():
+    import os
+    import pathlib
+    import subprocess
+    import sys
+
+    root = pathlib.Path(__file__).resolve().parents[1]
+    env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": "src"}
+    done = subprocess.run(
+        [sys.executable, "-m", "bench.system.baseline_agent", "--help"],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert "public questions" in done.stdout
 
 
 def test_bad_arguments_are_refused(tmp_path):
@@ -151,3 +211,14 @@ def test_parse_reply_survives_a_reply_that_is_not_json():
     answer, cited, problems = parse_reply("I think it is 5000.", {"d1"})
     assert (answer, cited) == ("I think it is 5000.", [])
     assert problems == ["reply was not the requested JSON"]
+
+
+def test_a_missing_or_null_citation_list_is_flagged():
+    for reply in (
+        '{"answer": "x"}',
+        '{"answer": "x", "document_ids": null}',
+        '{"answer": "x", "document_ids": false}',
+    ):
+        answer, cited, problems = parse_reply(reply, {"d1"})
+        assert (answer, cited) == ("x", [])
+        assert problems == ["document_ids was missing or not a list"]

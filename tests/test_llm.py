@@ -68,7 +68,8 @@ def test_a_failure_never_includes_the_key():
     c = _client(FakeTransport((401, body)))
     with pytest.raises(LLMError, match="HTTP 401") as err:
         c.chat([{"role": "user", "content": "q"}])
-    assert "Bearer" not in str(err.value)
+    assert FAKE_KEY not in str(err.value)
+    assert "[redacted]" in str(err.value)
     assert repr(c).count(FAKE_KEY) == 0
 
 
@@ -118,3 +119,50 @@ def test_from_env(monkeypatch):
     monkeypatch.setenv("LLM_EXTRA_BODY", "{not json")
     with pytest.raises(LLMError, match="LLM_EXTRA_BODY"):
         ChatClient.from_env()
+
+
+def test_redirects_are_refused():
+    import http.client
+    import io
+    import urllib.request
+
+    from kfaas_gaps.llm import _NoRedirect
+
+    req = urllib.request.Request(
+        "https://openrouter.ai/api/v1/chat/completions", headers={"Authorization": "x"}
+    )
+    headers = http.client.HTTPMessage()
+    refused = _NoRedirect().redirect_request(
+        req, io.BytesIO(), 307, "Temporary Redirect", headers, "https://elsewhere.invalid/"
+    )
+    assert refused is None
+
+
+def test_a_budget_needs_token_counts():
+    reply = json.dumps({"choices": [{"message": {"content": "x"}, "finish_reason": "stop"}]}).encode()
+    with pytest.raises(LLMError, match="no token counts"):
+        _client(FakeTransport((200, reply)), budget=1000).chat([{"role": "user", "content": "q"}])
+    assert _client(FakeTransport((200, reply))).chat([{"role": "user", "content": "q"}]).content == "x"
+
+
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        (
+            {"error": {"message": "upstream failed"}, "choices": [{"message": {"content": "partial"}}]},
+            "returned an error",
+        ),
+        ({"choices": [{"message": {"content": "partial"}, "finish_reason": "error"}]}, "first choice"),
+        ({"choices": [{"message": {"content": ["not", "text"]}}]}, "not text"),
+        ({"choices": [{"message": {"content": "x"}}], "usage": {"prompt_tokens": "many"}}, "aren't numbers"),
+        ({"choices": ["not an object"]}, "malformed"),
+    ],
+)
+def test_bad_replies_are_errors_not_crashes(data, message):
+    with pytest.raises(LLMError, match=message):
+        _client(FakeTransport((200, json.dumps(data).encode()))).chat([{"role": "user", "content": "q"}])
+
+
+def test_extra_body_cannot_override_the_request():
+    with pytest.raises(LLMError, match="can't set model"):
+        _client(FakeTransport(), extra_body={"model": "other", "provider": {}})

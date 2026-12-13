@@ -9,17 +9,24 @@ model to answer from them alone, and writes:
 - traces.jsonl: one trace per question, shaped like Langfuse's data model (a trace with a
   retrieval SPAN and a GENERATION with model, usage and timing), which is the input the
   gap detector reads
+- errors.jsonl: one row per failed model call (a log; the question is retried on resume)
+- run.json: the settings the run started with; a resume with different settings is refused
 - summary.json: counts, token use, cost and whether the run is complete; written last
 
-Resumable: questions already answered are skipped, and an unfinished last line is cut.
-A spent token budget stops the run cleanly with complete: false.
+Resumable: on start, answers and traces are reconciled to the questions that have both (so
+each answered question has exactly one trace), and only the rest are asked. A spent token
+budget stops the run cleanly with complete: false.
 
-    python -m bench.system.baseline_agent PUBLIC_QUESTIONS INDEX OUT_DIR [--split held_out] [--limit N]
+From the repo root:
+
+    PYTHONPATH=src uv run python -m bench.system.baseline_agent PUBLIC_QUESTIONS INDEX OUT_DIR \
+        [--split held_out] [--limit N]
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -99,9 +106,9 @@ def parse_reply(content: str, retrieved_ids: set[str]) -> tuple[str, list[str], 
             data = None
     if not isinstance(data, dict) or not isinstance(data.get("answer"), str):
         return content.strip(), [], ["reply was not the requested JSON"]
-    cited = data.get("document_ids") or []
+    cited = data.get("document_ids")
     if not isinstance(cited, list):
-        cited, problems = [], ["document_ids was not a list"]
+        cited, problems = [], ["document_ids was missing or not a list"]
     kept = []
     for doc_id in cited:
         if isinstance(doc_id, str) and doc_id in retrieved_ids and doc_id not in kept:
@@ -181,11 +188,67 @@ def _cut_unfinished(path: str) -> None:
             fh.truncate(data.rfind(b"\n") + 1)
 
 
-def _done_ids(path: str) -> set[str]:
+def _rows(path: str) -> list[dict]:
     if not os.path.exists(path):
-        return set()
+        return []
     with open(path, encoding="utf-8") as fh:
-        return {json.loads(line)["id"] for line in fh if line.endswith("\n")}
+        return [json.loads(line) for line in fh if line.endswith("\n")]
+
+
+def _rewrite(path: str, rows: list[dict]) -> None:
+    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+        for row in rows:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    os.replace(path + ".tmp", path)
+
+
+def reconcile(answers_path: str, traces_path: str) -> set[str]:
+    """Keep only questions with both an answer and a trace (the first of each); return their ids."""
+    for path in (answers_path, traces_path):
+        _cut_unfinished(path)
+    answers, traces = _rows(answers_path), _rows(traces_path)
+    answered = {a["id"] for a in answers}
+    traced = {t["input"]["question_id"] for t in traces}
+    keep = answered & traced
+    seen_a: set[str] = set()
+    seen_t: set[str] = set()
+    kept_answers = [a for a in answers if a["id"] in keep and not (a["id"] in seen_a or seen_a.add(a["id"]))]
+    kept_traces = [
+        t
+        for t in traces
+        if t["input"]["question_id"] in keep
+        and not (t["input"]["question_id"] in seen_t or seen_t.add(t["input"]["question_id"]))
+    ]
+    if len(kept_answers) != len(answers):
+        _rewrite(answers_path, kept_answers)
+    if len(kept_traces) != len(traces):
+        _rewrite(traces_path, kept_traces)
+    return keep
+
+
+def _sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def check_settings(path: str, settings: dict) -> None:
+    """Record a new run's settings, or refuse to resume one that started with different settings."""
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            recorded = json.load(fh)
+        changed = sorted(k for k in set(recorded) | set(settings) if recorded.get(k) != settings.get(k))
+        if changed:
+            raise SystemExit(
+                f"this output folder was started with different settings ({', '.join(changed)}); "
+                "use a new folder, so one run never mixes answers from two set-ups"
+            )
+        return
+    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(settings, fh, indent=1)
+    os.replace(path + ".tmp", path)
 
 
 def run(
@@ -196,6 +259,7 @@ def run(
     out_dir: str,
     split: str = "all",
     limit: int = 0,
+    index_id: str = "",
 ) -> dict:
     if split not in ("all", "tuning", "held_out"):
         raise ValueError(f"split must be all, tuning or held_out, not {split!r}")
@@ -203,23 +267,36 @@ def run(
         raise ValueError(f"limit must be 0 (all) or more, got {limit}")
     os.makedirs(out_dir, exist_ok=True)
     answers_path, traces_path = os.path.join(out_dir, "answers.jsonl"), os.path.join(out_dir, "traces.jsonl")
-    summary_path = os.path.join(out_dir, "summary.json")
+    errors_path, summary_path = os.path.join(out_dir, "errors.jsonl"), os.path.join(out_dir, "summary.json")
+    check_settings(
+        os.path.join(out_dir, "run.json"),
+        {
+            "model": client.model,
+            "base_url": client.base_url,
+            "extra_body": client.extra_body,
+            "top_k": TOP_K,
+            "max_doc_words": MAX_DOC_WORDS,
+            "max_answer_tokens": MAX_ANSWER_TOKENS,
+            "system_prompt_sha256": hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest(),
+            "index": index_id,
+            "questions_sha256": _sha256(questions_path),
+        },
+    )
     if os.path.exists(summary_path):
         os.unlink(summary_path)
-    for path in (answers_path, traces_path):
-        _cut_unfinished(path)
     with open(questions_path, encoding="utf-8") as fh:
         items = [json.loads(line) for line in fh]
     selected = [q for q in items if split == "all" or q["split"] == split]
     if limit:
         selected = selected[:limit]
-    done = _done_ids(answers_path)
+    done = reconcile(answers_path, traces_path)
     started = time.monotonic()
     answered = errors = parse_problems = 0
     stopped_by_budget = False
     with (
         open(answers_path, "a", encoding="utf-8") as answers,
         open(traces_path, "a", encoding="utf-8") as traces,
+        open(errors_path, "a", encoding="utf-8") as error_log,
     ):
         for item in selected:
             if item["id"] in done:
@@ -243,11 +320,13 @@ def run(
                 answer, cited, problems = "", [], []
             trace = make_trace(item, docs, messages, reply, answer, cited, problems, error)
             trace["observations"][1]["model"] = client.model
-            traces.write(json.dumps(trace, ensure_ascii=False) + "\n")
-            traces.flush()
             if error:
+                error_log.write(json.dumps(trace, ensure_ascii=False) + "\n")
+                error_log.flush()
                 errors += 1
                 continue
+            traces.write(json.dumps(trace, ensure_ascii=False) + "\n")
+            traces.flush()
             parse_problems += bool(problems)
             answers.write(
                 json.dumps({"id": item["id"], "answer": answer, "document_ids": cited}, ensure_ascii=False)
@@ -255,17 +334,18 @@ def run(
             )
             answers.flush()
             answered += 1
-    total_done = len(_done_ids(answers_path))
+    have = reconcile(answers_path, traces_path)
+    selected_ids = {q["id"] for q in selected}
     summary = {
         "split": split,
         "limit": limit,
-        "selected": len(selected),
-        "answered_total": total_done,
+        "selected": len(selected_ids),
+        "answered_total": len(selected_ids & have),
         "answered_this_run": answered,
         "errors_this_run": errors,
         "replies_with_problems_this_run": parse_problems,
         "stopped_by_budget": stopped_by_budget,
-        "complete": total_done == len(selected),
+        "complete": selected_ids <= have,
         "seconds": round(time.monotonic() - started, 1),
         "top_k": TOP_K,
         "max_doc_words": MAX_DOC_WORDS,
@@ -286,8 +366,16 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--limit", type=int, default=0)
     args = parser.parse_args(argv)
     index = KeywordIndex(args.index)
+    index_id = f"{os.path.basename(args.index)}:{os.path.getsize(args.index)}"
     summary = run(
-        args.questions, index.search, index.text, ChatClient.from_env(), args.out_dir, args.split, args.limit
+        args.questions,
+        index.search,
+        index.text,
+        ChatClient.from_env(),
+        args.out_dir,
+        args.split,
+        args.limit,
+        index_id=index_id,
     )
     json.dump(summary, sys.stdout, indent=1)
     print()
