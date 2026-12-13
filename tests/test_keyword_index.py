@@ -264,3 +264,22 @@ def test_equal_scores_come_back_in_a_fixed_order(tmp_path):
     build(str(p), str(tmp_path / "i.sqlite"))
     idx = KeywordIndex(str(tmp_path / "i.sqlite"))
     assert [h.doc_id for h in idx.search("same words", k=5)] == ["d0", "d1", "d2", "d3", "d4"]
+
+
+def test_a_limit_inside_a_tie_keeps_the_lowest_rowids(tmp_path):
+    docs = [
+        {
+            "doc_id": f"d{i}",
+            "source": "s",
+            "path": f"s/{i}.json",
+            "date": "",
+            "title": "",
+            "text": "same words here",
+        }
+        for i in range(5)
+    ]
+    p = tmp_path / "corpus.jsonl"
+    p.write_text("\n".join(json.dumps(d) for d in docs) + "\n")
+    build(str(p), str(tmp_path / "i.sqlite"))
+    idx = KeywordIndex(str(tmp_path / "i.sqlite"))
+    assert [h.doc_id for h in idx.search("same words", k=3)] == ["d0", "d1", "d2"]
