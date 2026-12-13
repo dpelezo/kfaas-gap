@@ -8,11 +8,19 @@ Rules, fixed in bench/plan.md before any run:
 - High Level questions (no gold documents) and questions on the disputed list are excluded;
 - a gold id counts as retrieved if any file with that id was retrieved (four ids name two files).
 
-    python -m bench.scorer.causes ANSWER_KEY_DIR TRACES_JSONL EVAL_RESULTS_JSON OUT_DIR
+    python -m bench.scorer.causes ANSWER_KEY_DIR RUN_DIR EVAL_INPUT EVAL_RESULTS OUT_DIR
         [--split held_out] [--detector LABELS_JSONL]
 
+RUN_DIR is the baseline agent's output (answers.jsonl, traces.jsonl, summary.json); EVAL_INPUT is
+what bench.scorer.to_evaluator wrote for the evaluator; EVAL_RESULTS is the evaluator's results.
+
+Only a verifiable run is scored: the agent's summary says complete; the evaluator input was made
+from this run's answers (by hash); the verdicts cover exactly the evaluated questions, once each,
+as JSON booleans; split.json covers the whole answer key; and every selected question, excluded
+ones too, has a trace and a verdict. T1's pass mark applies to held-out only.
+
 Writes OUT_DIR/causes.jsonl (scorer side only: never give it to the system side) and
-OUT_DIR/causes.summary.json, with T2's measurement and, given detector labels, T1's score.
+OUT_DIR/causes.summary.json, each atomically and only after every check has passed.
 """
 
 from __future__ import annotations
@@ -24,12 +32,14 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from bench.scorer.stats import fmt, wilson
+from bench.scorer.to_evaluator import file_sha256
 
 CAUSES = ("missing_knowledge", "retrieval", "model")
 EXCLUDED_TYPES = frozenset({"high_level"})
 NOT_ANSWERABLE = "info_not_found"
 DISPUTED = Path(__file__).with_name("disputed.json")
 T1_AGREEMENT, T1_LOWER_BOUND = 0.70, 0.60
+PASS_SPLIT = "held_out"
 
 
 def _jsonl(path: str) -> list[dict]:
@@ -57,34 +67,80 @@ def cause_of(question: dict, correct: bool, retrieved: set[str]) -> str | None:
     return "retrieval" if gold - retrieved else "model"
 
 
+def read_verdicts(results: dict) -> dict[str, bool]:
+    """question_id -> answer_correct, refusing repeats and anything that isn't a JSON boolean."""
+    verdicts: dict[str, bool] = {}
+    for r in results["questions"]:
+        qid, value = r["question_id"], r.get("answer_correct")
+        if qid in verdicts:
+            raise SystemExit(f"the evaluator results give {qid} more than one verdict")
+        if not isinstance(value, bool):
+            raise SystemExit(f"the verdict for {qid} is {value!r}, not true or false")
+        verdicts[qid] = value
+    return verdicts
+
+
+def check_run(run_dir: str, eval_input: str, verdicts: dict[str, bool]) -> None:
+    """The agent run finished, the evaluator input came from its answers, and the verdicts cover
+    exactly the evaluated questions."""
+    with open(os.path.join(run_dir, "summary.json"), encoding="utf-8") as fh:
+        summary = json.load(fh)
+    if summary.get("complete") is not True:
+        raise SystemExit(
+            f"the agent run in {run_dir} isn't complete (summary says complete: {summary.get('complete')})"
+        )
+    with open(eval_input + ".source.json", encoding="utf-8") as fh:
+        source = json.load(fh)
+    if source.get("answers_sha256") != file_sha256(os.path.join(run_dir, "answers.jsonl")):
+        raise SystemExit("the evaluator input was made from different answers than this run's")
+    if source.get("eval_input_sha256") != file_sha256(eval_input):
+        raise SystemExit("the evaluator input changed after it was made")
+    evaluated = {r["question_id"] for r in _jsonl(eval_input)}
+    if set(verdicts) != evaluated:
+        raise SystemExit(
+            f"the verdicts don't match the evaluated questions ({len(set(verdicts) - evaluated)} extra, "
+            f"{len(evaluated - set(verdicts))} missing)"
+        )
+
+
 def ground_truth(
-    questions: list[dict], mapping: dict, traces: list[dict], results: dict, split: str, disputed: set[str]
+    questions: list[dict],
+    mapping: dict,
+    traces: list[dict],
+    verdicts: dict[str, bool],
+    split: str,
+    disputed: set[str],
 ) -> list[dict]:
-    """One row per scored question in the split. Refuses a run with any question missing."""
+    """One row per scored question in the split. Refuses a run with any selected question missing."""
     by_original = {q["question_id"]: q for q in questions}
+    mapped = {m["question_id"] for m in mapping.values()}
+    if mapped != set(by_original):
+        raise SystemExit(
+            f"split.json doesn't match the answer key ({len(set(by_original) - mapped)} questions missing, "
+            f"{len(mapped - set(by_original))} unknown); remake the split"
+        )
     traces_by_opaque: dict[str, dict] = {}
     for t in traces:
         opaque = t["input"]["question_id"]
         if opaque in traces_by_opaque:
             raise SystemExit(f"two traces for {opaque}")
         traces_by_opaque[opaque] = t
-    verdicts = {r["question_id"]: r for r in results["questions"]}
+    selected = {o: m for o, m in mapping.items() if split == "all" or m["split"] == split}
+    missing_traces = [m["question_id"] for o, m in selected.items() if o not in traces_by_opaque]
+    missing_verdicts = [m["question_id"] for m in selected.values() if m["question_id"] not in verdicts]
+    if missing_traces or missing_verdicts:
+        raise SystemExit(
+            f"incomplete run: {len(missing_traces)} questions without a trace, "
+            f"{len(missing_verdicts)} without an evaluator verdict (for example "
+            f"{(missing_traces + missing_verdicts)[0]})"
+        )
     rows = []
-    missing_traces, missing_verdicts = [], []
-    for opaque, m in sorted(mapping.items()):
+    for opaque, m in sorted(selected.items()):
         qid = m["question_id"]
-        if split != "all" and m["split"] != split:
-            continue
         q = by_original[qid]
         if q["question_type"] in EXCLUDED_TYPES or qid in disputed:
             continue
-        if opaque not in traces_by_opaque:
-            missing_traces.append(qid)
-            continue
-        if qid not in verdicts:
-            missing_verdicts.append(qid)
-            continue
-        correct = bool(verdicts[qid]["answer_correct"])
+        correct = verdicts[qid]
         retrieved = retrieved_ids(traces_by_opaque[opaque])
         gold = set(q.get("expected_doc_ids") or [])
         rows.append(
@@ -99,12 +155,6 @@ def ground_truth(
                 "gold_not_retrieved": len(gold - retrieved),
             }
         )
-    if missing_traces or missing_verdicts:
-        raise SystemExit(
-            f"incomplete run: {len(missing_traces)} questions without a trace, "
-            f"{len(missing_verdicts)} without an evaluator verdict (for example "
-            f"{(missing_traces + missing_verdicts)[0]})"
-        )
     return rows
 
 
@@ -115,7 +165,7 @@ def t2_summary(rows: list[dict]) -> dict:
         failed = [r for r in group if r["cause"] in ("retrieval", "model")]
         k = sum(r["cause"] == "retrieval" for r in failed)
         if not failed:
-            return {"retrieval": 0, "failed_answerable": 0}
+            return {"retrieval": 0, "failed_answerable": 0, "share": None}
         lo, hi = wilson(k, len(failed))
         return {
             "retrieval": k,
@@ -133,11 +183,12 @@ def t2_summary(rows: list[dict]) -> dict:
         "overall": overall,
         "by_type": {t: share(g) for t, g in sorted(by_type.items()) if t != NOT_ANSWERABLE},
         "prediction": "more than half",
-        "prediction_held": overall.get("share", 0) > 0.5,
+        # None when no answerable question failed: the prediction wasn't measured
+        "prediction_held": None if overall["share"] is None else overall["share"] > 0.5,
     }
 
 
-def t1_score(rows: list[dict], labels: list[dict]) -> dict:
+def t1_score(rows: list[dict], labels: list[dict], split: str) -> dict:
     """T1: the detector's cause labels against the ground truth, on failed questions."""
     predicted: dict[str, str] = {}
     for label in labels:
@@ -158,22 +209,32 @@ def t1_score(rows: list[dict], labels: list[dict]) -> dict:
         raise SystemExit("no failed questions to score")
     lo, hi = wilson(agree, n)
     confusion: Counter = Counter((r["cause"], predicted[r["id"]]) for r in failed)
+    meets = agree / n >= T1_AGREEMENT and lo >= T1_LOWER_BOUND
     return {
+        "split": split,
         "agreement": agree,
         "failed": n,
         "share": round(agree / n, 4),
         "ci95": [round(lo, 4), round(hi, 4)],
         "text": fmt(agree, n),
-        "pass": agree / n >= T1_AGREEMENT and lo >= T1_LOWER_BOUND,
-        "bar": f"at least {T1_AGREEMENT:.0%}, lower bound at least {T1_LOWER_BOUND:.0%}",
+        # the pass mark is for held-out only; a tuning or pooled score gets no verdict
+        "pass": meets if split == PASS_SPLIT else None,
+        "bar": f"at least {T1_AGREEMENT:.0%}, lower bound at least {T1_LOWER_BOUND:.0%}, on held-out",
         "confusion": {f"{truth} -> {pred}": c for (truth, pred), c in sorted(confusion.items())},
     }
+
+
+def _write_atomic(path: str, text: str) -> None:
+    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(path + ".tmp", path)
 
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="True causes of failures (T1, T2).")
     parser.add_argument("answer_key_dir")
-    parser.add_argument("traces")
+    parser.add_argument("run_dir")
+    parser.add_argument("eval_input")
     parser.add_argument("eval_results")
     parser.add_argument("out_dir")
     parser.add_argument("--split", default="held_out", choices=["all", "tuning", "held_out"])
@@ -183,14 +244,12 @@ def main(argv: list[str] | None = None) -> None:
     with open(f"{args.answer_key_dir}/split.json", encoding="utf-8") as fh:
         mapping = json.load(fh)["questions"]
     with open(args.eval_results, encoding="utf-8") as fh:
-        results = json.load(fh)
+        verdicts = read_verdicts(json.load(fh))
     with open(DISPUTED, encoding="utf-8") as fh:
         disputed = set(json.load(fh))
-    rows = ground_truth(questions, mapping, _jsonl(args.traces), results, args.split, disputed)
-    os.makedirs(args.out_dir, exist_ok=True)
-    with open(os.path.join(args.out_dir, "causes.jsonl"), "w", encoding="utf-8") as fh:
-        for r in rows:
-            fh.write(json.dumps(r) + "\n")
+    check_run(args.run_dir, args.eval_input, verdicts)
+    traces = _jsonl(os.path.join(args.run_dir, "traces.jsonl"))
+    rows = ground_truth(questions, mapping, traces, verdicts, args.split, disputed)
     summary = {
         "split": args.split,
         "scored": len(rows),
@@ -199,9 +258,11 @@ def main(argv: list[str] | None = None) -> None:
         "t2": t2_summary(rows),
     }
     if args.detector:
-        summary["t1"] = t1_score(rows, _jsonl(args.detector))
-    with open(os.path.join(args.out_dir, "causes.summary.json"), "w", encoding="utf-8") as fh:
-        json.dump(summary, fh, indent=1)
+        summary["t1"] = t1_score(rows, _jsonl(args.detector), args.split)
+    # everything is checked before anything is written, so a refusal leaves no mixed outputs
+    os.makedirs(args.out_dir, exist_ok=True)
+    _write_atomic(os.path.join(args.out_dir, "causes.jsonl"), "".join(json.dumps(r) + "\n" for r in rows))
+    _write_atomic(os.path.join(args.out_dir, "causes.summary.json"), json.dumps(summary, indent=1))
     print(json.dumps(summary, indent=1))
 
 
