@@ -334,6 +334,13 @@ jobs:
           cat causes/causes.summary.json
           echo  # the file may not end with a newline
           echo "=== END"
+      - name: Break T1 down per question
+        run: |
+          python3 -m bench.scorer.t1_rows answer-key/questions.jsonl causes/causes.jsonl detector/details.jsonl causes/t1-rows.json > /dev/null
+          echo "=== BEGIN causes/t1-rows.json"
+          cat causes/t1-rows.json
+          echo
+          echo "=== END"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: t1

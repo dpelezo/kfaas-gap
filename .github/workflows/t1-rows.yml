@@ -1,0 +1,81 @@
+# T1 per question, from a finished detect run: for each failed question, the true cause, the
+# detector's cause, and where the gold documents got to in the detector's search (never shown to
+# its checker, shown but not cited, or cited). Free: no model calls.
+#
+# Scorer side: it reads the benchmark's questions for the gold document IDs. The log names
+# questions by opaque ID and counts gold documents; it never prints gold IDs.
+
+name: t1-rows
+
+on:
+  workflow_dispatch:
+    inputs:
+      detect_run_id:
+        description: "Run of the detect workflow to break down"
+        required: true
+
+permissions:
+  contents: read
+  actions: read # to check the detect run and download its artifacts
+
+env:
+  BENCHMARK_REPO: https://github.com/onyx-dot-app/EnterpriseRAG-Bench
+  BENCHMARK_COMMIT: d36685e273713975ee20299bbf1ab64165575b3c
+  QUESTIONS_SHA256: f9524b9157cd43aae36b99333a124738804306ea6d07f332d49faa6d3d147905
+
+jobs:
+  rows:
+    name: T1 per question (scorer side)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check the run is a successful detect run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DETECT_RUN: ${{ inputs.detect_run_id }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, urllib.request
+          run_id = os.environ["DETECT_RUN"]
+          if not run_id.isdigit():
+              raise SystemExit(f"detect_run_id must be a run number, got {run_id!r}")
+          url = f"https://api.github.com/repos/{os.environ['REPO']}/actions/runs/{run_id}"
+          request = urllib.request.Request(url, headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}"})
+          with urllib.request.urlopen(request, timeout=60) as r:
+              run = json.load(r)
+          # the API may add "@ref" to the path
+          if (run.get("path") or "").split("@")[0] != ".github/workflows/detect.yml" or run.get("conclusion") != "success":
+              raise SystemExit(f"run {run_id} is {run.get('path')} ({run.get('conclusion')}), not a successful detect.yml run")
+          print("detect.yml", run_id, "on", run["head_sha"][:12])
+          EOF
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Take the benchmark's questions at the pinned commit
+        run: |
+          git init -q bench-src
+          git -C bench-src fetch -q --depth 1 "$BENCHMARK_REPO" "$BENCHMARK_COMMIT"
+          mkdir -p answer-key
+          git -C bench-src show FETCH_HEAD:questions.jsonl > answer-key/questions.jsonl
+          rm -rf bench-src
+          echo "$QUESTIONS_SHA256  answer-key/questions.jsonl" | sha256sum -c -
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: t1
+          path: t1
+          run-id: ${{ inputs.detect_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: detector
+          path: detector
+          run-id: ${{ inputs.detect_run_id }}
+          github-token: ${{ github.token }}
+      - name: Break T1 down per question
+        run: |
+          python3 -m bench.scorer.t1_rows answer-key/questions.jsonl t1/causes.jsonl detector/details.jsonl t1-rows.json > /dev/null
+          echo "=== BEGIN t1-rows.json"
+          cat t1-rows.json
+          echo
+          echo "=== END"
