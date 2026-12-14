@@ -4,7 +4,7 @@ import pytest
 from bench.system.detect import run
 from tests.test_detector import FakeChat, fetch, search
 
-from kfaas_gaps.llm import BudgetExceededError
+from kfaas_gaps.llm import BudgetExceededError, LLMError
 
 
 def _trace(qid, n=10):
@@ -33,7 +33,12 @@ def _traces(tmp_path, ids):
 def test_labels_details_and_summary_are_written(tmp_path):
     out = tmp_path / "out"
     summary = run(
-        _traces(tmp_path, ["q_a", "q_b", "q_c"]), ["q_a", "q_b"], search, fetch, Usage(needle="d3"), str(out)
+        _traces(tmp_path, ["q_a", "q_b", "q_c"]),
+        ["q_a", "q_b"],
+        search,
+        fetch,
+        Usage(needed=["d3"]),
+        str(out),
     )
     assert summary["complete"] is True
     assert summary["by_cause"] == {"model": 2}
@@ -60,3 +65,20 @@ def test_a_spent_budget_stops_the_run_incomplete(tmp_path):
     summary = run(_traces(tmp_path, ["q_a"]), ["q_a"], search, fetch, Broke(), str(tmp_path / "o"))
     assert summary["complete"] is False
     assert "budget" in summary["stopped_reason"]
+
+
+def test_a_failed_model_call_skips_that_question_and_the_rest_go_on(tmp_path):
+    class Flaky(Usage):
+        def chat(self, messages, max_tokens=800):
+            if "question q_a?" in messages[-1]["content"]:
+                raise LLMError("provider error")
+            return super().chat(messages, max_tokens)
+
+    out = tmp_path / "o"
+    summary = run(
+        _traces(tmp_path, ["q_a", "q_b"]), ["q_a", "q_b"], search, fetch, Flaky(needed=["d3"]), str(out)
+    )
+    assert summary["complete"] is False
+    assert summary["stopped_reason"] is None
+    assert summary["errors"] == [{"id": "q_a", "error": "provider error"}]
+    assert [json.loads(line)["id"] for line in (out / "labels.jsonl").read_text().splitlines()] == ["q_b"]

@@ -109,12 +109,18 @@ def test_verdicts_for_other_answers_are_refused(tmp_path):
     assert "other answers" in result.stderr
 
 
-def test_the_index_must_be_the_agents(tmp_path):
+def test_the_corpus_and_index_must_be_the_agents(tmp_path):
     (tmp_path / "run").mkdir()
     (tmp_path / "data").mkdir()
     (tmp_path / "data/keyword.sqlite").write_bytes(b"x" * 10)
-    script = _script("Check the index is the one the agent used")
+    sealed = "b6479f8b8068794552c225638c2fbd30acf5bb30eefa1bdc36f132bc4b6f09dd"
+    assert f"CORPUS_SHA256: {sealed}" in TEXT
+    script = _script("Check the corpus and index are the ones the agent used")
+    env = {"CORPUS_SHA256": sealed}
+    (tmp_path / "data/corpus.jsonl.manifest.json").write_text(json.dumps({"corpus_sha256": sealed}))
     (tmp_path / "run/run.json").write_text(json.dumps({"index": "keyword.sqlite:10"}))
-    assert _run(script, {}, cwd=tmp_path).returncode == 0
+    assert _run(script, env, cwd=tmp_path).returncode == 0
     (tmp_path / "run/run.json").write_text(json.dumps({"index": "keyword.sqlite:11"}))
-    assert "the agent used index" in _run(script, {}, cwd=tmp_path).stderr
+    assert "the agent used index" in _run(script, env, cwd=tmp_path).stderr
+    (tmp_path / "data/corpus.jsonl.manifest.json").write_text(json.dumps({"corpus_sha256": "0" * 64}))
+    assert "not the sealed" in _run(script, env, cwd=tmp_path).stderr

@@ -9,7 +9,13 @@ name: detect
 #   keyword index the agent used (checked by size against the agent's run.json), deletes the
 #   benchmark checkout, then runs bench/system/detect.py with LLM_MODEL.
 # - score (scorer side): runs bench/scorer/causes.py with the detector's labels (T1). Tuning only;
-#   the pass mark applies to held-out, which runs once, from its own change.
+#   the pass mark applies to held-out, which runs once, from its own change. A question the
+#   detector couldn't label fails the score only if it's one the scorer counts.
+#
+# The index check: the corpus must be the sealed one (by hash), and the index, built from it by
+# the same code, must match the agent's by size. The index is built deterministically (the CI
+# and local builds are the same size), but size alone can't prove identical rankings if the
+# index code changed between the agent's run and this one.
 #
 # Cost, from a free dry run of 10 traces with a stand-in model: at most 7 calls and about 79,000
 # prompt tokens per failed question (when nothing is found). 67 failures: at most about 5.3 million
@@ -40,6 +46,8 @@ env:
   BENCHMARK_REPO: https://github.com/onyx-dot-app/EnterpriseRAG-Bench
   BENCHMARK_COMMIT: d36685e273713975ee20299bbf1ab64165575b3c
   QUESTIONS_SHA256: f9524b9157cd43aae36b99333a124738804306ea6d07f332d49faa6d3d147905
+  # the sealed corpus, the same in CI and locally (bench/results/phase0.md)
+  CORPUS_SHA256: b6479f8b8068794552c225638c2fbd30acf5bb30eefa1bdc36f132bc4b6f09dd
   SPLIT: tuning
 
 jobs:
@@ -176,15 +184,18 @@ jobs:
         with:
           name: failed-ids
           path: failed
-      - name: Check the index is the one the agent used
+      - name: Check the corpus and index are the ones the agent used
         run: |
           python3 - <<'EOF'
           import json, os
+          sealed = json.load(open("data/corpus.jsonl.manifest.json"))["corpus_sha256"]
+          if sealed != os.environ["CORPUS_SHA256"]:
+              raise SystemExit(f"the corpus is {sealed[:12]}, not the sealed {os.environ['CORPUS_SHA256'][:12]}")
           recorded = json.load(open("run/run.json"))["index"]
           actual = f"keyword.sqlite:{os.path.getsize('data/keyword.sqlite')}"
           if recorded != actual:
               raise SystemExit(f"the agent used index {recorded}, this one is {actual}")
-          print("index matches the agent's:", actual)
+          print("corpus", sealed[:12], "and index", actual, "match the agent's")
           EOF
       - name: Run the detector
         env:

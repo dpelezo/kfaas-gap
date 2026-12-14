@@ -7,9 +7,13 @@ answers were judged wrong: the failure signal a deployed agent gets from users o
 holds no causes, gold documents or question types. INDEX is the keyword index the agent used.
 
 Writes OUT_DIR/labels.jsonl ({"id", "cause"} per failed question, what the T1 scorer reads),
-OUT_DIR/details.jsonl (each diagnosis: evidence IDs, the checks with their one-line reasons, the
-rewritten queries, problems; no document text) and OUT_DIR/summary.json (counts and model usage).
-Each is written atomically. A spent or unenforceable budget stops the run with complete: false.
+OUT_DIR/details.jsonl (each diagnosis: evidence and partly relevant IDs per check, the rewritten
+queries, problems; no document text and no free-form model text) and OUT_DIR/summary.json
+(counts and model usage). Labels and details are appended to .part files as each diagnosis is
+made, and renamed when the run ends, so an interrupted run keeps what it paid for. A spent or
+unenforceable budget stops the run with complete: false and exit status 2. A question whose
+model call fails is listed in errors and skipped; the T1 scorer refuses only if it's one it
+counts.
 """
 
 from __future__ import annotations
@@ -22,7 +26,19 @@ import sys
 from collections import Counter
 from typing import Any, Protocol
 
-from kfaas_gaps.detector import BATCH, DEEP_K, DOC_WORDS, REWRITE_K, REWRITES, Chat, Fetch, Search, diagnose
+from kfaas_gaps.detector import (
+    BATCH,
+    CARRY,
+    DEEP_K,
+    DEEPER_WORDS,
+    RETRIEVED_WORDS,
+    REWRITE_K,
+    REWRITES,
+    Chat,
+    Fetch,
+    Search,
+    diagnose,
+)
 from kfaas_gaps.keyword_index import Hit, KeywordIndex
 from kfaas_gaps.llm import BudgetExceededError, BudgetUnenforceableError, ChatClient, LLMError
 
@@ -71,23 +87,35 @@ def run(
     missing = [q for q in failed if q not in traces]
     if missing:
         raise SystemExit(f"{len(missing)} failed questions have no trace, for example {missing[0]}")
-    labels, details, errors = [], [], []
-    stopped = None
-    for qid in sorted(failed):
-        trace = traces[qid]
-        try:
-            d = diagnose(trace["input"]["question"], _hits(trace), search, fetch, client)
-        except (BudgetExceededError, BudgetUnenforceableError) as err:
-            stopped = str(err)
-            break
-        except LLMError as err:
-            errors.append({"id": qid, "error": str(err)[:300]})
-            continue
-        labels.append({"id": qid, "cause": d.cause})
-        details.append({"id": qid, **dataclasses.asdict(d)})
     os.makedirs(out_dir, exist_ok=True)
-    _write(os.path.join(out_dir, "labels.jsonl"), "".join(json.dumps(r) + "\n" for r in labels))
-    _write(os.path.join(out_dir, "details.jsonl"), "".join(json.dumps(r) + "\n" for r in details))
+    labels_path, details_path = os.path.join(out_dir, "labels.jsonl"), os.path.join(out_dir, "details.jsonl")
+    labels: list[dict] = []
+    details: list[dict] = []
+    errors: list[dict] = []
+    stopped = None
+    # each diagnosis is appended as it's made, so an interrupted run keeps what it paid for
+    with (
+        open(labels_path + ".part", "w", encoding="utf-8") as lf,
+        open(details_path + ".part", "w", encoding="utf-8") as df,
+    ):
+        for qid in sorted(failed):
+            trace = traces[qid]
+            try:
+                d = diagnose(trace["input"]["question"], _hits(trace), search, fetch, client)
+            except (BudgetExceededError, BudgetUnenforceableError) as err:
+                stopped = str(err)
+                break
+            except LLMError as err:
+                errors.append({"id": qid, "error": str(err)[:300]})
+                continue
+            labels.append({"id": qid, "cause": d.cause})
+            details.append({"id": qid, **dataclasses.asdict(d)})
+            lf.write(json.dumps(labels[-1]) + "\n")
+            df.write(json.dumps(details[-1]) + "\n")
+            lf.flush()
+            df.flush()
+    os.replace(labels_path + ".part", labels_path)
+    os.replace(details_path + ".part", details_path)
     summary = {
         "failed": len(failed),
         "labelled": len(labels),
@@ -98,8 +126,10 @@ def run(
         "checks": sum(len(r["checks"]) for r in details),
         "questions_with_problems": sum(bool(r["problems"]) for r in details),
         "settings": {
-            "doc_words": DOC_WORDS,
+            "retrieved_words": RETRIEVED_WORDS,
+            "deeper_words": DEEPER_WORDS,
             "batch": BATCH,
+            "carry": CARRY,
             "deep_k": DEEP_K,
             "rewrites": REWRITES,
             "rewrite_k": REWRITE_K,
@@ -125,8 +155,8 @@ def main(argv: list[str] | None = None) -> None:
     summary = run(args.traces, failed, index.search, index.text, ChatClient.from_env(), args.out_dir)
     json.dump(summary, sys.stdout, indent=1)
     print()
-    if not summary["complete"]:
-        sys.exit(2)
+    if summary["stopped_reason"]:
+        sys.exit(2)  # a budget stop; questions that failed one by one are left for the scorer to judge
 
 
 if __name__ == "__main__":
