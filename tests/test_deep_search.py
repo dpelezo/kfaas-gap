@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from tests.test_vector_index import CORPUS, MODEL, _shard
 
-from kfaas_gaps.deep_search import HybridSearch, interleave
+from kfaas_gaps.deep_search import HybridSearch, best_passage, interleave
 from kfaas_gaps.keyword_index import Hit, KeywordIndex, build
 from kfaas_gaps.vector_index import VectorIndex
 
@@ -84,3 +84,48 @@ def test_a_vector_match_is_shown_from_just_before_its_best_chunk(tmp_path):
     deep.candidates("other")  # focus is per question
     deep.focus.clear()
     assert deep.fetch("long", "p/long.json").startswith("T\nw0")
+
+
+def _body(n, inserts):
+    words = [f"w{i}" for i in range(n)]
+    for at, word in inserts:
+        words[at] = word
+    return " ".join(words)
+
+
+def test_the_best_passage_holds_the_most_distinct_question_terms():
+    body = _body(1000, [(30, "rollback"), (610, "rollback"), (650, "deployment"), (700, "freeze")])
+    assert best_passage(["rollback", "deploy", "freeze"], body) == 550  # 610, 650 and 700 in one window
+    assert best_passage(["rollback"], body) == 0  # a tie goes to the earlier passage
+    assert best_passage(["absent"], body) == 0
+    assert best_passage([], body) == 0
+    assert best_passage(["rollback"], "short rollback text") == 0
+
+
+def test_more_occurrences_break_a_tie_on_distinct_terms():
+    body = _body(1000, [(30, "rollback"), (800, "rollback"), (820, "rollback.")])
+    assert best_passage(["rollback"], body) == 650  # punctuation doesn't hide a word
+
+
+def test_a_keyword_match_is_shown_from_its_best_passage_and_a_vector_one_from_its_chunk(tmp_path):
+    body = _body(1000, [(700, "rollback"), (710, "freeze")])
+    docs = [
+        {"doc_id": "kw", "source": "s", "path": "p/kw.json", "date": "", "title": "T", "text": body},
+        {"doc_id": "vec", "source": "s", "path": "p/vec.json", "date": "", "title": "V", "text": body},
+    ]
+    corpus = tmp_path / "corpus.jsonl"
+    corpus.write_text("".join(json.dumps(d) + "\n" for d in docs))
+    build(str(corpus), str(tmp_path / "k.sqlite"))
+    vec = tmp_path / "vec"
+    vec.mkdir()
+    # the vector search's best chunk for "vec" starts at word 0: the vector focus wins
+    _shard(vec, 0, [[1, 0]], ["vec"], shards=1, paths=["p/vec.json"], first=[0])
+    deep = HybridSearch(
+        KeywordIndex(str(tmp_path / "k.sqlite")),
+        VectorIndex.load(str(vec), CORPUS, MODEL),
+        lambda t: np.array([[1.0, 0.0]] * len(t)),
+    )
+    deep.candidates("rollback freeze?")
+    passage = best_passage(["rollback", "freeze"], body)
+    assert deep.fetch("kw", "p/kw.json").startswith(f"T\n(from word {passage - 100 + 1} of 1000) ")
+    assert deep.fetch("vec", "p/vec.json").startswith("V\nw0")

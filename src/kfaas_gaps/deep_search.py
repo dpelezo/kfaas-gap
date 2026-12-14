@@ -15,6 +15,9 @@ alone. So the deeper search pools both:
 Files are told apart by (doc_id, path), as in the index; two files sharing an ID can both come
 from vector search. For a file found by vector search, `fetch` shows its text from shortly before
 its best chunk, so the checker reads the passage that matched rather than only the file's start.
+A file found by keyword search alone is shown the same way from its best keyword passage: the
+WINDOW-word stretch holding the most distinct question terms (`best_passage`). On the tuning
+questions, about half the gold documents run past the checker's 800 words for deeper documents.
 """
 
 from __future__ import annotations
@@ -23,13 +26,42 @@ from collections.abc import Callable
 
 import numpy as np
 
-from kfaas_gaps.keyword_index import Hit, KeywordIndex
+from kfaas_gaps.keyword_index import _WORD, Hit, KeywordIndex, nfkc, query_terms
 from kfaas_gaps.rerank import Scorer, rerank
 from kfaas_gaps.vector_index import BGE_PREFIX, VectorIndex
 
-LEAD_WORDS = 100  # words shown before a vector match's best chunk
+LEAD_WORDS = 100  # words shown before a match's best chunk or passage
+WINDOW = 200  # words in a keyword passage, as in a vector chunk
+STEP = 50  # words between the starts of keyword passages
 
 Embed = Callable[[list[str]], np.ndarray]
+
+
+def _stem(word: str) -> str:
+    """A crude stem, so "deploy", "deployed" and "deployment" match: the first five letters."""
+    return word[:5]
+
+
+def best_passage(terms: list[str], body: str) -> int:
+    """Where the WINDOW-word passage with the most distinct query terms starts (word index).
+
+    Ties go to more term occurrences, then to the earlier passage; 0 when no term occurs."""
+    stems = {_stem(t) for t in terms}
+    if not stems:
+        return 0
+    # one entry per word of the body, so word indexes match body.split()
+    flags = []
+    for w in body.split():
+        m = _WORD.search(nfkc(w))
+        flags.append(_stem(m.group(0).lower()) if m else "")
+    best, best_score = 0, (0, 0)
+    for start in range(0, max(len(flags) - WINDOW, 0) + 1, STEP):
+        window = flags[start : start + WINDOW]
+        hits = [w for w in window if w in stems]
+        score = (len(set(hits)), len(hits))
+        if score > best_score:
+            best, best_score = start, score
+    return best
 
 
 def interleave(*rankings: list[Hit]) -> list[Hit]:
@@ -65,22 +97,27 @@ class HybridSearch:
             pool,
         )
         self.focus: dict[tuple[str, str], int] = {}  # file -> where its best vector chunk starts
+        self.terms: list[str] = []  # this question's keyword terms
 
     def candidates(self, question: str) -> list[Hit]:
         self.focus = {}  # this question's matches only
+        self.terms = query_terms(question)
         kw = self.keyword.search(question, self.pool)
         (found,) = self.vectors.search_many(self.embed([BGE_PREFIX + question]), self.pool, by="file")
         vec = []
         for f in found:
             vec.append(self.keyword.hit(f.doc_id, f.path, f.score))
-            if f.first_word > 0:
-                self.focus[(f.doc_id, f.path)] = f.first_word
+            self.focus.setdefault((f.doc_id, f.path), f.first_word)
         return interleave(kw, vec)
 
     def fetch(self, doc_id: str, path: str) -> str:
-        """A file's text for the checker: from LEAD_WORDS before its best vector chunk, if any."""
+        """A file's text for the checker: from LEAD_WORDS before its best vector chunk, or else its
+        best keyword passage for this question."""
         title, body = self.keyword.fields(doc_id, path)
-        start = self.focus.get((doc_id, path), 0) - LEAD_WORDS
+        focus = self.focus.get((doc_id, path))
+        if focus is None:
+            focus = best_passage(self.terms, body)
+        start = focus - LEAD_WORDS
         if start <= 0:
             return f"{title}\n{body}"
         words = body.split()
