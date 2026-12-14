@@ -1,0 +1,62 @@
+import json
+
+import pytest
+from bench.system.detect import run
+from tests.test_detector import FakeChat, fetch, search
+
+from kfaas_gaps.llm import BudgetExceededError
+
+
+def _trace(qid, n=10):
+    docs = [
+        {"doc_id": f"d{i}", "path": f"p/{i}.json", "source": "src", "date": "", "title": "", "score": 1.0}
+        for i in range(n)
+    ]
+    return {
+        "id": f"t-{qid}",
+        "input": {"question_id": qid, "question": f"question {qid}?"},
+        "observations": [{"type": "SPAN", "name": "retrieve", "output": {"documents": docs}}],
+    }
+
+
+class Usage(FakeChat):
+    def usage_report(self):
+        return {"calls": len(self.calls)}
+
+
+def _traces(tmp_path, ids):
+    p = tmp_path / "traces.jsonl"
+    p.write_text("".join(json.dumps(_trace(q)) + "\n" for q in ids))
+    return str(p)
+
+
+def test_labels_details_and_summary_are_written(tmp_path):
+    out = tmp_path / "out"
+    summary = run(
+        _traces(tmp_path, ["q_a", "q_b", "q_c"]), ["q_a", "q_b"], search, fetch, Usage(needle="d3"), str(out)
+    )
+    assert summary["complete"] is True
+    assert summary["by_cause"] == {"model": 2}
+    labels = [json.loads(line) for line in (out / "labels.jsonl").read_text().splitlines()]
+    assert labels == [{"id": "q_a", "cause": "model"}, {"id": "q_b", "cause": "model"}]
+    details = [json.loads(line) for line in (out / "details.jsonl").read_text().splitlines()]
+    assert details[0]["evidence"] == ["d3"]
+    assert "text of" not in (out / "details.jsonl").read_text()  # no document text
+
+
+def test_failed_ids_without_a_trace_or_repeated_are_refused(tmp_path):
+    traces = _traces(tmp_path, ["q_a"])
+    with pytest.raises(SystemExit, match="no trace"):
+        run(traces, ["q_x"], search, fetch, Usage(), str(tmp_path / "o"))
+    with pytest.raises(SystemExit, match="repeat"):
+        run(traces, ["q_a", "q_a"], search, fetch, Usage(), str(tmp_path / "o"))
+
+
+def test_a_spent_budget_stops_the_run_incomplete(tmp_path):
+    class Broke(Usage):
+        def chat(self, messages, max_tokens=800):
+            raise BudgetExceededError("token budget of 10 spent")
+
+    summary = run(_traces(tmp_path, ["q_a"]), ["q_a"], search, fetch, Broke(), str(tmp_path / "o"))
+    assert summary["complete"] is False
+    assert "budget" in summary["stopped_reason"]

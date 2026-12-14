@@ -1,0 +1,120 @@
+"""The detect workflow keeps the two sides apart, job by job, and is on demand only."""
+
+import json
+import pathlib
+import re
+import subprocess
+import sys
+import textwrap
+
+import pytest
+from tests.test_boundary import FORBIDDEN
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+TEXT = (ROOT / ".github" / "workflows" / "detect.yml").read_text(encoding="utf-8")
+
+
+def jobs() -> dict[str, str]:
+    body = TEXT.split("\njobs:\n", 1)[1]
+    parts = re.split(r"(?m)^  ([a-z][a-z0-9_-]*):\n", body)
+    return dict(zip(parts[1::2], parts[2::2], strict=True))
+
+
+def test_the_jobs_are_the_expected_three():
+    assert list(jobs()) == ["failures", "detect", "score"]
+
+
+def test_the_detector_job_never_gets_the_key_or_the_answer_key():
+    detect = jobs()["detect"]
+    assert "SPLIT_KEY" not in detect
+    assert not [line for line in detect.splitlines() if FORBIDDEN.search(line)]
+    assert "evaluation" not in detect  # verdicts reach it only as failed IDs
+    assert detect.index("rm -rf bench-src") < detect.index("bench.system.detect")
+
+
+def test_on_demand_tuning_only():
+    head = TEXT.split("\njobs:\n")[0]
+    assert re.search(r"(?m)^on:\n  workflow_dispatch:", head)
+    assert not re.search(r"(?m)^  (push|pull_request|schedule):", head)
+    assert "SPLIT: tuning" in TEXT
+    assert "held_out" not in TEXT
+
+
+def test_actions_are_pinned_by_commit():
+    uses = re.findall(r"uses: (\S+)", TEXT)
+    assert uses
+    assert all(re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", u) for u in uses)
+
+
+def _script(step_name: str) -> str:
+    body = TEXT[TEXT.index(f"- name: {step_name}") :]
+    return textwrap.dedent(body.split("<<'EOF'\n", 1)[1].split("\n          EOF", 1)[0])
+
+
+def _run(script, env, cwd=None):
+    return subprocess.run(
+        [sys.executable, "-c", script],
+        env={**env, "PATH": "", "PYTHONPATH": str(ROOT)},
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("agent", "evaluate", "budget", "error"),
+    [
+        ("1", "2", "8000000", None),
+        ("x", "2", "8000000", "agent_run"),
+        ("1", "2", "999999", "token_budget"),
+        ("1", "2", "10000001", "token_budget"),
+    ],
+)
+def test_the_inputs_are_checked(agent, evaluate, budget, error):
+    result = _run(_script("Check inputs"), {"AGENT_RUN": agent, "EVALUATE_RUN": evaluate, "BUDGET": budget})
+    assert (result.returncode == 0) if error is None else (error in result.stderr)
+
+
+def _failures(tmp_path, judged_extra=False):
+    for d in ("evaluation/eval", "evaluator-input", "answer-key"):
+        (tmp_path / d).mkdir(parents=True)
+    verdicts = {"qst_0001": True, "qst_0002": False, "qst_0003": False}
+    rows = [
+        {"question_id": q, "answer_correct": v, "correctness_reasoning": "r"} for q, v in verdicts.items()
+    ]
+    (tmp_path / "evaluation/eval/results.json").write_text(json.dumps({"questions": rows}))
+    judged = list(verdicts) + (["qst_0009"] if judged_extra else [])
+    (tmp_path / "evaluator-input/answers.jsonl").write_text(
+        "".join(json.dumps({"question_id": q}) + "\n" for q in judged)
+    )
+    mapping = {
+        "q_a": {"question_id": "qst_0001", "split": "tuning"},
+        "q_b": {"question_id": "qst_0002", "split": "tuning"},
+        "q_c": {"question_id": "qst_0003", "split": "held_out"},
+    }
+    (tmp_path / "answer-key/split.json").write_text(json.dumps({"questions": mapping}))
+    (tmp_path / "failed").mkdir()
+    return _run(_script("Write the failed questions' opaque IDs"), {"SPLIT": "tuning"}, cwd=tmp_path)
+
+
+def test_only_the_splits_failed_opaque_ids_are_written(tmp_path):
+    result = _failures(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert json.loads((tmp_path / "failed/failed_ids.json").read_text()) == ["q_b"]
+
+
+def test_verdicts_for_other_answers_are_refused(tmp_path):
+    result = _failures(tmp_path, judged_extra=True)
+    assert result.returncode != 0
+    assert "other answers" in result.stderr
+
+
+def test_the_index_must_be_the_agents(tmp_path):
+    (tmp_path / "run").mkdir()
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/keyword.sqlite").write_bytes(b"x" * 10)
+    script = _script("Check the index is the one the agent used")
+    (tmp_path / "run/run.json").write_text(json.dumps({"index": "keyword.sqlite:10"}))
+    assert _run(script, {}, cwd=tmp_path).returncode == 0
+    (tmp_path / "run/run.json").write_text(json.dumps({"index": "keyword.sqlite:11"}))
+    assert "the agent used index" in _run(script, {}, cwd=tmp_path).stderr
