@@ -1,0 +1,95 @@
+{
+ "split": "tuning",
+ "scored": 147,
+ "correct": 80,
+ "failed_by_cause": {
+  "retrieval": 60,
+  "model": 7
+ },
+ "t2": {
+  "overall": {
+   "retrieval": 60,
+   "failed_answerable": 67,
+   "share": 0.8955,
+   "ci95": [
+    0.7997,
+    0.9485
+   ],
+   "text": "60/67 (90%; 95% CI 80% to 95%)"
+  },
+  "by_type": {
+   "basic": {
+    "retrieval": 20,
+    "failed_answerable": 23,
+    "share": 0.8696,
+    "ci95": [
+     0.6787,
+     0.9546
+    ],
+    "text": "20/23 (87%; 95% CI 68% to 95%)"
+   },
+   "completeness": {
+    "retrieval": 3,
+    "failed_answerable": 3,
+    "share": 1.0,
+    "ci95": [
+     0.4385,
+     1.0
+    ],
+    "text": "3/3 (100%; 95% CI 44% to 100%)"
+   },
+   "conflicting_info": {
+    "retrieval": 0,
+    "failed_answerable": 0,
+    "share": null
+   },
+   "constrained": {
+    "retrieval": 3,
+    "failed_answerable": 3,
+    "share": 1.0,
+    "ci95": [
+     0.4385,
+     1.0
+    ],
+    "text": "3/3 (100%; 95% CI 44% to 100%)"
+   },
+   "intra_document_reasoning": {
+    "retrieval": 0,
+    "failed_answerable": 0,
+    "share": null
+   },
+   "miscellaneous": {
+    "retrieval": 1,
+    "failed_answerable": 2,
+    "share": 0.5,
+    "ci95": [
+     0.0945,
+     0.9055
+    ],
+    "text": "1/2 (50%; 95% CI 9% to 91%)"
+   },
+   "project_related": {
+    "retrieval": 10,
+    "failed_answerable": 10,
+    "share": 1.0,
+    "ci95": [
+     0.7225,
+     1.0
+    ],
+    "text": "10/10 (100%; 95% CI 72% to 100%)"
+   },
+   "semantic": {
+    "retrieval": 23,
+    "failed_answerable": 26,
+    "share": 0.8846,
+    "ci95": [
+     0.7102,
+     0.96
+    ],
+    "text": "23/26 (88%; 95% CI 71% to 96%)"
+   }
+  },
+  "prediction": "more than half",
+  "prediction_held": true
+ }
+}
