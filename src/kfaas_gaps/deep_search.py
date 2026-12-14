@@ -66,15 +66,16 @@ class HybridSearch:
         )
         self.focus: dict[tuple[str, str], int] = {}  # file -> where its best vector chunk starts
 
-    def candidates(self, question: str) -> list[Hit]:
-        self.focus = {}  # this question's matches only
+    def candidates(self, question: str, keep_focus: bool = False) -> list[Hit]:
+        if not keep_focus:
+            self.focus = {}  # this question's matches only
         kw = self.keyword.search(question, self.pool)
         (found,) = self.vectors.search_many(self.embed([BGE_PREFIX + question]), self.pool, by="file")
         vec = []
         for f in found:
             vec.append(self.keyword.hit(f.doc_id, f.path, f.score))
             if f.first_word > 0:
-                self.focus[(f.doc_id, f.path)] = f.first_word
+                self.focus.setdefault((f.doc_id, f.path), f.first_word)
         return interleave(kw, vec)
 
     def fetch(self, doc_id: str, path: str) -> str:
@@ -87,9 +88,17 @@ class HybridSearch:
         return f"{title}\n(from word {start + 1} of {len(words)}) " + " ".join(words[start:])
 
     def __call__(self, question: str, k: int) -> list[Hit]:
+        """The question's top k files; matches of an earlier question are forgotten."""
+        return self._search(question, k, keep_focus=False)
+
+    def more(self, query: str, k: int) -> list[Hit]:
+        """Another query for the same question (a rewrite): files already matched keep their chunk."""
+        return self._search(query, k, keep_focus=True)
+
+    def _search(self, question: str, k: int, keep_focus: bool) -> list[Hit]:
         if k < 1:
             raise ValueError(f"k must be at least 1, got {k}")
-        hits = self.candidates(question)
+        hits = self.candidates(question, keep_focus)
         if self.reranker is None:
             return hits[:k]
         ordered = rerank(

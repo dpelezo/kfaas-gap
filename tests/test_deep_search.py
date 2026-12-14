@@ -84,3 +84,40 @@ def test_a_vector_match_is_shown_from_just_before_its_best_chunk(tmp_path):
     deep.candidates("other")  # focus is per question
     deep.focus.clear()
     assert deep.fetch("long", "p/long.json").startswith("T\nw0")
+
+
+def test_a_rewrite_keeps_the_question_s_matches_and_a_new_question_forgets_them(tmp_path):
+    body = " ".join(f"w{i}" for i in range(1000))
+    docs = [
+        {"doc_id": "long", "source": "s", "path": "p/long.json", "date": "", "title": "T", "text": body},
+        {"doc_id": "other", "source": "s", "path": "p/other.json", "date": "", "title": "O", "text": body},
+    ]
+    corpus = tmp_path / "corpus.jsonl"
+    corpus.write_text("".join(json.dumps(d) + "\n" for d in docs))
+    build(str(corpus), str(tmp_path / "k.sqlite"))
+    vec = tmp_path / "vec"
+    vec.mkdir()
+    _shard(
+        vec,
+        0,
+        [[1, 0], [0, 1]],
+        ["long", "other"],
+        shards=1,
+        paths=["p/long.json", "p/other.json"],
+        first=[600, 0],
+    )
+    embeds = {"question": [1.0, 0.0], "rewrite": [0.0, 1.0]}
+    deep = HybridSearch(
+        KeywordIndex(str(tmp_path / "k.sqlite")),
+        VectorIndex.load(str(vec), CORPUS, MODEL),
+        lambda texts: np.array([embeds[t.split(": ")[-1]] for t in texts]),
+        pool=1,
+    )
+    deep("question", 5)
+    assert ("long", "p/long.json") in deep.focus
+    deep.more("rewrite", 5)
+    assert deep.focus[("long", "p/long.json")] == 600  # kept
+    deep("rewrite", 5)
+    assert ("long", "p/long.json") not in deep.focus  # a new question starts afresh
+    with pytest.raises(ValueError, match="at least 1"):
+        deep.more("rewrite", 0)
