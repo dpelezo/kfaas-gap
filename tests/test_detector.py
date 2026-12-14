@@ -308,3 +308,17 @@ def test_deeper_files_use_the_deeper_fetch_and_retrieved_ones_the_agents():
     )
     assert seen["d0"] == "plain"
     assert seen["d305"] == "deep"
+
+
+def test_rewrites_go_to_the_rewrite_search_when_one_is_given():
+    asked = []
+
+    def rewrite_search(query, k):
+        asked.append((query, k))
+        return [_hit(i) for i in range(500, 500 + k)]
+
+    d = diagnose(
+        "q?", RETRIEVED, search, fetch, FakeChat(needed=["d505"]), rewrite_search=rewrite_search, rewrite_k=7
+    )
+    assert d.cause == "retrieval"
+    assert asked == [("alt one", 7), ("alt two", 7)]
