@@ -1,0 +1,59 @@
+{
+ "split": "tuning",
+ "reranker_runs": {
+  "49205065822": "Xenova/ms-marco-MiniLM-L-12-v2",
+  "49213917392": "jinaai/jina-reranker-v1-turbo-en",
+  "49205077801": "BAAI/bge-reranker-base: cancelled at the 300-minute limit, no result"
+ },
+ "questions_with_gold": 141,
+ "questions_without_gold": 9,
+ "shards": 48,
+ "vector": {
+  "1-10": 51,
+  "11-40": 11,
+  "41-100": 18,
+  "101-200": 7,
+  "beyond 200 or not found": 54
+ },
+ "vector_with_prefix": {
+  "1-10": 58,
+  "11-40": 13,
+  "41-100": 12,
+  "101-200": 13,
+  "beyond 200 or not found": 45
+ },
+ "keyword": {
+  "1-10": 74,
+  "11-40": 15,
+  "41-100": 10,
+  "101-200": 10,
+  "beyond 200 or not found": 32
+ },
+ "best_of_keyword_and_vector_with_prefix": {
+  "1-10": 88,
+  "11-40": 19,
+  "41-100": 4,
+  "101-200": 8,
+  "beyond 200 or not found": 22
+ },
+ "pool": {
+  "size": "keyword top 50 + vector top 50",
+  "questions_with_every_gold_document_in_the_pool": 107
+ },
+ "reranked by Xenova/ms-marco-MiniLM-L-12-v2": {
+  "1-10": 85,
+  "11-40": 16,
+  "41-100": 6,
+  "101-200": 0,
+  "beyond 200 or not found": 34,
+  "seconds": 6312.4
+ },
+ "reranked by jinaai/jina-reranker-v1-turbo-en": {
+  "1-10": 86,
+  "11-40": 15,
+  "41-100": 6,
+  "101-200": 0,
+  "beyond 200 or not found": 34,
+  "seconds": 6843.8
+ }
+}

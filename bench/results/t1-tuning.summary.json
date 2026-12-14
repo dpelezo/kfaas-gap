@@ -1,0 +1,194 @@
+{
+ "split": "tuning",
+ "agent_run": 49186609528,
+ "evaluate_run": 49189602789,
+ "runs": [
+  {
+   "deeper_search": "keyword",
+   "detect_run": 49195600579,
+   "breakdown_run": 49345026222,
+   "settings": {
+    "retrieved_words": 1500,
+    "deeper_words": 800,
+    "batch": 10,
+    "carry": 5,
+    "deep_k": 40,
+    "rewrites": 2,
+    "rewrite_k": 10
+   },
+   "by_cause": {
+    "missing_knowledge": 41,
+    "model": 17,
+    "retrieval": 10
+   },
+   "usage": {
+    "model": "deepseek/deepseek-v4.1-flash",
+    "calls": 317,
+    "prompt_tokens": 3677837,
+    "completion_tokens": 13067,
+    "budget": 8000000,
+    "budget_unenforceable": null,
+    "unconfirmed_tokens": 0,
+    "cost_usd": 0.081692,
+    "providers": {
+     "Relace": 317
+    }
+   },
+   "t1": {
+    "split": "tuning",
+    "agreement": 14,
+    "failed": 67,
+    "share": 0.209,
+    "ci95": [
+     0.1288,
+     0.3207
+    ],
+    "text": "14/67 (21%; 95% CI 13% to 32%)",
+    "pass": null,
+    "bar": "at least 70%, lower bound at least 60%, on held-out",
+    "confusion": {
+     "model -> missing_knowledge": 3,
+     "model -> model": 4,
+     "retrieval -> missing_knowledge": 37,
+     "retrieval -> model": 13,
+     "retrieval -> retrieval": 10
+    }
+   },
+   "breakdown": {
+    "failed": 67,
+    "agree": 14,
+    "by_cause_and_gold": {
+     "model -> missing_knowledge, gold all shown, none cited": 3,
+     "model -> model, gold all cited": 4,
+     "retrieval -> missing_knowledge, gold all cited": 1,
+     "retrieval -> missing_knowledge, gold all shown, none cited": 4,
+     "retrieval -> missing_knowledge, gold never shown": 27,
+     "retrieval -> missing_knowledge, gold some cited": 5,
+     "retrieval -> model, gold never shown": 4,
+     "retrieval -> model, gold some cited": 9,
+     "retrieval -> retrieval, gold all cited": 7,
+     "retrieval -> retrieval, gold never shown": 1,
+     "retrieval -> retrieval, gold some cited": 2
+    },
+    "answered_without_gold_evidence": 5,
+    "details_not_scored": 1
+   }
+  },
+  {
+   "deeper_search": "keyword+vector",
+   "detect_run": 49222543898,
+   "breakdown_run": 49345048440,
+   "settings": {
+    "deeper_search": {
+     "kind": "keyword+vector",
+     "pool": 50,
+     "reranker": null,
+     "vectors_run": "49050926700",
+     "corpus_sha256": "b6479f8b8068794552c225638c2fbd30acf5bb30eefa1bdc36f132bc4b6f09dd",
+     "embedding_model_sha256": "dcc52dedc73755de62156d8cce48d99856550891584e3a4a35d23f6f178fa9a8"
+    },
+    "deep_k": 100,
+    "retrieved_words": 1500,
+    "deeper_words": 800,
+    "batch": 10,
+    "carry": 5,
+    "rewrites": 2,
+    "rewrite_k": 10
+   },
+   "by_cause": {
+    "missing_knowledge": 32,
+    "model": 17,
+    "retrieval": 19
+   },
+   "usage": {
+    "model": "deepseek/deepseek-v4.1-flash",
+    "calls": 503,
+    "prompt_tokens": 5683756,
+    "completion_tokens": 19826,
+    "budget": 15000000,
+    "budget_unenforceable": null,
+    "unconfirmed_tokens": 0,
+    "cost_usd": 0.130205,
+    "providers": {
+     "Relace": 503
+    }
+   },
+   "t1": {
+    "split": "tuning",
+    "agreement": 23,
+    "failed": 67,
+    "share": 0.3433,
+    "ci95": [
+     0.2409,
+     0.4627
+    ],
+    "text": "23/67 (34%; 95% CI 24% to 46%)",
+    "pass": null,
+    "bar": "at least 70%, lower bound at least 60%, on held-out",
+    "confusion": {
+     "model -> missing_knowledge": 3,
+     "model -> model": 4,
+     "retrieval -> missing_knowledge": 28,
+     "retrieval -> model": 13,
+     "retrieval -> retrieval": 19
+    }
+   },
+   "breakdown": {
+    "failed": 67,
+    "agree": 23,
+    "by_cause_and_gold": {
+     "model -> missing_knowledge, gold all shown, none cited": 3,
+     "model -> model, gold all cited": 4,
+     "retrieval -> missing_knowledge, gold all cited": 1,
+     "retrieval -> missing_knowledge, gold all shown, none cited": 7,
+     "retrieval -> missing_knowledge, gold never shown": 17,
+     "retrieval -> missing_knowledge, gold partly shown, none cited": 1,
+     "retrieval -> missing_knowledge, gold some cited": 2,
+     "retrieval -> model, gold never shown": 2,
+     "retrieval -> model, gold some cited": 11,
+     "retrieval -> retrieval, gold all cited": 13,
+     "retrieval -> retrieval, gold never shown": 4,
+     "retrieval -> retrieval, gold some cited": 2
+    },
+    "answered_without_gold_evidence": 6,
+    "details_not_scored": 1
+   }
+  }
+ ],
+ "movement": {
+  "right_in_both": [
+   "q_24404156015c",
+   "q_3c458e6909e3",
+   "q_48f66090ab72",
+   "q_6014700807c9",
+   "q_7f40b6e725d8",
+   "q_84613f3dafc1",
+   "q_8a99a455b4d7",
+   "q_a384f52cd1bf",
+   "q_bb3b363a776b",
+   "q_ee385fcf8c9a"
+  ],
+  "gained": [
+   "q_2281fb192eb3",
+   "q_2b54fc544ad8",
+   "q_4dc084f8ef90",
+   "q_4eafd5eba065",
+   "q_54be29b21c49",
+   "q_5ddc011660ae",
+   "q_6974b45e5a67",
+   "q_7d700fc1e5aa",
+   "q_9ff6b4b1395b",
+   "q_b6a09cd23b3a",
+   "q_d425c7699856",
+   "q_dc6967b70f14",
+   "q_f3671dbfaa0f"
+  ],
+  "lost": [
+   "q_2a827f2017ee",
+   "q_4f5f78989c7d",
+   "q_62d8ee14e9da",
+   "q_dc9889ef40ad"
+  ],
+  "wrong_in_both": 40
+ }
+}
