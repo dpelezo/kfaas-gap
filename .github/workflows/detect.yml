@@ -17,8 +17,8 @@ name: detect
 # and local builds are the same size), but size alone can't prove identical rankings if the
 # index code changed between the agent's run and this one.
 #
-# Cost, from a free dry run of 10 traces with a stand-in model: at most 7 calls and about 79,000
-# prompt tokens per failed question (when nothing is found). 67 failures: at most about 5.3 million
+# Cost, from a free dry run of 10 traces with a stand-in model: at most 7 calls and about 82,000
+# prompt tokens per failed question (when nothing is found). 67 failures: at most about 5.5 million
 # tokens. The default budget, 8,000,000, leaves room for the client's high estimates.
 
 on:
