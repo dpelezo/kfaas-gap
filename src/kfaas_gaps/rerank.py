@@ -2,10 +2,10 @@
 
 A cross-encoder reads the question and a passage together and scores how well the passage
 answers it. It reads about 512 tokens, so a document is split into word windows and scored by
-its best window. Only the first MAX_WINDOWS windows of a document are read, which bounds the
-time per document.
+its best window. Only the first MAX_WINDOWS windows of each file are read, which bounds the time
+per document; a document with several files is read file by file, so each file is reached.
 
-    scored = rerank(question, [(doc_id, text), ...], reranker)   # best first: [(doc_id, score)]
+    scored = rerank(question, [(doc_id, [text of each file]), ...], reranker)   # best first
 """
 
 from __future__ import annotations
@@ -35,16 +35,19 @@ def windows(
     return out
 
 
-def rerank(question: str, docs: Iterable[tuple[str, str]], score: Scorer) -> list[tuple[str, float]]:
+def rerank(question: str, docs: Iterable[tuple[str, list[str]]], score: Scorer) -> list[tuple[str, float]]:
     """Documents ordered by their best window's score, best first. Ties keep the given order."""
     owners: list[int] = []
     passages: list[str] = []
     ids: list[str] = []
-    for n, (doc_id, text) in enumerate(docs):
+    for n, (doc_id, files) in enumerate(docs):
+        if not files:
+            raise ValueError(f"document {doc_id} has no text to rerank")
         ids.append(doc_id)
-        for passage in windows(text):
-            owners.append(n)
-            passages.append(passage)
+        for text in files:
+            for passage in windows(text):
+                owners.append(n)
+                passages.append(passage)
     if not passages:
         return []
     scores = score(question, passages)
@@ -53,6 +56,12 @@ def rerank(question: str, docs: Iterable[tuple[str, str]], score: Scorer) -> lis
         best[owner] = max(best[owner], float(s))
     order = sorted(range(len(ids)), key=lambda i: (-best[i], i))
     return [(ids[i], best[i]) for i in order]
+
+
+def supported_rerankers() -> list[str]:
+    from fastembed.rerank.cross_encoder import TextCrossEncoder
+
+    return [m["model"] for m in TextCrossEncoder.list_supported_models()]
 
 
 def fastembed_reranker(model: str, batch_size: int = 32) -> Scorer:

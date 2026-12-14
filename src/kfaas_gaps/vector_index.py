@@ -56,6 +56,8 @@ def best_docs(
     scores: np.ndarray, docs: np.ndarray, paths: np.ndarray, keep: int
 ) -> list[tuple[float, str, str]]:
     """The best `keep` documents of one shard by their best chunk, exactly."""
+    if keep < 1:
+        raise ValueError(f"keep must be at least 1, got {keep}")
     out: list[tuple[float, str, str]] = []
     seen: set[str] = set()
     for i in np.argsort(-scores, kind="stable"):
@@ -94,7 +96,10 @@ class VectorIndex:
         return cls(shards)
 
     def search_many(self, queries: np.ndarray, k: int) -> list[list[tuple[str, str, float]]]:
-        """Per query, the top k documents (doc_id, path of its best chunk, score)."""
+        """Per query, the top k documents (doc_id, path of its best chunk, score). The shards stay
+        in memory (about 1.8 GB for the full corpus) so that a run can search many times."""
+        if k < 1:
+            raise ValueError(f"k must be at least 1, got {k}")
         best: list[list[tuple[float, str, str]]] = [[] for _ in range(len(queries))]
         q32 = np.asarray(queries, dtype=np.float32)
         for shard in self.shards:

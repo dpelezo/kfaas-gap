@@ -66,3 +66,13 @@ def test_vectors_and_chunk_rows_must_match(tmp_path):
 def test_no_shards_at_all_is_refused(tmp_path):
     with pytest.raises(SystemExit, match="no shard summaries"):
         check_shards(str(tmp_path), CORPUS, MODEL)
+
+
+def test_a_limit_below_one_is_refused(tmp_path):
+    _shard(tmp_path, 0, [[1, 0]], ["d1"], shards=1)
+    index = VectorIndex.load(str(tmp_path), CORPUS, MODEL)
+    for k in (0, -1):
+        with pytest.raises(ValueError, match="at least 1"):
+            index.search_many(np.array([[1.0, 0.0]]), k)
+    with pytest.raises(ValueError, match="at least 1"):
+        best_docs(np.array([1.0]), np.array(["d"]), np.array(["p"]), 0)

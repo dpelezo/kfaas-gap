@@ -30,6 +30,8 @@ def test_worst_rank_buckets_best_of_and_pool():
     assert summarise([1, 50, None])["41-100"] == 1
     assert best_of({"a": 5, "b": 1}, {"a": 2, "c": 4}) == {"a": 2, "b": 1, "c": 4}
     assert pool({"a": 1, "b": 2, "c": 3}, {"c": 1, "d": 2}, 2) == ["a", "b", "c", "d"]
+    # "b" is the third hit (two files share "a"), so a depth of 2 leaves it out
+    assert pool(keyword_ranks([_Hit("a"), _Hit("a"), _Hit("b")]), {}, 2) == ["a"]
 
 
 def _key(tmp_path, rows):
@@ -58,11 +60,11 @@ def test_main_measures_each_search_and_a_reranker_and_writes_no_ids(tmp_path):
     _shard(vec, 0, [[1, 0], [0, 1]], ["d1", "d2"], shards=1)
     out = tmp_path / "out.json"
     result = main(
-        [key, str(vec), str(out), "--corpus-sha256", CORPUS, "--pool", "2"],
+        [key, str(vec), str(out), "--corpus-sha256", CORPUS, "--pool", "10"],
         embedder=(lambda texts: np.array([[1.0, 0.0]] * len(texts)), MODEL),
         keyword_search=lambda q, k: [_Hit("d1"), _Hit("d3"), _Hit("d2")],
-        texts_of=lambda d: "the answer" if d == "d2" else "nothing",
-        scorers={"fake": lambda q, ps: [1.0 if "answer" in p else 0.0 for p in ps]},
+        texts_of=lambda d: ["the answer"] if d == "d2" else ["nothing"],
+        scorers={"fake": lambda: lambda q, ps: [1.0 if "answer" in p else 0.0 for p in ps]},
     )
     assert (result["questions_with_gold"], result["questions_without_gold"]) == (1, 1)
     assert result["vector"]["1-10"] == 1  # d2 is second
@@ -78,4 +80,63 @@ def test_a_question_without_an_expected_doc_ids_list_is_refused(tmp_path):
         main(
             [key, str(tmp_path), str(tmp_path / "o.json"), "--corpus-sha256", CORPUS],
             embedder=(lambda t: np.zeros((1, 2)), MODEL),
+        )
+
+
+def _vec(tmp_path):
+    vec = tmp_path / "vec"
+    vec.mkdir()
+    _shard(vec, 0, [[1, 0], [0, 1]], ["d1", "d2"], shards=1)
+    return str(vec)
+
+
+EMBED = (lambda texts: np.array([[1.0, 0.0]] * len(texts)), MODEL)
+
+
+def test_a_vector_only_report_needs_no_index(tmp_path):
+    key = _key(tmp_path, [{"question_id": "qst_1", "question": "x", "expected_doc_ids": ["d2"]}])
+    result = main([key, _vec(tmp_path), str(tmp_path / "o.json"), "--corpus-sha256", CORPUS], embedder=EMBED)
+    assert result["vector"]["1-10"] == 1
+    assert "keyword" not in result
+
+
+@pytest.mark.parametrize("value", ["9", "201", "-5"])
+def test_the_pool_must_be_from_10_to_200(tmp_path, value):
+    with pytest.raises(SystemExit, match="--pool"):
+        main(
+            [
+                str(tmp_path),
+                str(tmp_path),
+                str(tmp_path / "o.json"),
+                "--corpus-sha256",
+                CORPUS,
+                "--pool",
+                value,
+            ]
+        )
+
+
+def test_unknown_reranker_names_are_refused_before_any_search(tmp_path, monkeypatch):
+    import kfaas_gaps.rerank
+
+    monkeypatch.setattr(kfaas_gaps.rerank, "supported_rerankers", lambda: ["Xenova/ms-marco-MiniLM-L-12-v2"])
+    with pytest.raises(SystemExit, match="not a fastembed reranker: x/typo"):
+        main(
+            [
+                str(tmp_path),
+                str(tmp_path),
+                str(tmp_path / "o.json"),
+                "--corpus-sha256",
+                CORPUS,
+                "--rerankers",
+                "x/typo",
+            ]
+        )
+
+
+def test_reranking_without_an_index_is_refused(tmp_path):
+    with pytest.raises(SystemExit, match="needs --index"):
+        main(
+            [str(tmp_path), str(tmp_path), str(tmp_path / "o.json"), "--corpus-sha256", CORPUS],
+            scorers={"fake": lambda: lambda q, ps: [0.0] * len(ps)},
         )

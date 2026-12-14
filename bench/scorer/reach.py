@@ -66,11 +66,12 @@ def best_of(a: dict[str, int], b: dict[str, int]) -> dict[str, int]:
 
 
 def pool(keyword: dict[str, int], vector: dict[str, int], n: int) -> list[str]:
-    """Keyword top n, then vector top n, without repeats."""
+    """Documents ranked n or better by keyword, then by vector, without repeats. Ranks are
+    positions (a keyword rank is the first hit's position), so the depth is exactly n."""
     out: list[str] = []
     for ranks in (keyword, vector):
-        for doc, _ in sorted(ranks.items(), key=lambda kv: kv[1])[:n]:
-            if doc not in out:
+        for doc, rank in sorted(ranks.items(), key=lambda kv: kv[1]):
+            if rank <= n and doc not in out:
                 out.append(doc)
     return out
 
@@ -98,8 +99,8 @@ def main(
     argv: list[str] | None = None,
     embedder: tuple[Embed, str | None] | None = None,
     keyword_search: Callable[[str, int], list] | None = None,
-    texts_of: Callable[[str], str] | None = None,
-    scorers: dict[str, Scorer] | None = None,
+    texts_of: Callable[[str], list[str]] | None = None,
+    scorers: dict[str, Callable[[], Scorer]] | None = None,
 ) -> dict:
     parser = argparse.ArgumentParser(description="Where gold documents rank (tuning analysis).")
     parser.add_argument("answer_key_dir")
@@ -111,6 +112,21 @@ def main(
     parser.add_argument("--rerankers", default="", help="comma-separated fastembed cross-encoder models")
     parser.add_argument("--pool", type=int, default=50, help="keyword top N plus vector top N are reranked")
     args = parser.parse_args(argv)
+    if not 10 <= args.pool <= DEPTH:
+        raise SystemExit(f"--pool must be from 10 to {DEPTH}, got {args.pool}")
+    names = list(dict.fromkeys(m for m in args.rerankers.split(",") if m))
+    if names and scorers is None:
+        # check the names before any slow work, and load each model only when its turn comes
+        from kfaas_gaps.rerank import fastembed_reranker, supported_rerankers
+
+        known = {m.lower(): m for m in supported_rerankers()}
+        unknown = [m for m in names if m.lower() not in known]
+        if unknown:
+            raise SystemExit(f"not a fastembed reranker: {', '.join(unknown)}")
+        names = list(dict.fromkeys(known[m.lower()] for m in names))
+        scorers = {m: (lambda m=m: fastembed_reranker(m)) for m in names}
+    if scorers and not (args.index or (keyword_search and texts_of)):
+        raise SystemExit("reranking needs --index, for the keyword pool and the documents' text")
     questions, without_gold = load_questions(args.answer_key_dir, args.split)
     if embedder is None:
         from kfaas_gaps.vectors import fastembed_embedder
@@ -141,13 +157,17 @@ def main(
         kindex = KeywordIndex(args.index)
         keyword_search = kindex.search
 
-        def all_files_text(doc_id: str) -> str:
-            return "\n\n".join(kindex.text(doc_id, p) for p in kindex.paths(doc_id))
+        def all_files_text(doc_id: str) -> list[str]:
+            paths = kindex.paths(doc_id)
+            if not paths:
+                raise SystemExit(f"document {doc_id} isn't in the keyword index; is it from another corpus?")
+            return [kindex.text(doc_id, p) for p in paths]
 
         texts_of = all_files_text
 
-    if keyword_search is None:
-        raise SystemExit("--index is required")
+    if keyword_search is None:  # vector-only report
+        _write(args.out, result)
+        return result
     keyword = [keyword_ranks(keyword_search(t, DEPTH)) for t in texts]
     result["keyword"] = summarise([worst_rank(r, g) for r, g in zip(keyword, gold, strict=True)])
     result["best_of_keyword_and_vector_with_prefix"] = summarise(
@@ -160,14 +180,10 @@ def main(
             g <= set(p) for g, p in zip(gold, pools, strict=True)
         ),
     }
-    names = [m for m in args.rerankers.split(",") if m]
-    if names and scorers is None:
-        from kfaas_gaps.rerank import fastembed_reranker
-
-        scorers = {m: fastembed_reranker(m) for m in names}
-    for name, score in (scorers or {}).items():
+    for name, load in (scorers or {}).items():
         if texts_of is None:
             raise SystemExit("reranking needs the keyword index for document text")
+        score = load()  # one model at a time; the last is released when the next loads
         started = time.monotonic()
         reranked = []
         for t, p in zip(texts, pools, strict=True):
@@ -177,11 +193,16 @@ def main(
             [worst_rank(r, g) for r, g in zip(reranked, gold, strict=True)]
         )
         result[f"reranked by {name}"]["seconds"] = round(time.monotonic() - started, 1)
-    with open(args.out + ".tmp", "w", encoding="utf-8") as fh:
-        json.dump(result, fh, indent=1)
-    os.replace(args.out + ".tmp", args.out)
-    print(json.dumps(result, indent=1))
+        del score
+    _write(args.out, result)
     return result
+
+
+def _write(path: str, result: dict) -> None:
+    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(result, fh, indent=1)
+    os.replace(path + ".tmp", path)
+    print(json.dumps(result, indent=1))
 
 
 if __name__ == "__main__":
