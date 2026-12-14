@@ -29,6 +29,7 @@ from typing import Any, Protocol
 from kfaas_gaps.detector import (
     BATCH,
     CARRY,
+    COMPLETE_K,
     DEEP_K,
     DEEPER_WORDS,
     RETRIEVED_WORDS,
@@ -145,6 +146,7 @@ def run(
             "carry": CARRY,
             "rewrites": REWRITES,
             "rewrite_k": REWRITE_K,
+            "complete_k": min(COMPLETE_K, deep_k),
         },
         "usage": client.usage_report(),
     }

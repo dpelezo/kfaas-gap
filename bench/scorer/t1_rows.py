@@ -87,6 +87,7 @@ def rows(questions: list[dict], causes: list[dict], details: list[dict]) -> list
                 "batches": {
                     "retrieved": sum(ch["stage"] == "retrieved" for ch in checks),
                     "deeper": sum(ch["stage"] == "deeper" for ch in checks),
+                    "complete": sum(ch["stage"] == "complete" for ch in checks),
                 },
                 "answered_at": answered["stage"] if answered else None,
                 "evidence_gold": len(set(d["evidence"]) & gold),

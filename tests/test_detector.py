@@ -74,7 +74,89 @@ def test_the_answer_in_the_retrieved_documents_is_a_model_failure():
     chat = FakeChat(needed=["d3"])
     d = diagnose("q?", RETRIEVED, search, fetch, chat)
     assert (d.cause, d.evidence) == ("model", ["d3"])
-    assert len(chat.calls) == 1  # no deeper search
+    # the completeness check read d10 to d29 (COMPLETE_K 30, less the 10 retrieved) and found nothing needed
+    assert [c.stage for c in d.checks] == ["retrieved", "complete", "complete"]
+    context, new = _sections(chat.calls[1])
+    assert context == [f"d{i}" for i in range(10)]  # the batch that said yes is the context
+    assert new == [f"d{i}" for i in range(10, 20)]
+
+
+def _sections(messages):
+    text = messages[1]["content"]
+    context, new = text.split("New documents:")
+    ids = lambda part: [line.split()[1][3:] for line in part.splitlines() if line.startswith("[document] ")]  # noqa: E731
+    return ids(context), ids(new)
+
+
+def test_without_the_completeness_check_a_model_verdict_is_final():
+    chat = FakeChat(needed=["d3"])
+    d = diagnose("q?", RETRIEVED, search, fetch, chat, complete_k=0)
+    assert d.cause == "model"
+    assert len(chat.calls) == 1
+
+
+class CompletingChat(FakeChat):
+    """Says yes on the retrieved batch (d3); on a completeness check, names `adds` among the new
+    documents, or replies with `reply` when given; `fail` lists completeness calls that raise."""
+
+    def __init__(self, adds=(), reply=None, fail=()):
+        super().__init__(needed=["d3"])
+        self.adds, self.reply, self.fail, self.complete_calls = set(adds), reply, set(fail), 0
+
+    def chat(self, messages, max_tokens=800):
+        if "complete the facts" not in messages[0]["content"]:
+            return super().chat(messages, max_tokens)
+        self.calls.append(messages)
+        self.complete_calls += 1
+        if self.complete_calls in self.fail:
+            raise LLMError("provider error 502")
+        if self.reply is not None:
+            return _Reply(self.reply)
+        _, new = _sections(messages)
+        return _Reply(json.dumps({"adds_needed_facts": sorted(self.adds & set(new))}))
+
+
+def test_a_deeper_document_adding_a_needed_fact_turns_model_into_retrieval():
+    d = diagnose("q?", RETRIEVED, search, fetch, CompletingChat(adds=["d15"]))
+    assert (d.cause, d.evidence) == ("retrieval", ["d3", "d15"])
+    assert [c.stage for c in d.checks] == ["retrieved", "complete"]  # stops at the first
+
+
+def test_naming_a_context_document_counts_for_nothing():
+    reply = json.dumps({"adds_needed_facts": ["d3"]})
+    d = diagnose("q?", RETRIEVED, search, fetch, CompletingChat(reply=reply))
+    assert d.cause == "model"
+    assert "complete check named ids it wasn't shown as new, or not as a list" in d.problems
+
+
+def test_an_unreadable_completeness_reply_leaves_the_verdict_and_is_reported():
+    d = diagnose("q?", RETRIEVED, search, fetch, CompletingChat(reply="probably"))
+    assert d.cause == "model"
+    assert d.problems.count("complete check reply was not the requested JSON") == 2
+
+
+def test_a_failed_completeness_call_is_reported_and_the_next_batch_still_checked():
+    d = diagnose("q?", RETRIEVED, search, fetch, CompletingChat(adds=["d25"], fail=[1]))
+    assert (d.cause, d.evidence) == ("retrieval", ["d3", "d25"])
+    assert "complete check call failed" in d.problems
+
+
+def test_a_budget_stop_in_the_completeness_check_ends_the_run():
+    class Broke(CompletingChat):
+        def chat(self, messages, max_tokens=800):
+            if "complete the facts" in messages[0]["content"]:
+                raise BudgetExceededError("budget spent")
+            return super().chat(messages, max_tokens)
+
+    with pytest.raises(BudgetExceededError):
+        diagnose("q?", RETRIEVED, search, fetch, Broke())
+
+
+def test_the_completeness_check_reads_no_further_than_deep_k():
+    chat = CompletingChat(adds=["d15"])
+    d = diagnose("q?", RETRIEVED, search, fetch, chat, deep_k=10)
+    assert d.cause == "model"  # the top 10 are all retrieved: nothing new to check
+    assert chat.complete_calls == 0
 
 
 def test_the_answer_further_down_is_a_retrieval_failure_without_any_rewrite():
