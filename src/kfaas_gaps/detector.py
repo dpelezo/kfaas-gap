@@ -16,7 +16,8 @@ counts only with at least one cited document it was shown. Documents that hold p
 facts are carried into the next batch (up to CARRY), so facts split across batches can still be
 put together.
 
-The deeper search reads the question's own ranking down to DEEP_K first. Only if that finds
+The deeper search reads the question's own ranking down to DEEP_K first: the keyword ranking, or
+a hybrid of keyword and vector search (kfaas_gaps.deep_search) when one is given. Only if that finds
 nothing does the model write up to REWRITES keyword queries from the question, for a vocabulary
 mismatch; a failed rewrite is reported and the search goes on without it.
 
@@ -213,8 +214,17 @@ def _batches(hits: list[Hit]) -> list[list[Hit]]:
     return [hits[i : i + BATCH] for i in range(0, len(hits), BATCH)]
 
 
-def diagnose(question: str, retrieved: list[Hit], search: Search, fetch: Fetch, client: Chat) -> Diagnosis:
-    """The cause of one failed question, with the checks that decided it."""
+def diagnose(
+    question: str,
+    retrieved: list[Hit],
+    search: Search,
+    fetch: Fetch,
+    client: Chat,
+    deep: Search | None = None,
+    deep_k: int = DEEP_K,
+) -> Diagnosis:
+    """The cause of one failed question, with the checks that decided it. `deep` is the deeper
+    search (kfaas_gaps.deep_search.HybridSearch); without one, the keyword ranking is read."""
     diagnosis = Diagnosis(cause="missing_knowledge")
     retrieved_keys = {_key(h) for h in retrieved}
     retrieved_ids = {h.doc_id for h in retrieved}
@@ -244,7 +254,7 @@ def diagnose(question: str, retrieved: list[Hit], search: Search, fetch: Fetch, 
         if look(batch, "retrieved"):
             return diagnosis
     seen = set(retrieved_keys)
-    for batch in _batches(_new_hits([(question, DEEP_K)], seen, search)):
+    for batch in _batches(_new_hits([(question, deep_k)], seen, deep or search)):
         if look(batch, "deeper"):
             return diagnosis
     queries, problems = rewrite_queries(question, client)

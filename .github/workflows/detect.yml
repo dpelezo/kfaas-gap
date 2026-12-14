@@ -33,6 +33,18 @@ on:
       token_budget:
         description: "Token budget for the detector (1,000,000 to 10,000,000)"
         default: "8000000"
+      vectors_run_id:
+        description: "Run of the vectors workflow for the deeper search (empty: keyword only)"
+        default: "49050926700"
+      reranker:
+        description: "fastembed cross-encoder that orders the deeper search's pool (empty: none)"
+        default: ""
+      pool:
+        description: "Candidates from each of keyword and vector search (10 to 200)"
+        default: "40"
+      deep_k:
+        description: "Deeper documents read per failed question (10 to 100)"
+        default: "40"
 
 permissions:
   contents: read
@@ -59,6 +71,10 @@ jobs:
       AGENT_RUN: ${{ inputs.agent_run_id }}
       EVALUATE_RUN: ${{ inputs.evaluate_run_id }}
       BUDGET: ${{ inputs.token_budget }}
+      VECTORS_RUN: ${{ inputs.vectors_run_id }}
+      RERANKER: ${{ inputs.reranker }}
+      POOL: ${{ inputs.pool }}
+      DEEP_K: ${{ inputs.deep_k }}
     steps:
       - name: Check inputs
         run: |
@@ -70,6 +86,18 @@ jobs:
           budget = os.environ["BUDGET"]
           if not (budget.isdigit() and 1_000_000 <= int(budget) <= 10_000_000):
               raise SystemExit(f"token_budget must be a whole number from 1,000,000 to 10,000,000, got {budget!r}")
+          vectors, reranker = os.environ["VECTORS_RUN"], os.environ["RERANKER"]
+          if vectors and not vectors.isdigit():
+              raise SystemExit(f"vectors_run_id must be a run number or empty, got {vectors!r}")
+          if reranker and not vectors:
+              raise SystemExit("a reranker needs vectors_run_id")
+          import re
+          if reranker and not re.fullmatch(r"[\w.-]+/[\w.-]+", reranker):
+              raise SystemExit(f"not a model name: {reranker!r}")
+          for name, low, high in (("POOL", 10, 200), ("DEEP_K", 10, 100)):
+              value = os.environ[name]
+              if not (value.isdigit() and low <= int(value) <= high):
+                  raise SystemExit(f"{name.lower()} must be a whole number from {low} to {high}, got {value!r}")
           EOF
       - name: Check both runs are successful runs of the right workflows
         env:
@@ -141,9 +169,14 @@ jobs:
     name: run the gap detector (system side)
     needs: failures
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 240
     env:
       PYTHONPATH: src
+      FASTEMBED_CACHE_PATH: /home/runner/.cache/fastembed
+      VECTORS_RUN: ${{ inputs.vectors_run_id }}
+      RERANKER: ${{ inputs.reranker }}
+      POOL: ${{ inputs.pool }}
+      DEEP_K: ${{ inputs.deep_k }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -153,7 +186,13 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
       - name: Install (fails if uv.lock is out of date)
-        run: uv sync --locked --python 3.12
+        run: uv sync --locked --all-extras --python 3.12
+      - name: Cache the embedding model
+        if: inputs.vectors_run_id != ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /home/runner/.cache/fastembed
+          key: fastembed-bge-small-en-v1.5
       - name: Fetch the benchmark at the pinned commit (no checkout of its files)
         run: |
           git init -q bench-src
@@ -184,6 +223,14 @@ jobs:
         with:
           name: failed-ids
           path: failed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.vectors_run_id != ''
+        with:
+          pattern: vectors-shard-*
+          merge-multiple: true
+          path: vectors
+          run-id: ${{ inputs.vectors_run_id }}
+          github-token: ${{ github.token }}
       - name: Check the corpus and index are the ones the agent used
         run: |
           python3 - <<'EOF'
@@ -205,7 +252,14 @@ jobs:
           LLM_EXTRA_BODY: ${{ vars.LLM_EXTRA_BODY }}
         run: |
           test -n "$LLM_MODEL" || { echo "set the LLM_MODEL repository variable"; exit 1; }
-          uv run python -m bench.system.detect run/traces.jsonl failed/failed_ids.json data/keyword.sqlite detector > /dev/null || status=$?
+          deeper=()
+          if [ -n "$VECTORS_RUN" ]; then
+            corpus="$(python3 -c 'import json; print(json.load(open("data/corpus.jsonl.manifest.json"))["corpus_sha256"])')"
+            deeper=(--vectors vectors --corpus-sha256 "$corpus" --pool "$POOL")
+            if [ -n "$RERANKER" ]; then deeper+=(--reranker "$RERANKER"); fi
+          fi
+          uv run python -m bench.system.detect run/traces.jsonl failed/failed_ids.json data/keyword.sqlite detector \
+            --deep-k "$DEEP_K" "${deeper[@]}" > /dev/null || status=$?
           echo "=== BEGIN detector/summary.json"
           cat detector/summary.json
           echo  # the file may not end with a newline

@@ -183,6 +183,16 @@ class KeywordIndex:
         ).fetchall()
         return [Hit(*r[:5], score=-r[5]) for r in rows]
 
+    def hit(self, doc_id: str, path: str, score: float = 0.0) -> Hit:
+        """A file's stored fields as a Hit, for results found by another search (vectors)."""
+        row = self._con.execute(
+            "SELECT doc_id, source, path, date, title FROM doc_store WHERE doc_id = ? AND path = ?",
+            (doc_id, path),
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"no document with id {doc_id} at {path}")
+        return Hit(*row, score=score)
+
     def paths(self, doc_id: str) -> list[str]:
         """Every file with this document ID (a few IDs belong to more than one file)."""
         rows = self._con.execute("SELECT path FROM doc_store WHERE doc_id = ? ORDER BY path", (doc_id,))
