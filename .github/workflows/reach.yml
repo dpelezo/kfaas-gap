@@ -13,8 +13,10 @@ on:
         description: "Run of the vectors workflow whose shards are searched"
         default: "49050926700"
       rerankers:
+        # empty by default: GitHub replaces an empty dispatch input with the default, so a
+        # non-empty default could never be turned off (run 49389799298 reranked by mistake)
         description: "fastembed cross-encoders to measure, comma-separated (empty for none)"
-        default: "Xenova/ms-marco-MiniLM-L-12-v2"
+        default: ""
       pool:
         description: "Candidates reranked: keyword top N plus vector top N (10 to 200)"
         default: "50"

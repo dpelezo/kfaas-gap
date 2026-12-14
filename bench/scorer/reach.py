@@ -14,6 +14,10 @@ kfaas_gaps.vector_index). The question is embedded with and without BGE's retrie
 A keyword rank is a document's first hit position. A vector rank orders documents by their best
 chunk. A reranked rank orders the pool (keyword top N, then vector top N, without repeats) by
 each document's best window; a gold document outside the pool has no reranked rank.
+
+`pool_sizes` reports, for each N in POOL_SIZES, how many questions have every gold document and
+how many have at least one in the pool, and the pool's mean size in documents. A document can
+have more than one file, so a detector reading the whole pool checks at least that many files.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from kfaas_gaps.vector_index import BGE_PREFIX, Found, VectorIndex
 
 BUCKETS = ((10, "1-10"), (40, "11-40"), (100, "41-100"), (200, "101-200"))
 DEPTH = 200
+POOL_SIZES = (25, 50, 100, 150, 200)  # keyword top N + vector top N, as the detector reads them
 
 
 def bucket(rank: int | None) -> str:
@@ -180,6 +185,14 @@ def main(
             g <= set(p) for g, p in zip(gold, pools, strict=True)
         ),
     }
+    result["pool_sizes"] = {}
+    for n in POOL_SIZES:
+        sized = [set(pool(k, v, n)) for k, v in zip(keyword, prefixed, strict=True)]
+        result["pool_sizes"][str(n)] = {
+            "every_gold_document": sum(g <= p for g, p in zip(gold, sized, strict=True)),
+            "at_least_one_gold_document": sum(bool(g & p) for g, p in zip(gold, sized, strict=True)),
+            "mean_documents": round(sum(len(p) for p in sized) / len(sized), 1) if sized else 0.0,
+        }
     for name, load in (scorers or {}).items():
         if texts_of is None:
             raise SystemExit("reranking needs the keyword index for document text")
