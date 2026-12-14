@@ -14,7 +14,7 @@ Both runs diagnose the same failures: agent run [49186609528](https://github.com
 Breakdowns: runs [49345026222](https://github.com/dpelezo/kfaas-gap/actions/runs/49345026222) (keyword) and [49345048440](https://github.com/dpelezo/kfaas-gap/actions/runs/49345048440) (hybrid).
 
 - Right in both: 10. Gained: 13. Lost: 4. Wrong in both: 40.
-- The 4 lost: two retrieval failures where the hybrid run showed every gold document and the checker cited none (`q_2a827f2017ee`, `q_dc9889ef40ad`); one where it cited them all as partial and never judged them enough (`q_4f5f78989c7d`); one called model after citing some gold among the retrieved documents (`q_62d8ee14e9da`). Each is a checker judgment on a different set of deeper documents; with one run per condition, the change's effect can't be separated from run-to-run variation for these four.
+- The 4 lost: two retrieval failures where the hybrid run showed every gold document and the checker cited none (`q_2a827f2017ee`, `q_dc9889ef40ad`); one where it cited every gold document (as evidence or partial) and still never judged them enough (`q_4f5f78989c7d`); one called model after citing some gold among the retrieved documents (`q_62d8ee14e9da`). Each is a checker judgment on a different set of deeper documents; with one run per condition, the change's effect can't be separated from run-to-run variation for these four.
 
 Where the gold documents got to in the hybrid run, by true and detector cause:
 
@@ -28,11 +28,14 @@ Where the gold documents got to in the hybrid run, by true and detector cause:
 
 ## What the misses say
 
-1. **Called model while some gold was still missing (11).** In 11 of the 13 retrieval failures called model, the checker cited some gold documents among those the agent retrieved and judged them enough, so it stopped. These are questions with several gold documents (project_related, completeness, constrained), where the agent missed 1 to 8 of them. The checker accepts part of the answer as the whole answer.
-2. **Gold never reached (17).** All 17 checked 10 or 11 deeper batches without being shown any gold document. This is reach: better search, not a better checker.
-3. **Gold shown, judged not enough (11).** 8 retrieval failures and 3 model failures where the checker saw every gold document (or some) and cited none. The checker is too strict here, or saw too little of each document (800 words for deeper ones).
+The hybrid run has 44 misses (67 less 23 right):
 
-So the checker is wrong in both directions (too lenient on completeness, too strict on what it sees), and reach accounts for 17.
+1. **Called model while some gold was still missing (11).** In 11 of the 13 retrieval failures called model, the checker cited some gold documents among those the agent retrieved and judged them enough, so it stopped. These are questions with several gold documents (project_related, completeness, constrained), where the agent missed 1 to 8 of them. The checker accepts part of the answer as the whole answer.
+2. **Gold never reached (19).** 17 called missing knowledge checked 10 or 11 deeper batches without being shown any gold document. 2 more were called model on retrieved documents that aren't gold, so the deeper search never ran. This is reach (and, for the 2, a lenient checker): better search, not a better checker alone.
+3. **Gold shown, judged not enough (11).** 8 retrieval failures and 3 model failures where the checker saw every gold document (or some) and cited none. The checker is too strict here, or saw too little of each document (800 words for deeper ones).
+4. **Gold cited, still judged not enough (3).** Retrieval failures called missing knowledge where the checker cited some (2) or all (1) gold documents, as evidence or partial, across batches, but never said the facts were complete.
+
+11 + 19 + 11 + 3 = 44. So the checker is wrong in both directions (too lenient on completeness, too strict on what it sees), and reach accounts for 19.
 
 ## Rerankers (free, reach only)
 
@@ -47,6 +50,8 @@ So the checker is wrong in both directions (too lenient on completeness, too str
 bge-reranker-base ([49205077801](https://github.com/dpelezo/kfaas-gap/actions/runs/49205077801)) was cancelled at the 300-minute limit without a result. Neither finished reranker beat taking the better of the two searches, and the detector reads the whole pool, so the T1 run used no reranker.
 
 ## Caveats
+
+- The detector diagnosed 68 questions (every one the evaluator judged wrong); the scorer leaves out 1 of them (High Level or disputed), so each run's `by_cause` in the summary file adds to 68 while T1 and its confusion table use 67 (`details_not_scored: 1` in the breakdown).
 
 - One run per condition, on tuning. Held-out is run once, later.
 - The true cause "retrieval" means at least one gold document wasn't retrieved. For a question with several gold documents, some answers may need fewer than all of them, so some "called model" misses could be the rule's strictness rather than the checker's.
