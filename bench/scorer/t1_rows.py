@@ -5,7 +5,11 @@
 CAUSES_JSONL is bench.scorer.causes's output (the true causes); DETECTOR_DETAILS_JSONL is the
 detector's details.jsonl (the batches it checked, by document ID). For every failed question it
 writes the true cause, the detector's cause, and where the gold documents were in the detector's
-search: never shown to its checker, shown in some batch but not cited, or cited.
+search: how many were shown to its checker and how many it cited (as evidence or partial).
+
+The detector diagnoses every question the evaluator judged wrong; causes.py leaves out a few
+(High Level, disputed), so details may hold more IDs than the failed questions. Those extras are
+counted, not refused.
 
 The output names questions by their opaque IDs and counts gold documents; it never lists gold
 document IDs, so it can go in a public log. A gold ID counts as shown if any file with that ID
@@ -25,19 +29,33 @@ def _jsonl(path: str) -> list[dict]:
         return [json.loads(line) for line in fh if line.strip()]
 
 
-def where_gold(gold: set[str], checks: list[dict]) -> str:
-    """Where the gold documents got to: "cited", "shown" (to the checker, not cited) or "never shown"."""
+def gold_counts(gold: set[str], checks: list[dict]) -> tuple[int, int]:
+    """How many gold documents the checker was shown, and how many it cited (evidence or partial)."""
     shown = {d for c in checks for d in c["doc_ids"]}
     cited = {d for c in checks for d in c["evidence"] + c["partial"]}
-    if gold and gold <= cited:
-        return "cited"
-    if gold & shown:
-        return "shown" if gold <= shown else "partly shown"
-    return "never shown"
+    return len(gold & shown), len(gold & cited & shown)
+
+
+def where_gold(gold: set[str], checks: list[dict]) -> str:
+    """One label: no gold, never shown, or shown (partly or all) with none, some or all cited."""
+    if not gold:
+        return "no gold"
+    shown, cited = gold_counts(gold, checks)
+    if shown == 0:
+        return "never shown"
+    if cited == len(gold):
+        return "all cited"
+    if cited:
+        return "some cited"
+    return "all shown, none cited" if shown == len(gold) else "partly shown, none cited"
 
 
 def rows(questions: list[dict], causes: list[dict], details: list[dict]) -> list[dict]:
-    gold_of = {q["question_id"]: set(q.get("expected_doc_ids") or []) for q in questions}
+    gold_of = {}
+    for q in questions:
+        if "expected_doc_ids" not in q:
+            raise SystemExit(f"question {q.get('question_id')} has no expected_doc_ids")
+        gold_of[q["question_id"]] = set(q["expected_doc_ids"] or [])
     detail_of: dict[str, dict] = {}
     for d in details:
         if d["id"] in detail_of:
@@ -52,6 +70,7 @@ def rows(questions: list[dict], causes: list[dict], details: list[dict]) -> list
             raise SystemExit(f"the detector has no details for failed question {c['id']}")
         gold = gold_of[c["question_id"]]
         checks = d["checks"]
+        shown, cited = gold_counts(gold, checks)
         answered = next((ch for ch in checks if ch["contains_answer"]), None)
         out.append(
             {
@@ -62,6 +81,8 @@ def rows(questions: list[dict], causes: list[dict], details: list[dict]) -> list
                 "agree": c["cause"] == d["cause"],
                 "gold_documents": len(gold),
                 "gold_not_retrieved": c["gold_not_retrieved"],
+                "gold_shown": shown,
+                "gold_cited": cited,
                 "gold": where_gold(gold, checks),
                 "batches": {
                     "retrieved": sum(ch["stage"] == "retrieved" for ch in checks),
@@ -75,15 +96,18 @@ def rows(questions: list[dict], causes: list[dict], details: list[dict]) -> list
     return out
 
 
-def summary(table: list[dict]) -> dict:
+def summary(table: list[dict], extra_details: int = 0) -> dict:
     by: Counter = Counter((r["true_cause"], r["detector_cause"], r["gold"]) for r in table)
     return {
         "failed": len(table),
         "agree": sum(r["agree"] for r in table),
         "by_cause_and_gold": {f"{t} -> {p}, gold {g}": n for (t, p, g), n in sorted(by.items())},
-        "answered_with_no_gold_cited": sum(
-            r["answered_at"] is not None and r["evidence_gold"] == 0 for r in table
+        # answered, with gold to cite, but the final evidence held none of it
+        "answered_without_gold_evidence": sum(
+            r["answered_at"] is not None and r["gold_documents"] > 0 and r["evidence_gold"] == 0
+            for r in table
         ),
+        "details_not_scored": extra_details,
     }
 
 
@@ -94,8 +118,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("details")
     parser.add_argument("out")
     args = parser.parse_args(argv)
-    table = rows(_jsonl(args.questions), _jsonl(args.causes), _jsonl(args.details))
-    result = {"summary": summary(table), "rows": table}
+    causes, details = _jsonl(args.causes), _jsonl(args.details)
+    table = rows(_jsonl(args.questions), causes, details)
+    extra = len({d["id"] for d in details} - {r["id"] for r in table})
+    result = {"summary": summary(table, extra), "rows": table}
     with open(args.out + ".tmp", "w", encoding="utf-8") as fh:
         json.dump(result, fh, indent=1)
     os.replace(args.out + ".tmp", args.out)

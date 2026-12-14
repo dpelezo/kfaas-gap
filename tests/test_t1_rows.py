@@ -65,21 +65,24 @@ DETAILS = [
 
 
 def test_where_the_gold_documents_got_to():
-    assert where_gold({"g"}, [_check("deeper", ["g"], True, ["g"])]) == "cited"
-    assert where_gold({"g"}, [_check("deeper", ["g"], partial=["g"])]) == "cited"
-    assert where_gold({"g", "h"}, [_check("deeper", ["g", "h"], True, ["g"])]) == "shown"
-    assert where_gold({"g", "h"}, [_check("deeper", ["g"])]) == "partly shown"
+    assert where_gold({"g"}, [_check("deeper", ["g"], True, ["g"])]) == "all cited"
+    assert where_gold({"g"}, [_check("deeper", ["g"], partial=["g"])]) == "all cited"
+    assert where_gold({"g", "h"}, [_check("deeper", ["g", "h"], True, ["g"])]) == "some cited"
+    assert where_gold({"g", "h"}, [_check("deeper", ["g"], True, ["g"])]) == "some cited"
+    assert where_gold({"g", "h"}, [_check("deeper", ["g", "h"])]) == "all shown, none cited"
+    assert where_gold({"g", "h"}, [_check("deeper", ["g"])]) == "partly shown, none cited"
     assert where_gold({"g"}, [_check("deeper", ["x"])]) == "never shown"
-    assert where_gold(set(), [_check("deeper", ["x"])]) == "never shown"
+    assert where_gold(set(), [_check("deeper", ["x"])]) == "no gold"
 
 
 def test_one_row_per_failed_question():
     table = rows(QUESTIONS, CAUSES, DETAILS)
     assert [r["id"] for r in table] == ["q_a", "q_b", "q_c"]  # q_d didn't fail
     a, b, c = table
-    assert (a["agree"], a["gold"], a["answered_at"], a["evidence_gold"]) == (True, "cited", "deeper", 1)
+    assert (a["agree"], a["gold"], a["answered_at"], a["evidence_gold"]) == (True, "all cited", "deeper", 1)
+    assert (b["gold_shown"], b["gold_cited"]) == (1, 0)
     assert a["batches"] == {"retrieved": 1, "deeper": 1}
-    assert (b["agree"], b["gold"], b["answered_at"]) == (False, "partly shown", None)
+    assert (b["agree"], b["gold"], b["answered_at"]) == (False, "partly shown, none cited", None)
     assert (c["detector_cause"], c["gold"], c["evidence_gold"], c["evidence_other"]) == (
         "model",
         "never shown",
@@ -89,8 +92,49 @@ def test_one_row_per_failed_question():
     s = summary(table)
     assert s["failed"] == 3
     assert s["agree"] == 1
-    assert s["by_cause_and_gold"]["retrieval -> missing_knowledge, gold partly shown"] == 1
-    assert s["answered_with_no_gold_cited"] == 1
+    assert s["by_cause_and_gold"]["retrieval -> missing_knowledge, gold partly shown, none cited"] == 1
+    assert s["answered_without_gold_evidence"] == 1
+
+
+def test_a_gold_document_cited_as_partial_is_cited_but_not_evidence():
+    d = {
+        "id": "q_c",
+        "cause": "model",
+        "evidence": ["x"],
+        "checks": [_check("retrieved", ["x", "g4"], True, ["x"], ["g4"])],
+    }
+    (row,) = rows(QUESTIONS, CAUSES[2:3], [d])
+    assert (row["gold"], row["gold_cited"], row["evidence_gold"]) == ("all cited", 1, 0)
+    assert summary([row])["answered_without_gold_evidence"] == 1
+
+
+def test_a_question_with_no_gold_is_labelled_and_not_counted_as_missing_gold():
+    qs = [{"question_id": "qst_9", "expected_doc_ids": []}]
+    cs = [
+        {
+            "question_id": "qst_9",
+            "id": "q_z",
+            "question_type": "info_not_found",
+            "cause": "missing_knowledge",
+            "gold_not_retrieved": 0,
+        }
+    ]
+    ds = [
+        {
+            "id": "q_z",
+            "cause": "model",
+            "evidence": ["x"],
+            "checks": [_check("retrieved", ["x"], True, ["x"])],
+        }
+    ]
+    (row,) = rows(qs, cs, ds)
+    assert row["gold"] == "no gold"
+    assert summary([row])["answered_without_gold_evidence"] == 0
+
+
+def test_a_question_without_the_gold_field_is_refused():
+    with pytest.raises(SystemExit, match="qst_1 has no expected_doc_ids"):
+        rows([{"question_id": "qst_1"}], CAUSES[:1], DETAILS[:1])
 
 
 def test_no_gold_ids_in_the_output(tmp_path):
@@ -100,6 +144,7 @@ def test_no_gold_ids_in_the_output(tmp_path):
     main([str(tmp_path / "q.jsonl"), str(tmp_path / "c.jsonl"), str(tmp_path / "d.jsonl"), str(out)])
     text = out.read_text()
     assert json.loads(text)["summary"]["failed"] == 3
+    assert json.loads(text)["summary"]["details_not_scored"] == 0
     assert not any(g in text for g in ("g1", "g2", "g3", "g4"))
 
 
@@ -125,3 +170,12 @@ def test_the_workflow_checks_the_run_id():
     env = {"DETECT_RUN": "49222543898 && x", "GH_TOKEN": "fake-token", "REPO": "o/r", "PATH": ""}
     result = subprocess.run([sys.executable, "-I", "-c", script], env=env, capture_output=True, text=True)
     assert "must be a run number" in result.stderr
+
+
+def test_details_for_questions_the_scorer_left_out_are_counted(tmp_path):
+    extra = {"id": "q_x", "cause": "model", "evidence": [], "checks": []}
+    for name, data in (("q", QUESTIONS), ("c", CAUSES), ("d", [*DETAILS, extra])):
+        (tmp_path / f"{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in data))
+    out = tmp_path / "out.json"
+    main([str(tmp_path / "q.jsonl"), str(tmp_path / "c.jsonl"), str(tmp_path / "d.jsonl"), str(out)])
+    assert json.loads(out.read_text())["summary"]["details_not_scored"] == 1
