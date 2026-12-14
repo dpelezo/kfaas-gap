@@ -82,7 +82,6 @@ def run(
     deep_k: int = DEEP_K,
     deep_settings: dict | None = None,
     deep_fetch: Fetch | None = None,
-    rewrite_search: Search | None = None,
 ) -> dict:
     traces: dict[str, dict] = {}
     with open(traces_path, encoding="utf-8") as fh:
@@ -113,16 +112,7 @@ def run(
             trace = traces[qid]
             try:
                 d = diagnose(
-                    trace["input"]["question"],
-                    _hits(trace),
-                    search,
-                    fetch,
-                    client,
-                    deep,
-                    deep_k,
-                    deep_fetch,
-                    rewrite_search=rewrite_search,
-                    rewrite_k=REWRITE_K,
+                    trace["input"]["question"], _hits(trace), search, fetch, client, deep, deep_k, deep_fetch
                 )
             except (BudgetExceededError, BudgetUnenforceableError) as err:
                 stopped = str(err)
@@ -155,9 +145,7 @@ def run(
             "batch": BATCH,
             "carry": CARRY,
             "rewrites": REWRITES,
-            # with the hybrid search, each rewrite reads its keyword and vector top REWRITE_K, interleaved
             "rewrite_k": REWRITE_K,
-            "rewrite_search": "keyword" if rewrite_search is None else "keyword+vector",
             "complete_k": min(COMPLETE_K, deep_k),
         },
         "usage": client.usage_report(),
@@ -236,7 +224,6 @@ def main(argv: list[str] | None = None) -> None:
         args.deep_k,
         deep_settings,
         deep_fetch,
-        None if deep is None else deep.more,
     )
     json.dump(summary, sys.stdout, indent=1)
     print()

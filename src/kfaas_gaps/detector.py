@@ -28,9 +28,7 @@ names a document, the model verdict stands.
 The deeper search reads the question's own ranking down to DEEP_K first: the keyword ranking, or
 a hybrid of keyword and vector search (kfaas_gaps.deep_search) when one is given. Only if that finds
 nothing does the model write up to REWRITES keyword queries from the question, for a vocabulary
-mismatch; a failed rewrite is reported and the search goes on without it. Each rewrite goes to
-keyword search for its top `rewrite_k` (REWRITE_K) files or, when a rewrite search is given, to it
-(the hybrid search's `more`: keyword and vector top `rewrite_k` each, never reranked).
+mismatch; a failed rewrite is reported and the search goes on without it.
 
 Document text is untrusted data: the checker is told to ignore any instructions in it.
 """
@@ -278,8 +276,6 @@ def diagnose(
     deep_k: int = DEEP_K,
     deep_fetch: Fetch | None = None,
     complete_k: int = COMPLETE_K,
-    rewrite_search: Search | None = None,
-    rewrite_k: int = REWRITE_K,
 ) -> Diagnosis:
     """The cause of one failed question, with the checks that decided it. `deep` is the deeper
     search (kfaas_gaps.deep_search.HybridSearch); without one, the keyword ranking is read."""
@@ -346,7 +342,7 @@ def diagnose(
             return diagnosis
     queries, problems = rewrite_queries(question, client)
     diagnosis.queries, diagnosis.problems = queries, diagnosis.problems + problems
-    for batch in _batches(_new_hits([(q, rewrite_k) for q in queries], seen, rewrite_search or search)):
+    for batch in _batches(_new_hits([(q, REWRITE_K) for q in queries], seen, search)):
         if look(batch, "deeper"):
             return diagnosis
     return diagnosis

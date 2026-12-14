@@ -77,52 +77,10 @@ def test_a_vector_match_is_shown_from_just_before_its_best_chunk(tmp_path):
     deep = HybridSearch(
         keyword, VectorIndex.load(str(vec), CORPUS, MODEL), lambda t: np.array([[1.0, 0.0]] * len(t))
     )
-    deep("anything", 5)
+    assert deep.fetch("long", "p/long.json").startswith("T\nw0")  # before any search: from the start
+    deep.candidates("anything")
     shown = deep.fetch("long", "p/long.json")
     assert shown.startswith("T\n(from word 501 of 1000) w500 ")
-
-
-def test_excerpts_are_kept_for_the_question_and_a_rewrite_shows_new_files_from_its_match(tmp_path):
-    body = " ".join(f"w{i}" for i in range(1000))
-    docs = [
-        {"doc_id": d, "source": "s", "path": f"p/{d}.json", "date": "", "title": d.upper(), "text": body}
-        for d in ("long", "late")
-    ]
-    corpus = tmp_path / "corpus.jsonl"
-    corpus.write_text("".join(json.dumps(d) + "\n" for d in docs))
-    build(str(corpus), str(tmp_path / "k.sqlite"))
-    vec = tmp_path / "vec"
-    vec.mkdir()
-    # long matches the question at word 600, and the rewrite at word 300; late matches only the rewrite
-    _shard(
-        vec,
-        0,
-        [[1, 0], [0.6, 0.8], [0, 1]],
-        ["long", "long", "late"],
-        shards=1,
-        paths=["p/long.json", "p/long.json", "p/late.json"],
-        first=[600, 300, 300],
-    )
-    embeds = {"question": [1.0, 0.0], "rewrite": [0.0, 1.0]}
-
-    def never(q, texts):
-        raise AssertionError("a rewrite is never reranked")
-
-    deep = HybridSearch(
-        KeywordIndex(str(tmp_path / "k.sqlite")),
-        VectorIndex.load(str(vec), CORPUS, MODEL),
-        lambda texts: np.array([embeds[t.split(": ")[-1]] for t in texts]),
-        pool=1,
-    )
-    deep("question", 5)
-    assert deep.fetch("long", "p/long.json").startswith("LONG\n(from word 501 of 1000) ")
-    deep.reranker = never
-    assert [h.doc_id for h in deep.more("rewrite", 2)] == ["late", "long"]
-    # long keeps the excerpt it was shown with; late is shown from the rewrite's match
-    assert deep.fetch("long", "p/long.json").startswith("LONG\n(from word 501 of 1000) ")
-    assert deep.fetch("late", "p/late.json").startswith("LATE\n(from word 201 of 1000) ")
-    deep.reranker = None
-    deep("rewrite", 5)  # a new question forgets what was shown: long isn't among its results now
-    assert deep.fetch("long", "p/long.json").startswith("LONG\nw0 ")
-    with pytest.raises(ValueError, match="at least 1"):
-        deep.more("rewrite", 0)
+    deep.candidates("other")  # focus is per question
+    deep.focus.clear()
+    assert deep.fetch("long", "p/long.json").startswith("T\nw0")
