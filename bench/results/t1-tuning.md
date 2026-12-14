@@ -10,6 +10,7 @@ Both runs diagnose the same failures: agent run [49186609528](https://github.com
 | Keyword top 50 + vector top 50, no reranker, 100 read | [49222543898](https://github.com/dpelezo/kfaas-gap/actions/runs/49222543898) | 23/67 (34%; 24% to 46%) | 503 | 5,683,756 | $0.130205 |
 | The same, with the completeness check (#27) | [49347837928](https://github.com/dpelezo/kfaas-gap/actions/runs/49347837928) | 34/67 (51%; 39% to 62%) | 531 | 6,379,860 | $0.147391 |
 | The same, with keyword passage focus (#29, reverted in #30) | [49385623804](https://github.com/dpelezo/kfaas-gap/actions/runs/49385623804) | 34/67 (51%; 39% to 62%) | 504 | 5,782,705 | $0.13108 |
+| The #27 run's code, with rewrites sent to vector search too (#33, reverted in #34) | [49405883551](https://github.com/dpelezo/kfaas-gap/actions/runs/49405883551) | 31/67 (46%; 35% to 58%) | 571 | 6,848,934 | $0.156515 |
 
 ## Per question
 
@@ -69,6 +70,14 @@ The checker sees 800 words of each deeper document, and 119 of the 231 tuning go
 
 Against the run before it (49347837928): 29 right in both, 5 gained, 5 lost, 28 wrong in both; 34/67 both times. Of the 9 targeted, 1 moved (`q_4f5f78989c7d`). The other 8 were shown the gold documents and still rejected them, so their cause is the checker's judgment, not the passage shown. The change alters the text of every deeper keyword match, so no other movement can be put down to it or to variation with one run each. 3 of the 5 losses are completeness checks that no longer found the missing facts (`q_a384f52cd1bf`, `q_a7aebf992880`, `q_e484e441a36c`), which the changed passages may have caused. With no measured gain, the owner reverted it (#30). Late keyword evidence stays a known limit.
 
+## Rewrites through vector search too (#33): a miss, reverted
+
+A free check (`reach-tuning`'s pool sizes, #32) showed deeper pools of the same two searches reach little more: from keyword and vector top 50 to top 100, 119 to 122 of 141 tuning questions have any gold document in the pool. So #33 sent the detector's two rewritten queries to vector search as well (keyword and vector top 10 each). The expected effect, written before the run: the 18 search failures called missing knowledge with gold never shown.
+
+Against the #27 run (49347837928): 28 right in both, 3 gained, 6 lost, 30 wrong in both. Of the 18 targeted, 2 are now right: `q_3c458e6909e3` found its gold in the main deeper search, before any rewrite, and was right in the first hybrid run too; `q_f6d79d08a433` was answered from documents that aren't gold. The other 16 still never saw a gold document. 3 of the 6 losses (`q_6974b45e5a67`, `q_a384f52cd1bf`, `q_e484e441a36c`) stopped before the rewrites, which the change can't reach: run-to-run variation. The other 3 (`q_00e634cb2833`, `q_54be29b21c49`, `q_dc9889ef40ad`) reached the rewrites; one run can't separate the change from variation there. With no measured gain, the owner reverted it (#34).
+
+About 16 to 18 search failures have never been shown a gold document by any search tried: keyword and vector top 50, pools up to 200, and rewrites through both searches.
+
 ## Rerankers (free, reach only)
 
 `reach-tuning.json`, on all 141 tuning questions with gold documents. The pool is keyword top 50 plus vector top 50; it holds every gold document for 107/141 (76%; 68% to 82%).
@@ -85,6 +94,6 @@ bge-reranker-base ([49205077801](https://github.com/dpelezo/kfaas-gap/actions/ru
 
 - The detector diagnosed 68 questions (all three runs) (every one the evaluator judged wrong); the scorer leaves out 1 of them (High Level or disputed), so each run's `by_cause` in the summary file adds to 68 while T1 and its confusion table use 67 (`details_not_scored: 1` in the breakdown).
 
-- One run per condition, on tuning. Held-out is run once, later. The 5 gains and 1 loss not caused by the check show the size of run-to-run variation: about ±5 questions.
+- One run per condition, on tuning. Held-out is run once, later. Movements a change can't reach show run-to-run variation of about ±5 questions, as large as the effects measured since #27.
 - The true cause "retrieval" means at least one gold document wasn't retrieved. For a question with several gold documents, some answers may need fewer than all of them, so some "called model" misses could be the rule's strictness rather than the checker's.
 - The judge (Haiku 5.5) agreed with the owner on 46/50 in T0, so some failures may not be failures to a human.
