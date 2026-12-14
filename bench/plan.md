@@ -102,7 +102,7 @@ These turn the plan's words into rules code can apply. They are scorer-side: the
 | T0 | baseline answers on ~50 tuning questions, owner's hand labels, four candidate judges | Done: all four over the floor and tied; judge is Claude Haiku 5.5 (46/50, 92%; 95% CI 81% to 97%), the cheapest of the tied. See `bench/results/t0.md` |
 | T6 | corpus, duplicate finder | Done: FAIL 0/20 |
 | T7 | every step's timing | Collecting (corpus, keyword index, duplicates, vectors so far) |
-| T1, T2 | baseline agent run, evaluator, detector | Not run |
+| T1, T2 | baseline agent run, evaluator, detector | T2 on tuning: 60/67 failures were retrieval (90%; 95% CI 80% to 95%), prediction held (`bench/results/t2-tuning.md`). Held-out reading and T1 (needs the detector) not run |
 | T3 | vectors (CI), detector | Not run |
 | T4 | baseline agent run, verifier | Not run |
 | T5 | baseline agent run, detector | Not run |
