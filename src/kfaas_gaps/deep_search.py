@@ -32,10 +32,6 @@ LEAD_WORDS = 100  # words shown before a vector match's best chunk
 Embed = Callable[[list[str]], np.ndarray]
 
 
-def _key(hit: Hit) -> tuple[str, str]:
-    return hit.doc_id, hit.path
-
-
 def interleave(*rankings: list[Hit]) -> list[Hit]:
     """Round-robin over the rankings, without repeating a file."""
     out: list[Hit] = []
@@ -68,64 +64,37 @@ class HybridSearch:
             reranker,
             pool,
         )
-        # where each file of the latest query's results is best matched (word index), and where
-        # each file the checker has been shown for this question was shown from
-        self.focus: dict[tuple[str, str], int] = {}
-        self.shown: dict[tuple[str, str], int] = {}
+        self.focus: dict[tuple[str, str], int] = {}  # file -> where its best vector chunk starts
 
-    def candidates(self, question: str, depth: int | None = None) -> list[Hit]:
-        """Keyword top `depth` (default: the pool) and vector top `depth`, interleaved. Records
-        where each vector result is best matched, for this query only."""
-        depth = self.pool if depth is None else depth
-        self.focus = {}
-        kw = self.keyword.search(question, depth)
-        (found,) = self.vectors.search_many(self.embed([BGE_PREFIX + question]), depth, by="file")
+    def candidates(self, question: str) -> list[Hit]:
+        self.focus = {}  # this question's matches only
+        kw = self.keyword.search(question, self.pool)
+        (found,) = self.vectors.search_many(self.embed([BGE_PREFIX + question]), self.pool, by="file")
         vec = []
         for f in found:
             vec.append(self.keyword.hit(f.doc_id, f.path, f.score))
-            self.focus[(f.doc_id, f.path)] = max(f.first_word, 0)
+            if f.first_word > 0:
+                self.focus[(f.doc_id, f.path)] = f.first_word
         return interleave(kw, vec)
 
-    def _text(self, doc_id: str, path: str, first: int) -> str:
+    def fetch(self, doc_id: str, path: str) -> str:
+        """A file's text for the checker: from LEAD_WORDS before its best vector chunk, if any."""
         title, body = self.keyword.fields(doc_id, path)
-        start = first - LEAD_WORDS
+        start = self.focus.get((doc_id, path), 0) - LEAD_WORDS
         if start <= 0:
             return f"{title}\n{body}"
         words = body.split()
         return f"{title}\n(from word {start + 1} of {len(words)}) " + " ".join(words[start:])
 
-    def fetch(self, doc_id: str, path: str) -> str:
-        """A file's text for the checker: from LEAD_WORDS before its best vector chunk under the
-        query that found it. A file keeps the excerpt it was first shown with for the question,
-        so a carried file reads the same after a rewrite."""
-        key = (doc_id, path)
-        if key not in self.shown:
-            self.shown[key] = self.focus.get(key, 0)
-        return self._text(doc_id, path, self.shown[key])
-
     def __call__(self, question: str, k: int) -> list[Hit]:
-        """The question's top k files (reranked, if there is a reranker). Starts a new question:
-        excerpts shown for an earlier one are forgotten."""
         if k < 1:
             raise ValueError(f"k must be at least 1, got {k}")
-        self.shown = {}
         hits = self.candidates(question)
         if self.reranker is None:
             return hits[:k]
         ordered = rerank(
             question,
-            [
-                (str(i), [self._text(h.doc_id, h.path, self.focus.get(_key(h), 0))])
-                for i, h in enumerate(hits)
-            ],
+            [(str(i), [self.fetch(h.doc_id, h.path)]) for i, h in enumerate(hits)],
             self.reranker,
         )
         return [hits[int(i)] for i, _ in ordered][:k]
-
-    def more(self, query: str, per_source: int) -> list[Hit]:
-        """Another query for the same question (a rewrite): its keyword top `per_source` and vector
-        top `per_source`, interleaved, never reranked, so no keyword hit of the old rewrite path is
-        dropped. Files already shown keep their excerpt; new ones are shown from this query's match."""
-        if per_source < 1:
-            raise ValueError(f"per_source must be at least 1, got {per_source}")
-        return self.candidates(query, per_source)
