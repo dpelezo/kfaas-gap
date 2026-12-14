@@ -11,6 +11,7 @@ Both runs diagnose the same failures: agent run [49186609528](https://github.com
 | The same, with the completeness check (#27) | [49347837928](https://github.com/dpelezo/kfaas-gap/actions/runs/49347837928) | 34/67 (51%; 39% to 62%) | 531 | 6,379,860 | $0.147391 |
 | The same, with keyword passage focus (#29, reverted in #30) | [49385623804](https://github.com/dpelezo/kfaas-gap/actions/runs/49385623804) | 34/67 (51%; 39% to 62%) | 504 | 5,782,705 | $0.13108 |
 | The #27 run's code, with rewrites sent to vector search too (#33, reverted in #34) | [49405883551](https://github.com/dpelezo/kfaas-gap/actions/runs/49405883551) | 31/67 (46%; 35% to 58%) | 571 | 6,848,934 | $0.156515 |
+| The #27 run's code, with the checker told to match on meaning (#37, reverted in #38) | [49419059050](https://github.com/dpelezo/kfaas-gap/actions/runs/49419059050) | 36/67 (54%; 42% to 65%) | 489 | 5,867,600 | $0.130643 |
 
 ## Per question
 
@@ -77,6 +78,14 @@ A free check (`reach-tuning`'s pool sizes, #32) showed deeper pools of the same 
 Against the #27 run (49347837928): 28 right in both, 3 gained, 6 lost, 30 wrong in both. Of the 18 targeted, 2 are now right: `q_3c458e6909e3` found its gold in the main deeper search, before any rewrite, and was right in the first hybrid run too; `q_f6d79d08a433` was answered from documents that aren't gold. The other 16 still never saw a gold document. 3 of the 6 losses (`q_6974b45e5a67`, `q_a384f52cd1bf`, `q_e484e441a36c`) stopped before the rewrites, which the change can't reach: run-to-run variation. The other 3 (`q_00e634cb2833`, `q_54be29b21c49`, `q_dc9889ef40ad`) reached the rewrites; one run can't separate the change from variation there. With no measured gain, the owner reverted it (#34).
 
 About 16 to 18 search failures have never been shown a gold document by any search tried: keyword and vector top 50, pools up to 200, and rewrites through both searches.
+
+## Checker told to match on meaning (#37): a miss, reverted
+
+In the three runs before it, 8 to 11 failures were called missing knowledge although the checker was shown gold documents and cited none; most were semantic questions, which share few words with their documents (#36). #37 told the checker to match on meaning, not wording, without relaxing its fact and topic rules. The expected effect, written before the run: the 9 such failures in 49347837928; the risk, a lenient checker accepting documents that aren't gold.
+
+Against 49347837928: 31 right in both, 5 gained, 3 lost, 28 wrong in both. None of the 9 targeted is now right: 8 are unchanged, and `q_3f8ffa2dca86` moved from missing knowledge to model. 3 of the 5 gains (`q_7e40293ce98f`, `q_969156c5e710`, `q_f6d79d08a433`) were never shown a gold document and are now called retrieval on documents that aren't gold: the right label with the wrong evidence, the named risk. With the target unmoved, the owner reverted it (#38).
+
+The same 8 or 9 failures have resisted every checker change. 3 of them are true model failures: the agent retrieved the gold documents and still answered wrong.
 
 ## Rerankers (free, reach only)
 
