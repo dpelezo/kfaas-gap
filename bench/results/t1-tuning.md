@@ -1,6 +1,6 @@
-# T1 on the tuning split: the detector names the cause for a third of failures
+# T1 on the tuning split: the detector names the cause for half of failures
 
-**Reading: with keyword and vector deeper search, the detector named the true cause of 23 of 67 failed questions, 34% (95% CI 24% to 46%), against 14 of 67, 21% (95% CI 13% to 32%), with keyword search alone.** The intervals overlap. This is the tuning split; the pass mark (at least 70%, lower bound at least 60%) applies to held-out, which isn't run yet.
+**Reading: with keyword and vector deeper search and a completeness check on model verdicts, the detector named the true cause of 34 of 67 failed questions, 51% (95% CI 39% to 62%), against 23 of 67, 34% (95% CI 24% to 46%), without the check, and 14 of 67, 21% (95% CI 13% to 32%), with keyword search alone.** This is the tuning split; the pass mark (at least 70%, lower bound at least 60%) applies to held-out, which isn't run yet.
 
 Both runs diagnose the same failures: agent run [49186609528](https://github.com/dpelezo/kfaas-gap/actions/runs/49186609528), judged by evaluate run [49189602789](https://github.com/dpelezo/kfaas-gap/actions/runs/49189602789) (see [T2](t2-tuning.md)). The detector's model is DeepSeek V4.1 Flash. True causes come from `bench/scorer/causes.py`; the per-question breakdown from `bench/scorer/t1_rows.py`.
 
@@ -8,6 +8,7 @@ Both runs diagnose the same failures: agent run [49186609528](https://github.com
 | --- | --- | --- | --- | --- | --- |
 | Keyword top 40 | [49195600579](https://github.com/dpelezo/kfaas-gap/actions/runs/49195600579) | 14/67 (21%; 13% to 32%) | 317 | 3,677,837 | $0.081692 |
 | Keyword top 50 + vector top 50, no reranker, 100 read | [49222543898](https://github.com/dpelezo/kfaas-gap/actions/runs/49222543898) | 23/67 (34%; 24% to 46%) | 503 | 5,683,756 | $0.130205 |
+| The same, with the completeness check (#27) | [49347837928](https://github.com/dpelezo/kfaas-gap/actions/runs/49347837928) | 34/67 (51%; 39% to 62%) | 531 | 6,379,860 | $0.147391 |
 
 ## Per question
 
@@ -37,6 +38,30 @@ The hybrid run has 44 misses (67 less 23 right):
 
 11 + 19 + 11 + 3 = 44. So the checker is wrong in both directions (too lenient on completeness, too strict on what it sees), and reach accounts for 19.
 
+## The completeness check (#27)
+
+The first hybrid run called 11 retrieval failures model after citing only some gold among the retrieved documents. #27 shows the batch that said yes, as context, with the top 30 deeper documents and asks which add a needed fact the context lacks; if any, the cause is retrieval. The expected effect, written before the run: at most +11, with the 4 true model failures at risk.
+
+Against the hybrid run without it (breakdown in the run's score job), question by question: 20 right in both, 14 gained, 3 lost, 30 wrong in both.
+
+- **Gained by the check (9):** it ran and named a needed deeper document: `q_12eff55ac800`, `q_410e03c29d1b`, `q_7e4fe321ea9f`, `q_a0089f662cc7`, `q_a229bfd9ece0`, `q_a7aebf992880`, `q_b4aa1aada60e`, `q_d6b1ecafa060`, `q_e484e441a36c`.
+- **Gained otherwise (5):** the check didn't run; the checker judged the retrieved batch differently this time and the deeper search found the gold: `q_00e634cb2833`, `q_62d8ee14e9da`, `q_85d16240f985`, `q_c1463562ba8f`, `q_dc9889ef40ad`. Run-to-run variation.
+- **Lost by the check (2):** true model failures turned into retrieval: `q_48f66090ab72`, `q_bb3b363a776b`. This is the risk named before the run.
+- **Lost otherwise (1):** `q_3c458e6909e3`, gold all cited before and never shown now, with the check not run; the rewritten queries differ between runs. Run-to-run variation.
+
+So the check accounts for +9 and −2, and variation for +5 and −1. 10 of the 11 targeted questions are now right.
+
+Where the remaining 33 misses are:
+
+| True → detector | Gold never shown | Shown, none cited | Some or all cited |
+| --- | --- | --- | --- |
+| retrieval → missing knowledge | 18 | 6 | 3 |
+| model → missing knowledge | 0 | 3 | 0 |
+| model → retrieval | 0 | 0 | 2 |
+| retrieval → model | 0 | 0 | 1 |
+
+Reach (18) and a strict checker on what it is shown (9, plus 3 cited but never judged complete) are what's left.
+
 ## Rerankers (free, reach only)
 
 `reach-tuning.json`, on all 141 tuning questions with gold documents. The pool is keyword top 50 plus vector top 50; it holds every gold document for 107/141 (76%; 68% to 82%).
@@ -51,8 +76,8 @@ bge-reranker-base ([49205077801](https://github.com/dpelezo/kfaas-gap/actions/ru
 
 ## Caveats
 
-- The detector diagnosed 68 questions (every one the evaluator judged wrong); the scorer leaves out 1 of them (High Level or disputed), so each run's `by_cause` in the summary file adds to 68 while T1 and its confusion table use 67 (`details_not_scored: 1` in the breakdown).
+- The detector diagnosed 68 questions (all three runs) (every one the evaluator judged wrong); the scorer leaves out 1 of them (High Level or disputed), so each run's `by_cause` in the summary file adds to 68 while T1 and its confusion table use 67 (`details_not_scored: 1` in the breakdown).
 
-- One run per condition, on tuning. Held-out is run once, later.
+- One run per condition, on tuning. Held-out is run once, later. The 5 gains and 1 loss not caused by the check show the size of run-to-run variation: about ±5 questions.
 - The true cause "retrieval" means at least one gold document wasn't retrieved. For a question with several gold documents, some answers may need fewer than all of them, so some "called model" misses could be the rule's strictness rather than the checker's.
 - The judge (Haiku 5.5) agreed with the owner on 46/50 in T0, so some failures may not be failures to a human.
