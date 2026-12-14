@@ -165,3 +165,43 @@ def test_pool_sizes_count_every_and_any_gold_document(tmp_path):
     assert sizes["25"] == {"every_gold_document": 0, "at_least_one_gold_document": 1, "mean_documents": 26.0}
     assert sizes["50"]["every_gold_document"] == 1  # g2 is the 42nd hit
     assert sizes["200"]["mean_documents"] == 201.0  # 200 keyword documents and the one vector document
+
+
+def test_by_type_and_whether_unreached_gold_is_findable_by_its_title(tmp_path):
+    key = _key(
+        tmp_path,
+        [
+            {"question_id": "qst_1", "question": "x", "question_type": "basic", "expected_doc_ids": ["d1"]},
+            {
+                "question_id": "qst_2",
+                "question": "y",
+                "question_type": "semantic",
+                "expected_doc_ids": ["g1", "g2", "g3"],
+            },
+        ],
+    )
+    vec = tmp_path / "vec"
+    vec.mkdir()
+    _shard(vec, 0, [[1, 0]], ["v1"], shards=1)
+
+    def keyword_search(q, k):
+        if q == "title of g1":
+            return [_Hit("g1")]
+        return [_Hit("d1")]
+
+    result = main(
+        [key, str(vec), str(tmp_path / "out.json"), "--corpus-sha256", CORPUS, "--pool", "10"],
+        embedder=(lambda texts: np.array([[1.0, 0.0]] * len(texts)), MODEL),
+        keyword_search=keyword_search,
+        # g1 has two files: a blank title first, then one that finds it
+        title_of=lambda d: None if d == "g3" else (["", "title of g1"] if d == "g1" else [f"title of {d}"]),
+    )
+    assert result["by_type"] == {
+        "basic": {"questions": 1, "every": 1, "any": 1},
+        "semantic": {"questions": 1, "every": 0, "any": 0},
+    }
+    assert result["gold_documents"] == {
+        "of_questions_with_none_in_the_pool": 3,
+        "not_in_the_keyword_index": 1,
+        "found_by_their_own_title_in_keyword_top_10": 1,
+    }
