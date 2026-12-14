@@ -316,3 +316,5 @@ def test_the_checker_is_told_to_match_on_meaning_not_wording():
     system = chat.calls[0][0]["content"]
     assert "Match on meaning, not on" in system
     assert "merely on the\nsame topic" in system  # the bar on topic-only documents stays
+    assert "same specific facts the question asks for" in system
+    assert "not inferred from\noutside knowledge" in system
