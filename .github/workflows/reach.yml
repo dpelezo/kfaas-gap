@@ -1,0 +1,91 @@
+name: reach
+
+# Tuning analysis for T1, free (no paid model calls): where do the gold documents rank under
+# keyword search, under the vector index built by vectors.yml, and under the best of the two?
+# A detector's deeper search can only find what its search reaches. Scorer side: it reads the
+# answer key, and prints counts per rank bucket only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      vectors_run_id:
+        description: "Run of the vectors workflow whose shards are searched"
+        default: "49050926700"
+
+permissions:
+  contents: read
+  actions: read # to download the vector shards
+
+env:
+  BENCHMARK_REPO: https://github.com/onyx-dot-app/EnterpriseRAG-Bench
+  BENCHMARK_COMMIT: d36685e273713975ee20299bbf1ab64165575b3c
+  QUESTIONS_SHA256: f9524b9157cd43aae36b99333a124738804306ea6d07f332d49faa6d3d147905
+
+jobs:
+  reach:
+    name: where gold documents rank (tuning, scorer side)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      PYTHONPATH: src
+      FASTEMBED_CACHE_PATH: /home/runner/.cache/fastembed
+    steps:
+      - name: Check inputs
+        env:
+          RUN_ID: ${{ inputs.vectors_run_id }}
+        run: |
+          case "$RUN_ID" in ''|*[!0-9]*) echo "vectors_run_id must be a run number"; exit 1;; esac
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install (fails if uv.lock is out of date)
+        run: uv sync --locked --all-extras --python 3.12
+      - name: Cache the embedding model
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /home/runner/.cache/fastembed
+          key: fastembed-bge-small-en-v1.5
+      - name: Fetch the benchmark at the pinned commit
+        run: |
+          git init -q bench-src
+          git -C bench-src fetch -q --depth 1 "$BENCHMARK_REPO" "$BENCHMARK_COMMIT"
+          git -C bench-src update-ref --no-deref HEAD FETCH_HEAD
+          test "$(git -C bench-src rev-parse HEAD)" = "$BENCHMARK_COMMIT"
+          mkdir -p answer-key system
+          git -C bench-src show HEAD:questions.jsonl > answer-key/questions.jsonl
+          echo "$QUESTIONS_SHA256  answer-key/questions.jsonl" | sha256sum -c -
+      - name: Rebuild the split with the same key
+        env:
+          SPLIT_KEY: ${{ secrets.SPLIT_KEY }}
+        run: python3 -m bench.scorer.make_split answer-key system
+      - name: Export the corpus and build the keyword index
+        run: |
+          mkdir -p data
+          python3 -I tools/export_corpus.py bench-src data/corpus.jsonl 0 2 & p0=$!
+          python3 -I tools/export_corpus.py bench-src data/corpus.jsonl 1 2 & p1=$!
+          wait "$p0"
+          wait "$p1"
+          python3 -I tools/export_corpus.py --merge bench-src data/corpus.jsonl 2
+          rm -rf bench-src
+          uv run python -c "import sys; from kfaas_gaps.keyword_index import build; print(build(sys.argv[1], sys.argv[2]), 'documents indexed')" \
+            data/corpus.jsonl data/keyword.sqlite
+          rm data/corpus.jsonl
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: vectors-shard-*
+          merge-multiple: true
+          path: vectors
+          run-id: ${{ inputs.vectors_run_id }}
+          github-token: ${{ github.token }}
+      - name: Where the gold documents rank
+        run: |
+          ls vectors/*.f16.npy | wc -l
+          uv run python -m bench.scorer.reach answer-key vectors reach.json --split tuning --index data/keyword.sqlite > /dev/null
+          echo "=== BEGIN reach.json"
+          cat reach.json
+          echo  # the file may not end with a newline
+          echo "=== END"
