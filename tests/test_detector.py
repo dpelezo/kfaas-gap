@@ -308,3 +308,13 @@ def test_deeper_files_use_the_deeper_fetch_and_retrieved_ones_the_agents():
     )
     assert seen["d0"] == "plain"
     assert seen["d305"] == "deep"
+
+
+def test_the_checker_is_told_to_match_on_meaning_not_wording():
+    chat = FakeChat(needed=["d3"])
+    diagnose("q?", RETRIEVED, search, fetch, chat, complete_k=0)
+    system = chat.calls[0][0]["content"]
+    assert "Match on meaning, not on" in system
+    assert "merely on the\nsame topic" in system  # the bar on topic-only documents stays
+    assert "same specific facts the question asks for" in system
+    assert "not inferred from\noutside knowledge" in system
