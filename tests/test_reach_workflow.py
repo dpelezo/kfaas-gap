@@ -32,3 +32,9 @@ def test_the_inputs_are_checked(run_id, rerankers, pool, error):
         [sys.executable, "-I", "-c", _script("Check inputs")], env=env, capture_output=True, text=True
     )
     assert (result.returncode == 0) if error is None else (error in result.stderr)
+
+
+def test_no_reranker_runs_unless_one_is_named():
+    # GitHub replaces an empty dispatch input with the default, so the default must be empty
+    rerankers = TEXT[TEXT.index("      rerankers:") : TEXT.index("      pool:")]
+    assert 'default: ""' in rerankers
