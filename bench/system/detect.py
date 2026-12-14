@@ -146,7 +146,7 @@ def run(
             "carry": CARRY,
             "rewrites": REWRITES,
             "rewrite_k": REWRITE_K,
-            "complete_k": COMPLETE_K,
+            "complete_k": min(COMPLETE_K, deep_k),
         },
         "usage": client.usage_report(),
     }
