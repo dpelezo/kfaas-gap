@@ -73,7 +73,7 @@ jobs:
           rm -rf bench-src
           uv run python -c "import sys; from kfaas_gaps.keyword_index import build; print(build(sys.argv[1], sys.argv[2]), 'documents indexed')" \
             data/corpus.jsonl data/keyword.sqlite
-          rm data/corpus.jsonl
+          rm data/corpus.jsonl  # the manifest, with the sealed corpus hash, stays
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: vectors-shard-*
@@ -83,8 +83,8 @@ jobs:
           github-token: ${{ github.token }}
       - name: Where the gold documents rank
         run: |
-          ls vectors/*.f16.npy | wc -l
-          uv run python -m bench.scorer.reach answer-key vectors reach.json --split tuning --index data/keyword.sqlite > /dev/null
+          uv run python -m bench.scorer.reach answer-key vectors reach.json --split tuning --index data/keyword.sqlite \
+            --corpus-sha256 "$(python3 -c 'import json; print(json.load(open("data/corpus.jsonl.manifest.json"))["corpus_sha256"])')" > /dev/null
           echo "=== BEGIN reach.json"
           cat reach.json
           echo  # the file may not end with a newline
