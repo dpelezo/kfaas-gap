@@ -9,6 +9,7 @@ Both runs diagnose the same failures: agent run [49186609528](https://github.com
 | Keyword top 40 | [49195600579](https://github.com/dpelezo/kfaas-gap/actions/runs/49195600579) | 14/67 (21%; 13% to 32%) | 317 | 3,677,837 | $0.081692 |
 | Keyword top 50 + vector top 50, no reranker, 100 read | [49222543898](https://github.com/dpelezo/kfaas-gap/actions/runs/49222543898) | 23/67 (34%; 24% to 46%) | 503 | 5,683,756 | $0.130205 |
 | The same, with the completeness check (#27) | [49347837928](https://github.com/dpelezo/kfaas-gap/actions/runs/49347837928) | 34/67 (51%; 39% to 62%) | 531 | 6,379,860 | $0.147391 |
+| The same, with keyword passage focus (#29, reverted in #30) | [49385623804](https://github.com/dpelezo/kfaas-gap/actions/runs/49385623804) | 34/67 (51%; 39% to 62%) | 504 | 5,782,705 | $0.13108 |
 
 ## Per question
 
@@ -61,6 +62,12 @@ Where the remaining 33 misses are:
 | retrieval → model | 0 | 0 | 1 |
 
 Reach (18) and a strict checker on what it is shown (9, plus 3 cited but never judged complete) are what's left.
+
+## Keyword passage focus (#29): a miss, reverted
+
+The checker sees 800 words of each deeper document, and 119 of the 231 tuning gold documents are longer. #29 showed a file found only by keyword search from just before its 200-word passage with the most question terms, as vector matches already were. The expected effect, written before the run: the 9 search failures with gold shown and judged not enough; the risk, answers outside the chosen passage.
+
+Against the run before it (49347837928): 29 right in both, 5 gained, 5 lost, 28 wrong in both; 34/67 both times. Of the 9 targeted, 1 moved (`q_4f5f78989c7d`). The other 8 were shown the gold documents and still rejected them, so their cause is the checker's judgment, not the passage shown. The change alters the text of every deeper keyword match, so no other movement can be put down to it or to variation with one run each. 3 of the 5 losses are completeness checks that no longer found the missing facts (`q_a384f52cd1bf`, `q_a7aebf992880`, `q_e484e441a36c`), which the changed passages may have caused. With no measured gain, the owner reverted it (#30). Late keyword evidence stays a known limit.
 
 ## Rerankers (free, reach only)
 
