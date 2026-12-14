@@ -18,7 +18,7 @@ Work in progress: the first milestone proves the method on EnterpriseRAG-Bench.
 - [Phase 0](bench/results/phase0.md): corpus, split, keyword index, duplicate finder; T6 failed (0 of 20), with the reason.
 - [T0](bench/results/t0.md): the judge (Claude Haiku 5.5, 46/50 agreement with the owner; 92%, 95% CI 81% to 97%).
 - [T2 on tuning](bench/results/t2-tuning.md): 60 of 67 failures were retrieval (90%; 95% CI 80% to 95%).
-- [T1 on tuning](bench/results/t1-tuning.md): the detector named the true cause for 23 of 67 (34%; 95% CI 24% to 46%) with hybrid deeper search; rerankers measured.
+- [T1 on tuning](bench/results/t1-tuning.md): the detector named the true cause for 34 of 67 (51%; 95% CI 39% to 62%) with hybrid deeper search and a completeness check; rerankers measured.
 
 ## Benchmark data
 
