@@ -69,6 +69,8 @@ DEFAULTS = {
     "RERANKER": "",
     "POOL": "40",
     "DEEP_K": "80",
+    "MODEL": "",
+    "LIMIT": "0",
 }
 
 
@@ -88,6 +90,12 @@ DEFAULTS = {
         ({"RERANKER": "not a model"}, "not a model name"),
         ({"POOL": "9"}, "pool"),
         ({"DEEP_K": "101"}, "deep_k"),
+        ({"MODEL": "anthropic/claude-haiku-5.5"}, None),
+        ({"MODEL": "deepseek/deepseek-v4.1-flash:nitro"}, None),
+        ({"MODEL": "haiku; rm -rf /"}, "not a model name"),
+        ({"LIMIT": "5"}, None),
+        ({"LIMIT": "-1"}, "limit"),
+        ({"LIMIT": "201"}, "limit"),
     ],
 )
 def test_the_inputs_are_checked(changes, error):
@@ -151,3 +159,9 @@ def test_the_corpus_and_index_must_be_the_agents(tmp_path):
     assert "the agent used index" in _run(script, env, cwd=tmp_path).stderr
     (tmp_path / "data/corpus.jsonl.manifest.json").write_text(json.dumps({"corpus_sha256": "0" * 64}))
     assert "not the sealed" in _run(script, env, cwd=tmp_path).stderr
+
+
+def test_a_model_input_overrides_the_variable_and_a_probe_is_not_scored():
+    assert "LLM_MODEL: ${{ inputs.model || vars.LLM_MODEL }}" in TEXT
+    score = TEXT[TEXT.index("\n  score:") :]
+    assert "if: inputs.limit == '0'" in score.split("steps:", 1)[0]
