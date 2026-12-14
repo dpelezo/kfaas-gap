@@ -68,7 +68,9 @@ def cause_of(question: dict, correct: bool, retrieved: set[str]) -> str | None:
 
 
 def read_verdicts(results: dict) -> dict[str, bool]:
-    """question_id -> answer_correct, refusing repeats and anything that isn't a JSON boolean."""
+    """question_id -> answer_correct, refusing repeats, anything that isn't a JSON boolean, and a
+    verdict without its reason: the evaluator turns a judge call that keeps failing into "not
+    correct" with an empty reason, which is no verdict."""
     verdicts: dict[str, bool] = {}
     for r in results["questions"]:
         qid, value = r["question_id"], r.get("answer_correct")
@@ -76,6 +78,9 @@ def read_verdicts(results: dict) -> dict[str, bool]:
             raise SystemExit(f"the evaluator results give {qid} more than one verdict")
         if not isinstance(value, bool):
             raise SystemExit(f"the verdict for {qid} is {value!r}, not true or false")
+        reason = r.get("correctness_reasoning")
+        if not (isinstance(reason, str) and reason.strip()):
+            raise SystemExit(f"no verdict for {qid}: the judge call failed (empty reason)")
         verdicts[qid] = value
     return verdicts
 
