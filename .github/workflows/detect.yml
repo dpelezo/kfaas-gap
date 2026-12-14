@@ -117,8 +117,9 @@ jobs:
           if model and not re.fullmatch(r"[\w.-]+/[\w.:-]+", model):
               raise SystemExit(f"not a model name: {model!r}")
           limit = os.environ["LIMIT"]
-          if not (limit.isdigit() and int(limit) <= 200):
-              raise SystemExit(f"limit must be a whole number from 0 to 200, got {limit!r}")
+          # one spelling per number, so later steps can compare the text with "0"
+          if not (re.fullmatch(r"0|[1-9][0-9]{0,2}", limit) and int(limit) <= 200):
+              raise SystemExit(f"limit must be a whole number from 0 to 200 without leading zeros, got {limit!r}")
           EOF
       - name: Check the runs are successful runs of the right workflows
         env:
@@ -269,6 +270,17 @@ jobs:
               raise SystemExit(f"the agent used index {recorded}, this one is {actual}")
           print("corpus", sealed[:12], "and index", actual, "match the agent's")
           EOF
+      - name: Take the probe's questions
+        if: inputs.limit != '0'
+        run: |
+          python3 - <<'EOF'
+          # a cost probe: the first LIMIT failed questions only (the score job is skipped)
+          import json, os
+          ids = json.load(open("failed/failed_ids.json"))
+          probe = ids[: int(os.environ["LIMIT"])]
+          json.dump(probe, open("failed/probe_ids.json", "w"))
+          print(f"probe: {len(probe)} of {len(ids)} failed questions")
+          EOF
       - name: Run the detector
         env:
           LLM_MODEL: ${{ inputs.model || vars.LLM_MODEL }}
@@ -285,17 +297,17 @@ jobs:
           fi
           echo "checker model: $LLM_MODEL"
           failed=failed/failed_ids.json
-          if [ "$LIMIT" != "0" ]; then
-            # a cost probe: the first LIMIT failed questions only (the score job is skipped)
-            python3 -c 'import json, sys; json.dump(json.load(open(sys.argv[1]))[: int(sys.argv[2])], open("failed/probe_ids.json", "w"))' "$failed" "$LIMIT"
-            failed=failed/probe_ids.json
-          fi
+          if [ "$LIMIT" != "0" ]; then failed=failed/probe_ids.json; fi  # written by the step before
           uv run python -m bench.system.detect run/traces.jsonl "$failed" data/keyword.sqlite detector \
             --deep-k "$DEEP_K" "${deeper[@]}" > /dev/null || status=$?
           echo "=== BEGIN detector/summary.json"
           cat detector/summary.json
           echo  # the file may not end with a newline
           echo "=== END"
+          if [ "$LIMIT" != "0" ] && [ -z "${status:-}" ]; then
+            # no scorer checks a probe, so fail it here if any question went undiagnosed
+            python3 -c 'import json, sys; s = json.load(open("detector/summary.json")); sys.exit(0 if s["complete"] and not s["errors"] else "the probe left questions undiagnosed")' || status=$?
+          fi
           exit "${status:-0}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
