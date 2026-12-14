@@ -137,11 +137,16 @@ def _build_into(corpus_path: str, db_path: str, batch: int) -> int:
     return n
 
 
-def to_match(query: str) -> str:
-    """Turn free text into an FTS5 OR query of quoted terms (no operator injection)."""
+def query_terms(query: str) -> list[str]:
+    """A query's search terms, lowercased, without stop words or repeats, in order."""
     text = nfkc(query)  # composed accents and compatibility forms: "cafe\u0301" -> "café", "ﬃ" -> "ffi"
     terms = [t for t in (m.group(0).lower() for m in _WORD.finditer(text)) if t not in _STOP]
-    seen = list(dict.fromkeys(terms))
+    return list(dict.fromkeys(terms))
+
+
+def to_match(query: str) -> str:
+    """Turn free text into an FTS5 OR query of quoted terms (no operator injection)."""
+    seen = query_terms(query)
     return " OR ".join('"' + t.replace('"', "") + '"' for t in seen)
 
 
