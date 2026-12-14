@@ -1,7 +1,8 @@
 name: reach
 
 # Tuning analysis for T1, free (no paid model calls): where do the gold documents rank under
-# keyword search, under the vector index built by vectors.yml, and under the best of the two?
+# keyword search, under the vector index built by vectors.yml, under the best of the two, and
+# under local cross-encoder rerankers given a pool of keyword and vector candidates?
 # A detector's deeper search can only find what its search reaches. Scorer side: it reads the
 # answer key, and prints counts per rank bucket only.
 
@@ -11,6 +12,12 @@ on:
       vectors_run_id:
         description: "Run of the vectors workflow whose shards are searched"
         default: "49050926700"
+      rerankers:
+        description: "fastembed cross-encoders to measure, comma-separated (empty for none)"
+        default: "Xenova/ms-marco-MiniLM-L-12-v2"
+      pool:
+        description: "Candidates reranked: keyword top N plus vector top N (10 to 200)"
+        default: "50"
 
 permissions:
   contents: read
@@ -25,7 +32,7 @@ jobs:
   reach:
     name: where gold documents rank (tuning, scorer side)
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 300
     env:
       PYTHONPATH: src
       FASTEMBED_CACHE_PATH: /home/runner/.cache/fastembed
@@ -33,8 +40,20 @@ jobs:
       - name: Check inputs
         env:
           RUN_ID: ${{ inputs.vectors_run_id }}
+          RERANKERS: ${{ inputs.rerankers }}
+          POOL: ${{ inputs.pool }}
         run: |
-          case "$RUN_ID" in ''|*[!0-9]*) echo "vectors_run_id must be a run number"; exit 1;; esac
+          python3 - <<'EOF'
+          import os, re
+          if not os.environ["RUN_ID"].isdigit():
+              raise SystemExit("vectors_run_id must be a run number")
+          pool = os.environ["POOL"]
+          if not (pool.isdigit() and 10 <= int(pool) <= 200):
+              raise SystemExit(f"pool must be a whole number from 10 to 200, got {pool!r}")
+          for model in filter(None, os.environ["RERANKERS"].split(",")):
+              if not re.fullmatch(r"[\w.-]+/[\w.-]+", model):
+                  raise SystemExit(f"not a model name: {model!r}")
+          EOF
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -82,8 +101,12 @@ jobs:
           run-id: ${{ inputs.vectors_run_id }}
           github-token: ${{ github.token }}
       - name: Where the gold documents rank
+        env:
+          RERANKERS: ${{ inputs.rerankers }}
+          POOL: ${{ inputs.pool }}
         run: |
           uv run python -m bench.scorer.reach answer-key vectors reach.json --split tuning --index data/keyword.sqlite \
+            --rerankers "$RERANKERS" --pool "$POOL" \
             --corpus-sha256 "$(python3 -c 'import json; print(json.load(open("data/corpus.jsonl.manifest.json"))["corpus_sha256"])')" > /dev/null
           echo "=== BEGIN reach.json"
           cat reach.json

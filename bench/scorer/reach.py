@@ -1,21 +1,19 @@
 """Scorer side: how far down a search do the gold documents rank? (Tuning analysis for T1.)
 
 For each question with gold documents, finds the rank of its worst-ranked gold document (the
-one a deeper search must reach) under keyword search, under vector search, and under the best
-of the two per document. Prints counts per rank bucket: no IDs, no question or document text.
+one a deeper search must reach) under keyword search, vector search, the best of the two per
+document, and, with --rerankers, a cross-encoder reranking a pool of keyword and vector
+candidates. Prints counts per rank bucket: no IDs, no question or document text.
 
     python -m bench.scorer.reach ANSWER_KEY_DIR VECTORS_DIR OUT_JSON --corpus-sha256 HASH
-        [--split tuning] [--index KEYWORD_SQLITE]
+        --index KEYWORD_SQLITE [--rerankers MODEL[,MODEL]] [--pool N] [--split tuning]
 
-VECTORS_DIR holds the vectors workflow's shards (shard-I.f16.npy, shard-I.chunks.jsonl,
-shard-I.summary.json). Only a complete set is used: every shard 0..N-1 of one run, unlimited,
-each finished on the given corpus with the same model, and the model files the query embedder
-loads must be the same. The question is embedded with and without BGE's retrieval prefix, since
-bge-small-en-v1.5 was trained with one for queries.
+VECTORS_DIR holds the vectors workflow's shards; only a complete set is used (see
+kfaas_gaps.vector_index). The question is embedded with and without BGE's retrieval prefix.
 
-Ranks are exact. A keyword rank is the position of a document's first hit in the search, as a
-detector reading that far would meet it. A vector rank orders documents by their best chunk
-over all shards.
+A keyword rank is a document's first hit position. A vector rank orders documents by their best
+chunk. A reranked rank orders the pool (keyword top N, then vector top N, without repeats) by
+each document's best window; a gold document outside the pool has no reranked rank.
 """
 
 from __future__ import annotations
@@ -23,14 +21,16 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import time
 from collections.abc import Callable
 
 import numpy as np
 
+from kfaas_gaps.rerank import Scorer, rerank
+from kfaas_gaps.vector_index import BGE_PREFIX, VectorIndex
+
 BUCKETS = ((10, "1-10"), (40, "11-40"), (100, "41-100"), (200, "101-200"))
-KEYWORD_DEPTH = 200
-DOCS_PER_SHARD = 300  # best documents kept per shard: enough for an exact top 200 overall
-BGE_PREFIX = "Represent this sentence for searching relevant passages: "
+DEPTH = 200
 
 
 def bucket(rank: int | None) -> str:
@@ -54,73 +54,6 @@ def keyword_ranks(hits: list) -> dict[str, int]:
     return ranks
 
 
-def check_shards(vectors_dir: str, corpus_sha256: str, model_sha256: str | None) -> list[str]:
-    """The shard bases of one complete, unlimited run on this corpus with one model."""
-    summaries = []
-    for name in sorted(os.listdir(vectors_dir)):
-        if name.endswith(".summary.json"):
-            with open(os.path.join(vectors_dir, name), encoding="utf-8") as fh:
-                summaries.append(json.load(fh))
-    if not summaries:
-        raise SystemExit(f"no shard summaries in {vectors_dir}")
-    sizes = {s["shards"] for s in summaries}
-    if len(sizes) != 1:
-        raise SystemExit(f"shards from runs of different sizes: {sorted(sizes)}")
-    total = sizes.pop()
-    present = sorted(s["shard"] for s in summaries)
-    if present != list(range(total)):
-        raise SystemExit(f"{len(present)} of {total} shards present; the vector index is incomplete")
-    if any(s.get("limit") for s in summaries):
-        raise SystemExit("a shard was built with a document limit; use a full run")
-    if {s["corpus_sha256"] for s in summaries} != {corpus_sha256}:
-        raise SystemExit("the shards weren't all built on this corpus")
-    models = {s["model_sha256"] for s in summaries}
-    if len(models) != 1 or (model_sha256 is not None and models != {model_sha256}):
-        raise SystemExit("the shards and the query embedder don't use the same model files")
-    bases = [os.path.join(vectors_dir, f"shard-{i}") for i in range(total)]
-    for base in bases:
-        for suffix in (".f16.npy", ".chunks.jsonl"):
-            if not os.path.isfile(base + suffix):
-                raise SystemExit(f"{base}{suffix} is missing")
-    return bases
-
-
-def best_docs(scores: np.ndarray, docs: np.ndarray, keep: int) -> list[tuple[float, str]]:
-    """The best `keep` documents of one shard by their best chunk, exactly."""
-    out: list[tuple[float, str]] = []
-    seen: set[str] = set()
-    for i in np.argsort(-scores, kind="stable"):
-        doc = str(docs[i])
-        if doc not in seen:
-            seen.add(doc)
-            out.append((float(scores[i]), doc))
-            if len(out) == keep:
-                break
-    return out
-
-
-def vector_ranks(queries: np.ndarray, bases: list[str], keep: int = DOCS_PER_SHARD) -> list[dict[str, int]]:
-    """Per query, document ranks over all shards, a document ranking by its best chunk."""
-    best: list[list[tuple[float, str]]] = [[] for _ in range(len(queries))]
-    for base in bases:
-        vectors = np.load(base + ".f16.npy").astype(np.float32)
-        with open(base + ".chunks.jsonl", encoding="utf-8") as fh:
-            docs = np.array([json.loads(line)["doc_id"] for line in fh])
-        if len(docs) != len(vectors):
-            raise SystemExit(f"{base}: {len(vectors)} vectors but {len(docs)} chunk rows")
-        scores = queries @ vectors.T
-        for q in range(len(queries)):
-            best[q] += best_docs(scores[q], docs, keep)
-    out = []
-    for pairs in best:
-        pairs.sort(key=lambda p: -p[0])
-        ranks: dict[str, int] = {}
-        for _, doc in pairs:
-            ranks.setdefault(doc, len(ranks) + 1)
-        out.append(ranks)
-    return out
-
-
 def summarise(worst: list[int | None]) -> dict[str, int]:
     counts = {name: 0 for _, name in BUCKETS} | {"beyond 200 or not found": 0}
     for r in worst:
@@ -132,8 +65,18 @@ def best_of(a: dict[str, int], b: dict[str, int]) -> dict[str, int]:
     return {d: min(r for r in (a.get(d), b.get(d)) if r is not None) for d in set(a) | set(b)}
 
 
+def pool(keyword: dict[str, int], vector: dict[str, int], n: int) -> list[str]:
+    """Keyword top n, then vector top n, without repeats."""
+    out: list[str] = []
+    for ranks in (keyword, vector):
+        for doc, _ in sorted(ranks.items(), key=lambda kv: kv[1])[:n]:
+            if doc not in out:
+                out.append(doc)
+    return out
+
+
 def load_questions(answer_key_dir: str, split: str) -> tuple[list[dict], int]:
-    """The split's questions with gold documents, and how many have none (High Level)."""
+    """The split's questions with gold documents, and how many have none."""
     with open(os.path.join(answer_key_dir, "split.json"), encoding="utf-8") as fh:
         mapping = json.load(fh)["questions"]
     wanted = {m["question_id"] for m in mapping.values() if m["split"] == split}
@@ -151,7 +94,13 @@ def load_questions(answer_key_dir: str, split: str) -> tuple[list[dict], int]:
 Embed = Callable[[list[str]], np.ndarray]
 
 
-def main(argv: list[str] | None = None, embedder: tuple[Embed, str | None] | None = None) -> dict:
+def main(
+    argv: list[str] | None = None,
+    embedder: tuple[Embed, str | None] | None = None,
+    keyword_search: Callable[[str, int], list] | None = None,
+    texts_of: Callable[[str], str] | None = None,
+    scorers: dict[str, Scorer] | None = None,
+) -> dict:
     parser = argparse.ArgumentParser(description="Where gold documents rank (tuning analysis).")
     parser.add_argument("answer_key_dir")
     parser.add_argument("vectors_dir")
@@ -159,6 +108,8 @@ def main(argv: list[str] | None = None, embedder: tuple[Embed, str | None] | Non
     parser.add_argument("--corpus-sha256", required=True)
     parser.add_argument("--split", default="tuning", choices=["tuning"])
     parser.add_argument("--index")
+    parser.add_argument("--rerankers", default="", help="comma-separated fastembed cross-encoder models")
+    parser.add_argument("--pool", type=int, default=50, help="keyword top N plus vector top N are reranked")
     args = parser.parse_args(argv)
     questions, without_gold = load_questions(args.answer_key_dir, args.split)
     if embedder is None:
@@ -167,28 +118,65 @@ def main(argv: list[str] | None = None, embedder: tuple[Embed, str | None] | Non
         real = fastembed_embedder()
         embedder = (real.embed, real.model_sha256)
     embed, model_sha256 = embedder
-    bases = check_shards(args.vectors_dir, args.corpus_sha256, model_sha256)
+    index = VectorIndex.load(args.vectors_dir, args.corpus_sha256, model_sha256)
     texts = [q["question"] for q in questions]
-    plain = vector_ranks(embed(texts), bases)
-    prefixed = vector_ranks(embed([BGE_PREFIX + t for t in texts]), bases)
     gold = [set(q["expected_doc_ids"]) for q in questions]
+
+    def ranks_of(results: list[list[tuple[str, str, float]]]) -> list[dict[str, int]]:
+        return [{doc: i for i, (doc, _, _) in enumerate(r, 1)} for r in results]
+
+    plain = ranks_of(index.search_many(embed(texts), DEPTH))
+    prefixed = ranks_of(index.search_many(embed([BGE_PREFIX + t for t in texts]), DEPTH))
     result: dict = {
         "split": args.split,
         "questions_with_gold": len(questions),
         "questions_without_gold": without_gold,
-        "shards": len(bases),
+        "shards": len(index.shards),
         "vector": summarise([worst_rank(r, g) for r, g in zip(plain, gold, strict=True)]),
         "vector_with_prefix": summarise([worst_rank(r, g) for r, g in zip(prefixed, gold, strict=True)]),
     }
-    if args.index:
+    if keyword_search is None and args.index:
         from kfaas_gaps.keyword_index import KeywordIndex
 
-        index = KeywordIndex(args.index)
-        keyword = [keyword_ranks(index.search(t, KEYWORD_DEPTH)) for t in texts]
-        result["keyword"] = summarise([worst_rank(r, g) for r, g in zip(keyword, gold, strict=True)])
-        result["best_of_keyword_and_vector_with_prefix"] = summarise(
-            [worst_rank(best_of(k, v), g) for k, v, g in zip(keyword, prefixed, gold, strict=True)]
+        kindex = KeywordIndex(args.index)
+        keyword_search = kindex.search
+
+        def all_files_text(doc_id: str) -> str:
+            return "\n\n".join(kindex.text(doc_id, p) for p in kindex.paths(doc_id))
+
+        texts_of = all_files_text
+
+    if keyword_search is None:
+        raise SystemExit("--index is required")
+    keyword = [keyword_ranks(keyword_search(t, DEPTH)) for t in texts]
+    result["keyword"] = summarise([worst_rank(r, g) for r, g in zip(keyword, gold, strict=True)])
+    result["best_of_keyword_and_vector_with_prefix"] = summarise(
+        [worst_rank(best_of(k, v), g) for k, v, g in zip(keyword, prefixed, gold, strict=True)]
+    )
+    pools = [pool(k, v, args.pool) for k, v in zip(keyword, prefixed, strict=True)]
+    result["pool"] = {
+        "size": f"keyword top {args.pool} + vector top {args.pool}",
+        "questions_with_every_gold_document_in_the_pool": sum(
+            g <= set(p) for g, p in zip(gold, pools, strict=True)
+        ),
+    }
+    names = [m for m in args.rerankers.split(",") if m]
+    if names and scorers is None:
+        from kfaas_gaps.rerank import fastembed_reranker
+
+        scorers = {m: fastembed_reranker(m) for m in names}
+    for name, score in (scorers or {}).items():
+        if texts_of is None:
+            raise SystemExit("reranking needs the keyword index for document text")
+        started = time.monotonic()
+        reranked = []
+        for t, p in zip(texts, pools, strict=True):
+            ordered = rerank(t, [(d, texts_of(d)) for d in p], score)
+            reranked.append({doc: i for i, (doc, _) in enumerate(ordered, 1)})
+        result[f"reranked by {name}"] = summarise(
+            [worst_rank(r, g) for r, g in zip(reranked, gold, strict=True)]
         )
+        result[f"reranked by {name}"]["seconds"] = round(time.monotonic() - started, 1)
     with open(args.out + ".tmp", "w", encoding="utf-8") as fh:
         json.dump(result, fh, indent=1)
     os.replace(args.out + ".tmp", args.out)

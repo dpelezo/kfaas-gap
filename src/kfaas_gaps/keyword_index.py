@@ -183,6 +183,11 @@ class KeywordIndex:
         ).fetchall()
         return [Hit(*r[:5], score=-r[5]) for r in rows]
 
+    def paths(self, doc_id: str) -> list[str]:
+        """Every file with this document ID (a few IDs belong to more than one file)."""
+        rows = self._con.execute("SELECT path FROM doc_store WHERE doc_id = ? ORDER BY path", (doc_id,))
+        return [r[0] for r in rows.fetchall()]
+
     def text(self, doc_id: str, path: str | None = None) -> str:
         """A document's title and text. Some IDs belong to more than one file, so an
         ambiguous ID without a path raises instead of returning one file at random."""

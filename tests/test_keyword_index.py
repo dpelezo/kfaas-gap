@@ -283,3 +283,16 @@ def test_a_limit_inside_a_tie_keeps_the_lowest_rowids(tmp_path):
     build(str(p), str(tmp_path / "i.sqlite"))
     idx = KeywordIndex(str(tmp_path / "i.sqlite"))
     assert [h.doc_id for h in idx.search("same words", k=3)] == ["d0", "d1", "d2"]
+
+
+def test_paths_lists_every_file_with_an_id(tmp_path):
+    docs = [
+        {"doc_id": "same", "source": "a", "path": "a/1.json", "date": "", "title": "", "text": "one"},
+        {"doc_id": "same", "source": "b", "path": "b/1.json", "date": "", "title": "", "text": "two"},
+    ]
+    p = tmp_path / "corpus.jsonl"
+    p.write_text("\n".join(json.dumps(d) for d in docs) + "\n")
+    build(str(p), str(tmp_path / "i.sqlite"))
+    idx = KeywordIndex(str(tmp_path / "i.sqlite"))
+    assert idx.paths("same") == ["a/1.json", "b/1.json"]
+    assert idx.paths("none") == []
