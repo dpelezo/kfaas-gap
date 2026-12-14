@@ -16,8 +16,8 @@ chunk. A reranked rank orders the pool (keyword top N, then vector top N, withou
 each document's best window; a gold document outside the pool has no reranked rank.
 
 `pool_sizes` reports, for each N in POOL_SIZES, how many questions have every gold document and
-how many have at least one in the pool, and the pool's mean size: the files a detector reading
-the whole pool would check.
+how many have at least one in the pool, and the pool's mean size in documents. A document can
+have more than one file, so a detector reading the whole pool checks at least that many files.
 """
 
 from __future__ import annotations
@@ -191,7 +191,7 @@ def main(
         result["pool_sizes"][str(n)] = {
             "every_gold_document": sum(g <= p for g, p in zip(gold, sized, strict=True)),
             "at_least_one_gold_document": sum(bool(g & p) for g, p in zip(gold, sized, strict=True)),
-            "mean_files": round(sum(len(p) for p in sized) / len(sized), 1) if sized else 0.0,
+            "mean_documents": round(sum(len(p) for p in sized) / len(sized), 1) if sized else 0.0,
         }
     for name, load in (scorers or {}).items():
         if texts_of is None:

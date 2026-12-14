@@ -162,6 +162,6 @@ def test_pool_sizes_count_every_and_any_gold_document(tmp_path):
         keyword_search=lambda q, k: hits[:k],
     )
     sizes = result["pool_sizes"]
-    assert sizes["25"] == {"every_gold_document": 0, "at_least_one_gold_document": 1, "mean_files": 26.0}
+    assert sizes["25"] == {"every_gold_document": 0, "at_least_one_gold_document": 1, "mean_documents": 26.0}
     assert sizes["50"]["every_gold_document"] == 1  # g2 is the 42nd hit
-    assert sizes["200"]["mean_files"] == 201.0  # 200 keyword files and the one vector file
+    assert sizes["200"]["mean_documents"] == 201.0  # 200 keyword documents and the one vector document
