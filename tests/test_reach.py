@@ -193,7 +193,8 @@ def test_by_type_and_whether_unreached_gold_is_findable_by_its_title(tmp_path):
         [key, str(vec), str(tmp_path / "out.json"), "--corpus-sha256", CORPUS, "--pool", "10"],
         embedder=(lambda texts: np.array([[1.0, 0.0]] * len(texts)), MODEL),
         keyword_search=keyword_search,
-        title_of=lambda d: None if d == "g3" else f"title of {d}",
+        # g1 has two files: a blank title first, then one that finds it
+        title_of=lambda d: None if d == "g3" else (["", "title of g1"] if d == "g1" else [f"title of {d}"]),
     )
     assert result["by_type"] == {
         "basic": {"questions": 1, "every": 1, "any": 1},

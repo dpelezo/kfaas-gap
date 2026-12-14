@@ -18,7 +18,8 @@ each document's best window; a gold document outside the pool has no reranked ra
 `by_type` counts, per question type, the questions with every and with at least one gold document
 in the pool (--pool). `gold_documents` counts the gold documents of the questions with none in the
 pool: how many are in the keyword index at all, and how many keyword search finds in its top 10
-when searching for the document's own title (is the document findable, or only the question hard?).
+when searching for one of the document's own titles (a document ID can have several files; is the
+document findable, or only the question hard?).
 
 `pool_sizes` reports, for each N in POOL_SIZES, how many questions have every gold document and
 how many have at least one in the pool, and the pool's mean size in documents. A document can
@@ -111,7 +112,7 @@ def main(
     keyword_search: Callable[[str, int], list] | None = None,
     texts_of: Callable[[str], list[str]] | None = None,
     scorers: dict[str, Callable[[], Scorer]] | None = None,
-    title_of: Callable[[str], str | None] | None = None,
+    title_of: Callable[[str], list[str] | None] | None = None,
 ) -> dict:
     parser = argparse.ArgumentParser(description="Where gold documents rank (tuning analysis).")
     parser.add_argument("answer_key_dir")
@@ -176,11 +177,11 @@ def main(
 
         texts_of = all_files_text
 
-        def first_title(doc_id: str) -> str | None:
+        def all_titles(doc_id: str) -> list[str] | None:
             paths = kindex.paths(doc_id)
-            return kindex.hit(doc_id, paths[0]).title if paths else None
+            return [kindex.hit(doc_id, p).title for p in paths] if paths else None
 
-        title_of = first_title
+        title_of = all_titles
 
     if keyword_search is None:  # vector-only report
         _write(args.out, result)
@@ -211,7 +212,12 @@ def main(
             "of_questions_with_none_in_the_pool": len(unreached),
             "not_in_the_keyword_index": sum(t is None for t in titles.values()),
             "found_by_their_own_title_in_keyword_top_10": sum(
-                t is not None and d in {h.doc_id for h in keyword_search(t, 10)} for d, t in titles.items()
+                any(
+                    d in {h.doc_id for h in keyword_search(t, 10)}
+                    for t in dict.fromkeys(ts or [])
+                    if t.strip()
+                )
+                for d, ts in titles.items()
             ),
         }
     result["pool_sizes"] = {}
