@@ -1,0 +1,148 @@
+name: evaluate
+
+# Judges one agent run's answers with the benchmark's own evaluator and the judge chosen in T0
+# (bench/results/t0.md: Claude Haiku 5.5), then finds the true cause of every failure (T1, T2)
+# with bench/scorer/causes.py. On demand only. Scorer side throughout: no system-side code runs.
+#
+# The judge runs behind bench/scorer/budget_proxy.py, as in judge.yml: it holds the key, refuses
+# calls that don't fit the token budget, retries rate limits and credit held in flight, and logs
+# every call without its text. causes.py refuses a question whose verdict has no reason (the
+# evaluator turns a judge call that keeps failing into "not correct"), an incomplete agent run,
+# and answers or verdicts that don't belong to this run.
+#
+# Cost, from T0 (Haiku on 50 answers: 274 calls, $0.033808): about $0.11 for 150 tuning answers.
+
+on:
+  workflow_dispatch:
+    inputs:
+      agent_run_id:
+        description: "Run of the agent workflow whose answers are judged (it must cover the whole split)"
+        required: true
+      token_budget:
+        description: "Token budget for the judge (input + output, 100,000 to 5,000,000)"
+        default: "2000000"
+      max_concurrent:
+        description: "Judge calls at once (1 to 4)"
+        default: "2"
+
+permissions:
+  contents: read
+  actions: read # to download the agent run's artifacts
+
+concurrency:
+  group: evaluate
+  cancel-in-progress: false
+
+env:
+  BENCHMARK_REPO: https://github.com/onyx-dot-app/EnterpriseRAG-Bench
+  BENCHMARK_COMMIT: d36685e273713975ee20299bbf1ab64165575b3c
+  QUESTIONS_SHA256: f9524b9157cd43aae36b99333a124738804306ea6d07f332d49faa6d3d147905
+  JUDGE_MODEL: anthropic/claude-haiku-5.5 # chosen by T0; change only by a new T0
+  SPLIT: tuning # held-out runs once per condition, from its own change
+
+jobs:
+  evaluate:
+    name: judge the answers and find the causes (scorer side)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      RUN_ID: ${{ inputs.agent_run_id }}
+      BUDGET: ${{ inputs.token_budget }}
+      MAX_CONCURRENT: ${{ inputs.max_concurrent }}
+    steps:
+      - name: Check inputs
+        run: |
+          python3 - <<'EOF'
+          import os
+          run_id, budget, concurrent = os.environ["RUN_ID"], os.environ["BUDGET"], os.environ["MAX_CONCURRENT"]
+          if not run_id.isdigit():
+              raise SystemExit(f"agent_run_id must be a run number, got {run_id!r}")
+          if not (budget.isdigit() and 100_000 <= int(budget) <= 5_000_000):
+              raise SystemExit(f"token_budget must be a whole number from 100,000 to 5,000,000, got {budget!r}")
+          if not (concurrent.isdigit() and 1 <= int(concurrent) <= 4):
+              raise SystemExit(f"max_concurrent must be a whole number from 1 to 4, got {concurrent!r}")
+          EOF
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Take the benchmark's evaluator and questions at the pinned commit
+        run: |
+          git init -q bench-src
+          git -C bench-src fetch -q --depth 1 "$BENCHMARK_REPO" "$BENCHMARK_COMMIT"
+          test "$(git -C bench-src rev-parse FETCH_HEAD)" = "$BENCHMARK_COMMIT"
+          mkdir -p evaluator answer-key system
+          git -C bench-src archive FETCH_HEAD src questions.jsonl | tar -x -C evaluator
+          rm -rf bench-src
+          echo "$QUESTIONS_SHA256  evaluator/questions.jsonl" | sha256sum -c -
+          cp evaluator/questions.jsonl answer-key/questions.jsonl
+      - name: Rebuild the split with the same key
+        env:
+          SPLIT_KEY: ${{ secrets.SPLIT_KEY }}
+        run: python3 -m bench.scorer.make_split answer-key system
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-run
+          path: run
+          run-id: ${{ inputs.agent_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: evaluator-input
+          path: evaluator/answers
+          run-id: ${{ inputs.agent_run_id }}
+          github-token: ${{ github.token }}
+      - name: Check the answers came from this split's public file
+        run: |
+          python3 - <<'EOF'
+          import hashlib, json
+          recorded = json.load(open("run/run.json"))["questions_sha256"]
+          actual = hashlib.sha256(open("system/public_questions.jsonl", "rb").read()).hexdigest()
+          if recorded != actual:
+              raise SystemExit(f"the agent ran on a different public file ({recorded[:12]}, expected {actual[:12]})")
+          print("the agent's question file matches:", actual[:12])
+          EOF
+      - name: Install the evaluator's packages (pinned, in their own environment)
+        run: |
+          python3 -m venv /tmp/evaluator-env
+          /tmp/evaluator-env/bin/pip install --quiet openai==3.68.0 anthropic==2.20.0 pydantic==2.14.4 \
+            python-dotenv==1.2.4 pyyaml==6.0.4
+      - name: Judge the answers through the budget proxy
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          mkdir -p eval
+          python3 -m bench.scorer.budget_proxy --port 8787 --budget "$BUDGET" --max-concurrent "$MAX_CONCURRENT" \
+            --log "$PWD/eval/calls.jsonl" & proxy=$!
+          sleep 2
+          cd evaluator
+          env -u OPENROUTER_API_KEY LLM_PROVIDER=openai LLM_MODEL_NAME="$JUDGE_MODEL" LLM_API_KEY=held-by-proxy \
+            OPENAI_BASE_URL=http://127.0.0.1:8787/api/v1 \
+            /tmp/evaluator-env/bin/python -m src.scripts.answer_evaluation.metrics_based_eval \
+              --answers-file answers/answers.jsonl --questions-file questions.jsonl \
+              --results-file ../eval/results.json \
+              --no-correction --skip-citation-stripping --parallelism 2 > ../evaluator.log 2>&1 || status=$?
+          cd ..
+          kill "$proxy"
+          echo "evaluator exit status: ${status:-0}"
+          echo "=== BEGIN eval/calls report"
+          python3 -m bench.scorer.budget_proxy --report eval/calls.jsonl
+          echo "=== END"
+      - name: Find the cause of every failure (T1, T2)
+        run: |
+          python3 -m bench.scorer.causes answer-key run evaluator/answers/answers.jsonl eval/results.json causes \
+            --split "$SPLIT" > /dev/null
+          echo "=== BEGIN causes/causes.summary.json"
+          cat causes/causes.summary.json
+          echo  # the file may not end with a newline
+          echo "=== END"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: evaluation
+          path: |
+            eval/results.json
+            eval/calls.jsonl
+            causes/causes.jsonl
+            causes/causes.summary.json
+          retention-days: 90
+          if-no-files-found: warn

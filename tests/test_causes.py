@@ -265,3 +265,11 @@ def test_convert_records_the_hashes_it_was_made_from(tmp_path):
     _run(tmp_path)
     source = json.loads((tmp_path / "eval_input.jsonl.source.json").read_text())
     assert set(source) == {"answers_sha256", "eval_input_sha256"}
+
+
+def test_a_verdict_without_its_reason_is_refused():
+    row = {"question_id": "qst_0001", "answer_correct": False, "correctness_reasoning": ""}
+    with pytest.raises(SystemExit, match="judge call failed"):
+        read_verdicts({"questions": [row]})
+    row["correctness_reasoning"] = "matches the official answer"
+    assert read_verdicts({"questions": [row]}) == {"qst_0001": False}
