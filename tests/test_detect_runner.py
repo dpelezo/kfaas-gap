@@ -82,3 +82,25 @@ def test_a_failed_model_call_skips_that_question_and_the_rest_go_on(tmp_path):
     assert summary["stopped_reason"] is None
     assert summary["errors"] == [{"id": "q_a", "error": "provider error"}]
     assert [json.loads(line)["id"] for line in (out / "labels.jsonl").read_text().splitlines()] == ["q_b"]
+
+
+@pytest.mark.parametrize(
+    ("args", "error"),
+    [
+        (["--deep-k", "0"], "at least 1"),
+        (["--pool", "0"], "at least 1"),
+        (["--reranker", "x/y"], "--reranker needs --vectors"),
+        (["--vectors", "v"], "--vectors needs --corpus-sha256"),
+        (
+            ["--vectors", "v", "--corpus-sha256", "c" * 64, "--pool", "10", "--deep-k", "21"],
+            "reads past the pool",
+        ),
+    ],
+)
+def test_the_options_are_checked_before_any_work(tmp_path, args, error):
+    from bench.system.detect import main
+
+    failed = tmp_path / "failed.json"
+    failed.write_text("[]")
+    with pytest.raises(SystemExit, match=error):
+        main([str(tmp_path / "t.jsonl"), str(failed), str(tmp_path / "i.sqlite"), str(tmp_path / "o"), *args])

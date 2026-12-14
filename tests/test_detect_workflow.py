@@ -61,18 +61,45 @@ def _run(script, env, cwd=None):
     )
 
 
+DEFAULTS = {
+    "AGENT_RUN": "1",
+    "EVALUATE_RUN": "2",
+    "BUDGET": "8000000",
+    "VECTORS_RUN": "49050926700",
+    "RERANKER": "",
+    "POOL": "40",
+    "DEEP_K": "80",
+}
+
+
 @pytest.mark.parametrize(
-    ("agent", "evaluate", "budget", "error"),
+    ("changes", "error"),
     [
-        ("1", "2", "8000000", None),
-        ("x", "2", "8000000", "agent_run"),
-        ("1", "2", "999999", "token_budget"),
-        ("1", "2", "10000001", "token_budget"),
+        ({}, None),
+        ({"VECTORS_RUN": ""}, None),
+        ({"RERANKER": "Xenova/ms-marco-MiniLM-L-12-v2"}, None),
+        ({"AGENT_RUN": "x"}, "agent_run"),
+        ({"BUDGET": "999999"}, "token_budget"),
+        ({"BUDGET": "15000001"}, "token_budget"),
+        ({"POOL": "40", "DEEP_K": "81"}, "reads past the pool"),
+        ({"VECTORS_RUN": "", "POOL": "10", "DEEP_K": "100"}, None),
+        ({"VECTORS_RUN": "abc"}, "vectors_run_id"),
+        ({"VECTORS_RUN": "", "RERANKER": "Xenova/ms-marco-MiniLM-L-12-v2"}, "needs vectors_run_id"),
+        ({"RERANKER": "not a model"}, "not a model name"),
+        ({"POOL": "9"}, "pool"),
+        ({"DEEP_K": "101"}, "deep_k"),
     ],
 )
-def test_the_inputs_are_checked(agent, evaluate, budget, error):
-    result = _run(_script("Check inputs"), {"AGENT_RUN": agent, "EVALUATE_RUN": evaluate, "BUDGET": budget})
-    assert (result.returncode == 0) if error is None else (error in result.stderr)
+def test_the_inputs_are_checked(changes, error):
+    result = _run(_script("Check inputs"), {**DEFAULTS, **changes})
+    assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr
+
+
+def test_the_detector_gets_the_deeper_search_options():
+    detect = jobs()["detect"]
+    assert '--deep-k "$DEEP_K"' in detect
+    assert "--vectors vectors --corpus-sha256" in detect
+    assert '--reranker "$RERANKER"' in detect
 
 
 def _failures(tmp_path, judged_extra=False):
