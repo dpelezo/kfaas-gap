@@ -79,7 +79,7 @@ def read_verdicts(results: dict) -> dict[str, bool]:
         if not isinstance(value, bool):
             raise SystemExit(f"the verdict for {qid} is {value!r}, not true or false")
         reason = r.get("correctness_reasoning")
-        if "correctness_reasoning" in r and not (isinstance(reason, str) and reason.strip()):
+        if not (isinstance(reason, str) and reason.strip()):
             raise SystemExit(f"no verdict for {qid}: the judge call failed (empty reason)")
         verdicts[qid] = value
     return verdicts

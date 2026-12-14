@@ -52,7 +52,11 @@ def _trace(opaque, docs=("d1",)):
 
 
 TRACES = [_trace(o) for o in MAPPING]
-RESULTS = {"questions": [{"question_id": q, "answer_correct": c} for q, c in CORRECT.items()]}
+RESULTS = {
+    "questions": [
+        {"question_id": q, "answer_correct": c, "correctness_reasoning": "r"} for q, c in CORRECT.items()
+    ]
+}
 VERDICTS = dict(CORRECT)
 
 
@@ -113,7 +117,12 @@ def test_a_trace_without_a_retrieval_span_is_refused():
 
 def test_verdicts_must_be_single_json_booleans():
     assert read_verdicts(RESULTS) == VERDICTS
-    twice = {"questions": [*RESULTS["questions"], {"question_id": "qst_0001", "answer_correct": False}]}
+    twice = {
+        "questions": [
+            *RESULTS["questions"],
+            {"question_id": "qst_0001", "answer_correct": False, "correctness_reasoning": "r"},
+        ]
+    }
     with pytest.raises(SystemExit, match="more than one verdict"):
         read_verdicts(twice)
     for bad in (None, "false", 1):
@@ -244,7 +253,12 @@ def test_main_refuses_verdicts_for_other_answers(tmp_path):
 
 def test_main_refuses_verdicts_that_dont_match_the_evaluated_questions(tmp_path):
     args = _run(tmp_path)
-    extra = {"questions": [*RESULTS["questions"], {"question_id": "qst_0099", "answer_correct": True}]}
+    extra = {
+        "questions": [
+            *RESULTS["questions"],
+            {"question_id": "qst_0099", "answer_correct": True, "correctness_reasoning": "r"},
+        ]
+    }
     (tmp_path / "results.json").write_text(json.dumps(extra))
     with pytest.raises(SystemExit, match="1 extra"):
         main(args)
@@ -273,3 +287,6 @@ def test_a_verdict_without_its_reason_is_refused():
         read_verdicts({"questions": [row]})
     row["correctness_reasoning"] = "matches the official answer"
     assert read_verdicts({"questions": [row]}) == {"qst_0001": False}
+    del row["correctness_reasoning"]  # a row without the field is no verdict either
+    with pytest.raises(SystemExit, match="judge call failed"):
+        read_verdicts({"questions": [row]})

@@ -65,6 +65,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check the run is a finished run of the agent workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, urllib.request
+          url = f"https://api.github.com/repos/{os.environ['REPO']}/actions/runs/{os.environ['RUN_ID']}"
+          request = urllib.request.Request(url, headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}"})
+          with urllib.request.urlopen(request, timeout=60) as r:
+              run = json.load(r)
+          if run.get("path") != ".github/workflows/agent.yml" or run.get("conclusion") != "success":
+              raise SystemExit(f"run {run.get('id')} is {run.get('path')} ({run.get('conclusion')}), not a successful agent run")
+          print("agent run", run["id"], "on", run["head_sha"][:12])
+          EOF
       - name: Take the benchmark's evaluator and questions at the pinned commit
         run: |
           git init -q bench-src
@@ -91,15 +106,22 @@ jobs:
           path: evaluator/answers
           run-id: ${{ inputs.agent_run_id }}
           github-token: ${{ github.token }}
-      - name: Check the answers came from this split's public file
+      - name: Check the answers came from this split's public file and cover the whole split
         run: |
           python3 - <<'EOF'
-          import hashlib, json
+          import hashlib, json, os
           recorded = json.load(open("run/run.json"))["questions_sha256"]
           actual = hashlib.sha256(open("system/public_questions.jsonl", "rb").read()).hexdigest()
           if recorded != actual:
               raise SystemExit(f"the agent ran on a different public file ({recorded[:12]}, expected {actual[:12]})")
-          print("the agent's question file matches:", actual[:12])
+          if json.load(open("run/summary.json")).get("complete") is not True:
+              raise SystemExit("the agent run isn't complete")
+          split = os.environ["SPLIT"]
+          wanted = {json.loads(line)["id"] for line in open("system/public_questions.jsonl") if json.loads(line)["split"] == split}
+          answered = {json.loads(line)["id"] for line in open("run/answers.jsonl") if line.strip()}
+          if not wanted <= answered:
+              raise SystemExit(f"the run answered {len(wanted & answered)} of the {len(wanted)} {split} questions; run the agent on all of them")
+          print(f"the agent's question file matches ({actual[:12]}); {len(wanted)} {split} questions answered")
           EOF
       - name: Install the evaluator's packages (pinned, in their own environment)
         run: |
@@ -125,8 +147,27 @@ jobs:
           kill "$proxy"
           echo "evaluator exit status: ${status:-0}"
           echo "=== BEGIN eval/calls report"
-          python3 -m bench.scorer.budget_proxy --report eval/calls.jsonl
+          python3 -m bench.scorer.budget_proxy --report eval/calls.jsonl | tee eval/calls.report.json
           echo "=== END"
+          if [ "${status:-0}" != 0 ]; then
+            echo "the evaluator failed; the end of its log:"
+            tail -n 20 evaluator.log
+            exit 1
+          fi
+      - name: Check every call went to the judge T0 chose
+        run: |
+          python3 - <<'EOF'
+          import json, os
+          report = json.load(open("eval/calls.report.json"))
+          model = os.environ["JUDGE_MODEL"]
+          wanted = model.rsplit("/", 1)[-1]
+          if report["requested_models"] != [model]:
+              raise SystemExit(f"calls asked for {report['requested_models']}, not only {model}")
+          others = [m for m in report["reply_models"] if not m.rsplit("/", 1)[-1].startswith(wanted)]
+          if others:
+              raise SystemExit(f"replies came from {others}, not {model}")
+          print(f"{report['ok']} calls answered by {model}")
+          EOF
       - name: Find the cause of every failure (T1, T2)
         run: |
           python3 -m bench.scorer.causes answer-key run evaluator/answers/answers.jsonl eval/results.json causes \
@@ -144,5 +185,6 @@ jobs:
             eval/calls.jsonl
             causes/causes.jsonl
             causes/causes.summary.json
+            evaluator.log
           retention-days: 90
           if-no-files-found: warn
