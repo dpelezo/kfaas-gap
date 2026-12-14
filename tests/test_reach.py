@@ -140,3 +140,28 @@ def test_reranking_without_an_index_is_refused(tmp_path):
             [str(tmp_path), str(tmp_path), str(tmp_path / "o.json"), "--corpus-sha256", CORPUS],
             scorers={"fake": lambda: lambda q, ps: [0.0] * len(ps)},
         )
+
+
+def test_pool_sizes_count_every_and_any_gold_document(tmp_path):
+    key = _key(
+        tmp_path,
+        [
+            # both gold documents are reached only with a deep enough keyword pool
+            {"question_id": "qst_1", "question": "x", "expected_doc_ids": ["g1", "g2"]},
+        ],
+    )
+    vec = tmp_path / "vec"
+    vec.mkdir()
+    _shard(vec, 0, [[1, 0]], ["v1"], shards=1)
+    hits = (
+        [_Hit("g1")] + [_Hit(f"n{i}") for i in range(40)] + [_Hit("g2")] + [_Hit(f"m{i}") for i in range(200)]
+    )
+    result = main(
+        [key, str(vec), str(tmp_path / "out.json"), "--corpus-sha256", CORPUS],
+        embedder=(lambda texts: np.array([[1.0, 0.0]] * len(texts)), MODEL),
+        keyword_search=lambda q, k: hits[:k],
+    )
+    sizes = result["pool_sizes"]
+    assert sizes["25"] == {"every_gold_document": 0, "at_least_one_gold_document": 1, "mean_files": 26.0}
+    assert sizes["50"]["every_gold_document"] == 1  # g2 is the 42nd hit
+    assert sizes["200"]["mean_files"] == 201.0  # 200 keyword files and the one vector file
