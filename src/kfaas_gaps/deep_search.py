@@ -22,6 +22,7 @@ questions, about half the gold documents run past the checker's 800 words for de
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Callable
 
 import numpy as np
@@ -37,28 +38,43 @@ STEP = 50  # words between the starts of keyword passages
 Embed = Callable[[list[str]], np.ndarray]
 
 
-def _stem(word: str) -> str:
-    """A crude stem, so "deploy", "deployed" and "deployment" match: the first five letters."""
-    return word[:5]
+def _fold(token: str) -> str:
+    """Lowercase and without accents, with "-ies" read as "-y": "café" is "cafe", "studies" is "study"."""
+    token = nfkc(token).lower()
+    token = "".join(c for c in unicodedata.normalize("NFKD", token) if not unicodedata.combining(c))
+    return token[:-3] + "y" if token.endswith("ies") and len(token) > 5 else token
+
+
+def _matches(token: str, term: str) -> bool:
+    """The same word, or one with up to 3 more letters at the end ("process", "processes",
+    "processed"), when the shorter has at least 4 letters. Close to, not the same as, the index's
+    Porter stemmer; it only picks which passage of a long file to show."""
+    if token == term:
+        return True
+    short, long = sorted((token, term), key=len)
+    return len(short) >= 4 and len(long) - len(short) <= 3 and long.startswith(short)
 
 
 def best_passage(terms: list[str], body: str) -> int:
-    """Where the WINDOW-word passage with the most distinct query terms starts (word index).
+    """Where the WINDOW-word passage with the most distinct query terms starts (word index of
+    body.split()). Passages start every STEP words, plus one ending at the last word.
 
     Ties go to more term occurrences, then to the earlier passage; 0 when no term occurs."""
-    stems = {_stem(t) for t in terms}
-    if not stems:
+    wanted = sorted({_fold(t) for t in terms})
+    if not wanted:
         return 0
-    # one entry per word of the body, so word indexes match body.split()
-    flags = []
-    for w in body.split():
-        m = _WORD.search(nfkc(w))
-        flags.append(_stem(m.group(0).lower()) if m else "")
+    # per whitespace-separated word, the query terms among its tokens ("cpu/memory" has two)
+    found = [
+        {t for m in _WORD.finditer(nfkc(w)) for t in wanted if _matches(_fold(m.group(0)), t)}
+        for w in body.split()
+    ]
+    last = max(len(found) - WINDOW, 0)
+    starts = sorted({*range(0, last + 1, STEP), last})
     best, best_score = 0, (0, 0)
-    for start in range(0, max(len(flags) - WINDOW, 0) + 1, STEP):
-        window = flags[start : start + WINDOW]
-        hits = [w for w in window if w in stems]
-        score = (len(set(hits)), len(hits))
+    for start in starts:
+        window = found[start : start + WINDOW]
+        distinct = set().union(*window) if window else set()
+        score = (len(distinct), sum(len(w) for w in window))
         if score > best_score:
             best, best_score = start, score
     return best
@@ -98,11 +114,13 @@ class HybridSearch:
         )
         self.focus: dict[tuple[str, str], int] = {}  # file -> where its best vector chunk starts
         self.terms: list[str] = []  # this question's keyword terms
+        self.keyword_found: set[tuple[str, str]] = set()  # files this question's keyword search found
 
     def candidates(self, question: str) -> list[Hit]:
         self.focus = {}  # this question's matches only
         self.terms = query_terms(question)
         kw = self.keyword.search(question, self.pool)
+        self.keyword_found = {(h.doc_id, h.path) for h in kw}
         (found,) = self.vectors.search_many(self.embed([BGE_PREFIX + question]), self.pool, by="file")
         vec = []
         for f in found:
@@ -111,13 +129,17 @@ class HybridSearch:
         return interleave(kw, vec)
 
     def fetch(self, doc_id: str, path: str) -> str:
-        """A file's text for the checker: from LEAD_WORDS before its best vector chunk, or else its
-        best keyword passage for this question."""
+        """A file's text for the checker: from LEAD_WORDS before its best vector chunk; for a file
+        this question's keyword search found (and the vector search didn't), before its best keyword
+        passage; otherwise (such as a file a rewritten query found) from the start."""
+        return self._text(doc_id, path, keyword_focus=True)
+
+    def _text(self, doc_id: str, path: str, keyword_focus: bool) -> str:
         title, body = self.keyword.fields(doc_id, path)
         focus = self.focus.get((doc_id, path))
-        if focus is None:
+        if focus is None and keyword_focus and (doc_id, path) in self.keyword_found:
             focus = best_passage(self.terms, body)
-        start = focus - LEAD_WORDS
+        start = (focus or 0) - LEAD_WORDS
         if start <= 0:
             return f"{title}\n{body}"
         words = body.split()
@@ -131,7 +153,8 @@ class HybridSearch:
             return hits[:k]
         ordered = rerank(
             question,
-            [(str(i), [self.fetch(h.doc_id, h.path)]) for i, h in enumerate(hits)],
+            # the reranker reads keyword-only files from their start, as before passage focus
+            [(str(i), [self._text(h.doc_id, h.path, keyword_focus=False)]) for i, h in enumerate(hits)],
             self.reranker,
         )
         return [hits[int(i)] for i, _ in ordered][:k]

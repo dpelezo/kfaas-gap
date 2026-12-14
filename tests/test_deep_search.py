@@ -94,8 +94,8 @@ def _body(n, inserts):
 
 
 def test_the_best_passage_holds_the_most_distinct_question_terms():
-    body = _body(1000, [(30, "rollback"), (610, "rollback"), (650, "deployment"), (700, "freeze")])
-    assert best_passage(["rollback", "deploy", "freeze"], body) == 550  # 610, 650 and 700 in one window
+    body = _body(1000, [(30, "rollback"), (610, "rollback"), (650, "deployments"), (700, "freeze")])
+    assert best_passage(["rollback", "deployment", "freeze"], body) == 550  # 610, 650 and 700 together
     assert best_passage(["rollback"], body) == 0  # a tie goes to the earlier passage
     assert best_passage(["absent"], body) == 0
     assert best_passage([], body) == 0
@@ -105,6 +105,29 @@ def test_the_best_passage_holds_the_most_distinct_question_terms():
 def test_more_occurrences_break_a_tie_on_distinct_terms():
     body = _body(1000, [(30, "rollback"), (800, "rollback"), (820, "rollback.")])
     assert best_passage(["rollback"], body) == 650  # punctuation doesn't hide a word
+
+
+def test_a_match_in_the_last_words_is_reached():
+    body = _body(1001, [(1000, "rollback")])  # 1001 isn't on the 50-word grid
+    assert best_passage(["rollback"], body) == 801  # the passage ending at the last word
+
+
+@pytest.mark.parametrize(
+    ("term", "word", "found"),
+    [
+        ("cafe", "café", True),
+        ("café", "cafe", True),
+        ("study", "studies", True),
+        ("process", "processes", True),
+        ("database", "databases", True),
+        ("policy", "police", False),
+        ("memory", "cpu/memory", True),
+        ("api", "apis", False),  # too short to take an ending
+    ],
+)
+def test_term_matching(term, word, found):
+    body = _body(1000, [(900, word)])
+    assert (best_passage([term], body) > 0) is found
 
 
 def test_a_keyword_match_is_shown_from_its_best_passage_and_a_vector_one_from_its_chunk(tmp_path):
@@ -129,3 +152,32 @@ def test_a_keyword_match_is_shown_from_its_best_passage_and_a_vector_one_from_it
     passage = best_passage(["rollback", "freeze"], body)
     assert deep.fetch("kw", "p/kw.json").startswith(f"T\n(from word {passage - 100 + 1} of 1000) ")
     assert deep.fetch("vec", "p/vec.json").startswith("V\nw0")
+
+
+def test_a_rewrite_hit_and_the_reranker_read_a_keyword_file_from_its_start(tmp_path):
+    late = _body(1000, [(800, "rollback"), (810, "freeze")])
+    docs = [
+        {"doc_id": "kw", "source": "s", "path": "p/kw.json", "date": "", "title": "T", "text": late},
+        {"doc_id": "other", "source": "s", "path": "p/other.json", "date": "", "title": "O", "text": late},
+    ]
+    corpus = tmp_path / "corpus.jsonl"
+    corpus.write_text("".join(json.dumps(d) + "\n" for d in docs))
+    build(str(corpus), str(tmp_path / "k.sqlite"))
+    vec = tmp_path / "vec"
+    vec.mkdir()
+    _shard(vec, 0, [[1, 0]], ["x"], shards=1, paths=["p/x.json"], first=[0])
+    seen = []
+    deep = HybridSearch(
+        KeywordIndex(str(tmp_path / "k.sqlite")),
+        VectorIndex.load(str(vec), CORPUS, MODEL),
+        lambda t: np.array([[1.0, 0.0]] * len(t)),
+        reranker=lambda q, texts: [seen.append(t) or 0.0 for t in texts],
+        pool=1,
+    )
+    deep.keyword.search = lambda q, k: [deep.keyword.hit("kw", "p/kw.json")][:k]  # type: ignore[method-assign]
+    deep.vectors.search_many = lambda e, k, by="doc": [[]]  # type: ignore[method-assign]
+    deep("rollback freeze?", 1)
+    assert seen
+    assert not any("(from word" in t for t in seen)  # the reranker: the whole file
+    assert deep.fetch("kw", "p/kw.json").startswith("T\n(from word ")  # the checker: the passage
+    assert deep.fetch("other", "p/other.json").startswith("O\nw0")  # not found by this question's search
