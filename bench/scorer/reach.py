@@ -15,6 +15,11 @@ A keyword rank is a document's first hit position. A vector rank orders document
 chunk. A reranked rank orders the pool (keyword top N, then vector top N, without repeats) by
 each document's best window; a gold document outside the pool has no reranked rank.
 
+`by_type` counts, per question type, the questions with every and with at least one gold document
+in the pool (--pool). `gold_documents` counts the gold documents of the questions with none in the
+pool: how many are in the keyword index at all, and how many keyword search finds in its top 10
+when searching for the document's own title (is the document findable, or only the question hard?).
+
 `pool_sizes` reports, for each N in POOL_SIZES, how many questions have every gold document and
 how many have at least one in the pool, and the pool's mean size in documents. A document can
 have more than one file, so a detector reading the whole pool checks at least that many files.
@@ -106,6 +111,7 @@ def main(
     keyword_search: Callable[[str, int], list] | None = None,
     texts_of: Callable[[str], list[str]] | None = None,
     scorers: dict[str, Callable[[], Scorer]] | None = None,
+    title_of: Callable[[str], str | None] | None = None,
 ) -> dict:
     parser = argparse.ArgumentParser(description="Where gold documents rank (tuning analysis).")
     parser.add_argument("answer_key_dir")
@@ -170,6 +176,12 @@ def main(
 
         texts_of = all_files_text
 
+        def first_title(doc_id: str) -> str | None:
+            paths = kindex.paths(doc_id)
+            return kindex.hit(doc_id, paths[0]).title if paths else None
+
+        title_of = first_title
+
     if keyword_search is None:  # vector-only report
         _write(args.out, result)
         return result
@@ -185,6 +197,23 @@ def main(
             g <= set(p) for g, p in zip(gold, pools, strict=True)
         ),
     }
+    by_type: dict[str, dict[str, int]] = {}
+    for q, g, p in zip(questions, gold, pools, strict=True):
+        row = by_type.setdefault(q.get("question_type") or "unknown", {"questions": 0, "every": 0, "any": 0})
+        row["questions"] += 1
+        row["every"] += g <= set(p)
+        row["any"] += bool(g & set(p))
+    result["by_type"] = dict(sorted(by_type.items()))
+    if title_of is not None:
+        unreached = {d for g, p in zip(gold, pools, strict=True) if not g & set(p) for d in g}
+        titles = {d: title_of(d) for d in sorted(unreached)}
+        result["gold_documents"] = {
+            "of_questions_with_none_in_the_pool": len(unreached),
+            "not_in_the_keyword_index": sum(t is None for t in titles.values()),
+            "found_by_their_own_title_in_keyword_top_10": sum(
+                t is not None and d in {h.doc_id for h in keyword_search(t, 10)} for d, t in titles.items()
+            ),
+        }
     result["pool_sizes"] = {}
     for n in POOL_SIZES:
         sized = [set(pool(k, v, n)) for k, v in zip(keyword, prefixed, strict=True)]
