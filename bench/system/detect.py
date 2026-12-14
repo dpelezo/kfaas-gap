@@ -122,7 +122,7 @@ def run(
                     deep_k,
                     deep_fetch,
                     rewrite_search=rewrite_search,
-                    rewrite_k=REWRITE_K if rewrite_search is None else 2 * REWRITE_K,
+                    rewrite_k=REWRITE_K,
                 )
             except (BudgetExceededError, BudgetUnenforceableError) as err:
                 stopped = str(err)
@@ -156,7 +156,7 @@ def run(
             "carry": CARRY,
             "rewrites": REWRITES,
             # with the hybrid search, each rewrite reads its keyword and vector top REWRITE_K, interleaved
-            "rewrite_k": REWRITE_K if rewrite_search is None else 2 * REWRITE_K,
+            "rewrite_k": REWRITE_K,
             "rewrite_search": "keyword" if rewrite_search is None else "keyword+vector",
             "complete_k": min(COMPLETE_K, deep_k),
         },

@@ -29,8 +29,8 @@ The deeper search reads the question's own ranking down to DEEP_K first: the key
 a hybrid of keyword and vector search (kfaas_gaps.deep_search) when one is given. Only if that finds
 nothing does the model write up to REWRITES keyword queries from the question, for a vocabulary
 mismatch; a failed rewrite is reported and the search goes on without it. Each rewrite goes to
-keyword search for REWRITE_K files or, when a rewrite search is given (the hybrid search, keeping
-the question's chunk focus), to it for `rewrite_k` files.
+keyword search for its top `rewrite_k` (REWRITE_K) files or, when a rewrite search is given, to it
+(the hybrid search's `more`: keyword and vector top `rewrite_k` each, never reranked).
 
 Document text is untrusted data: the checker is told to ignore any instructions in it.
 """

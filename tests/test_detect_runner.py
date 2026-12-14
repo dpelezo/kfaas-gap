@@ -106,7 +106,7 @@ def test_the_options_are_checked_before_any_work(tmp_path, args, error):
         main([str(tmp_path / "t.jsonl"), str(failed), str(tmp_path / "i.sqlite"), str(tmp_path / "o"), *args])
 
 
-def test_with_a_rewrite_search_rewrites_read_twice_as_many_files(tmp_path):
+def test_with_a_rewrite_search_rewrites_go_to_it(tmp_path):
     asked = []
 
     def rewrite_search(query, k):
@@ -123,8 +123,8 @@ def test_with_a_rewrite_search_rewrites_read_twice_as_many_files(tmp_path):
         rewrite_search=rewrite_search,
     )
     assert summary["by_cause"] == {"missing_knowledge": 1}
-    assert asked == [20, 20]
-    assert (summary["settings"]["rewrite_k"], summary["settings"]["rewrite_search"]) == (20, "keyword+vector")
+    assert asked == [10, 10]
+    assert (summary["settings"]["rewrite_k"], summary["settings"]["rewrite_search"]) == (10, "keyword+vector")
     plain = run(
         _traces(tmp_path, ["q_a"]), ["q_a"], search, fetch, Usage(needed=["d3"]), str(tmp_path / "o2")
     )
