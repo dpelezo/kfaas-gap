@@ -222,12 +222,19 @@ def diagnose(
     client: Chat,
     deep: Search | None = None,
     deep_k: int = DEEP_K,
+    deep_fetch: Fetch | None = None,
 ) -> Diagnosis:
     """The cause of one failed question, with the checks that decided it. `deep` is the deeper
     search (kfaas_gaps.deep_search.HybridSearch); without one, the keyword ranking is read."""
     diagnosis = Diagnosis(cause="missing_knowledge")
     retrieved_keys = {_key(h) for h in retrieved}
     retrieved_ids = {h.doc_id for h in retrieved}
+
+    def fetch_any(doc_id: str, path: str) -> str:
+        # retrieved files as the agent saw them; deeper ones as the deeper search shows them
+        if (doc_id, path) in retrieved_keys or deep_fetch is None:
+            return fetch(doc_id, path)
+        return deep_fetch(doc_id, path)
 
     def words_for(h: Hit) -> int:
         return RETRIEVED_WORDS if _key(h) in retrieved_keys else DEEPER_WORDS
@@ -237,7 +244,7 @@ def diagnose(
     def look(hits: list[Hit], stage: str) -> bool:
         nonlocal carry
         batch = carry + hits
-        check, problems = check_batch(question, batch, stage, fetch, client, words_for)
+        check, problems = check_batch(question, batch, stage, fetch_any, client, words_for)
         diagnosis.checks.append(check)
         diagnosis.problems += problems
         if check.contains_answer:

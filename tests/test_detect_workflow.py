@@ -68,7 +68,7 @@ DEFAULTS = {
     "VECTORS_RUN": "49050926700",
     "RERANKER": "",
     "POOL": "40",
-    "DEEP_K": "40",
+    "DEEP_K": "80",
 }
 
 
@@ -80,7 +80,9 @@ DEFAULTS = {
         ({"RERANKER": "Xenova/ms-marco-MiniLM-L-12-v2"}, None),
         ({"AGENT_RUN": "x"}, "agent_run"),
         ({"BUDGET": "999999"}, "token_budget"),
-        ({"BUDGET": "10000001"}, "token_budget"),
+        ({"BUDGET": "15000001"}, "token_budget"),
+        ({"POOL": "40", "DEEP_K": "81"}, "reads past the pool"),
+        ({"VECTORS_RUN": "", "POOL": "10", "DEEP_K": "100"}, None),
         ({"VECTORS_RUN": "abc"}, "vectors_run_id"),
         ({"VECTORS_RUN": "", "RERANKER": "Xenova/ms-marco-MiniLM-L-12-v2"}, "needs vectors_run_id"),
         ({"RERANKER": "not a model"}, "not a model name"),

@@ -80,6 +80,7 @@ def run(
     deep: Search | None = None,
     deep_k: int = DEEP_K,
     deep_settings: dict | None = None,
+    deep_fetch: Fetch | None = None,
 ) -> dict:
     traces: dict[str, dict] = {}
     with open(traces_path, encoding="utf-8") as fh:
@@ -109,7 +110,9 @@ def run(
         for qid in sorted(failed):
             trace = traces[qid]
             try:
-                d = diagnose(trace["input"]["question"], _hits(trace), search, fetch, client, deep, deep_k)
+                d = diagnose(
+                    trace["input"]["question"], _hits(trace), search, fetch, client, deep, deep_k, deep_fetch
+                )
             except (BudgetExceededError, BudgetUnenforceableError) as err:
                 stopped = str(err)
                 break
@@ -160,9 +163,16 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--reranker", default="", help="a fastembed cross-encoder to order the pool")
     parser.add_argument("--pool", type=int, default=40, help="candidates from each search")
     parser.add_argument("--deep-k", type=int, default=DEEP_K, help="deeper documents read per question")
+    parser.add_argument(
+        "--vectors-run", default="", help="the vectors run the shards came from, for the record"
+    )
     args = parser.parse_args(argv)
     if args.deep_k < 1 or args.pool < 1:
         raise SystemExit("--deep-k and --pool must be at least 1")
+    if args.vectors and args.deep_k > 2 * args.pool:
+        raise SystemExit(
+            f"--deep-k {args.deep_k} reads past the pool: keyword and vector give at most {2 * args.pool}"
+        )
     if args.reranker and not args.vectors:
         raise SystemExit("--reranker needs --vectors")
     if args.vectors and not args.corpus_sha256:
@@ -174,6 +184,7 @@ def main(argv: list[str] | None = None) -> None:
     index = KeywordIndex(args.index)
     client = ChatClient.from_env()  # before loading models, so a bad setting fails fast
     deep, deep_settings = None, None
+    deep_fetch = None
     if args.vectors:
         from kfaas_gaps.deep_search import HybridSearch
         from kfaas_gaps.rerank import fastembed_reranker, supported_rerankers
@@ -184,11 +195,33 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(f"not a fastembed reranker: {args.reranker}")
         embedder = fastembed_embedder()
         vectors = VectorIndex.load(args.vectors, args.corpus_sha256, embedder.model_sha256)
+        if vectors.documents() != index.count():
+            raise SystemExit(
+                f"the vector index has {vectors.documents()} files and the keyword index {index.count()}; "
+                "they weren't built on the same corpus"
+            )
         reranker = fastembed_reranker(args.reranker) if args.reranker else None
         deep = HybridSearch(index, vectors, embedder.embed, reranker, args.pool)
-        deep_settings = {"kind": "keyword+vector", "pool": args.pool, "reranker": args.reranker or None}
+        deep_fetch = deep.fetch
+        deep_settings = {
+            "kind": "keyword+vector",
+            "pool": args.pool,
+            "reranker": args.reranker or None,
+            "vectors_run": args.vectors_run or None,
+            "corpus_sha256": args.corpus_sha256,
+            "embedding_model_sha256": embedder.model_sha256,
+        }
     summary = run(
-        args.traces, failed, index.search, index.text, client, args.out_dir, deep, args.deep_k, deep_settings
+        args.traces,
+        failed,
+        index.search,
+        index.text,
+        client,
+        args.out_dir,
+        deep,
+        args.deep_k,
+        deep_settings,
+        deep_fetch,
     )
     json.dump(summary, sys.stdout, indent=1)
     print()

@@ -27,7 +27,7 @@ from collections.abc import Callable
 import numpy as np
 
 from kfaas_gaps.rerank import Scorer, rerank
-from kfaas_gaps.vector_index import BGE_PREFIX, VectorIndex
+from kfaas_gaps.vector_index import BGE_PREFIX, Found, VectorIndex
 
 BUCKETS = ((10, "1-10"), (40, "11-40"), (100, "41-100"), (200, "101-200"))
 DEPTH = 200
@@ -138,8 +138,8 @@ def main(
     texts = [q["question"] for q in questions]
     gold = [set(q["expected_doc_ids"]) for q in questions]
 
-    def ranks_of(results: list[list[tuple[str, str, float]]]) -> list[dict[str, int]]:
-        return [{doc: i for i, (doc, _, _) in enumerate(r, 1)} for r in results]
+    def ranks_of(results: list[list[Found]]) -> list[dict[str, int]]:
+        return [{f.doc_id: i for i, f in enumerate(r, 1)} for r in results]
 
     plain = ranks_of(index.search_many(embed(texts), DEPTH))
     prefixed = ranks_of(index.search_many(embed([BGE_PREFIX + t for t in texts]), DEPTH))

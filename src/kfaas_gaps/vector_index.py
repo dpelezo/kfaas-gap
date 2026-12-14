@@ -52,22 +52,30 @@ def check_shards(vectors_dir: str, corpus_sha256: str, model_sha256: str | None)
     return bases
 
 
-def best_docs(
-    scores: np.ndarray, docs: np.ndarray, paths: np.ndarray, keep: int
-) -> list[tuple[float, str, str]]:
-    """The best `keep` documents of one shard by their best chunk, exactly."""
+def best_docs(scores: np.ndarray, keys: np.ndarray, keep: int) -> list[tuple[float, int]]:
+    """The best `keep` distinct keys of one shard by their best chunk: (score, chunk index)."""
     if keep < 1:
         raise ValueError(f"keep must be at least 1, got {keep}")
-    out: list[tuple[float, str, str]] = []
+    out: list[tuple[float, int]] = []
     seen: set[str] = set()
     for i in np.argsort(-scores, kind="stable"):
-        doc = str(docs[i])
-        if doc not in seen:
-            seen.add(doc)
-            out.append((float(scores[i]), doc, str(paths[i])))
+        key = str(keys[i])
+        if key not in seen:
+            seen.add(key)
+            out.append((float(scores[i]), int(i)))
             if len(out) == keep:
                 break
     return out
+
+
+@dataclass(frozen=True)
+class Found:
+    """One search result: the document, the file and chunk of its best match, and the score."""
+
+    doc_id: str
+    path: str
+    first_word: int  # where the best chunk starts in the file's body (negative: in a long title)
+    score: float
 
 
 @dataclass
@@ -75,6 +83,8 @@ class _Shard:
     vectors: np.ndarray  # float16, unit rows
     docs: np.ndarray
     paths: np.ndarray
+    first_words: np.ndarray
+    files: np.ndarray  # doc_id + NUL + path
 
 
 class VectorIndex:
@@ -90,32 +100,45 @@ class VectorIndex:
                 rows = [json.loads(line) for line in fh]
             if len(rows) != len(vectors):
                 raise SystemExit(f"{base}: {len(vectors)} vectors but {len(rows)} chunk rows")
-            shards.append(
-                _Shard(vectors, np.array([r["doc_id"] for r in rows]), np.array([r["path"] for r in rows]))
-            )
+            docs = np.array([r["doc_id"] for r in rows])
+            paths = np.array([r["path"] for r in rows])
+            first = np.array([int(r.get("first_word", 0)) for r in rows])
+            files = np.array([f"{d}\x00{p}" for d, p in zip(docs, paths, strict=True)])
+            shards.append(_Shard(vectors, docs, paths, first, files))
         return cls(shards)
 
-    def search_many(self, queries: np.ndarray, k: int) -> list[list[tuple[str, str, float]]]:
-        """Per query, the top k documents (doc_id, path of its best chunk, score). The shards stay
-        in memory (about 1.8 GB for the full corpus) so that a run can search many times."""
+    def search_many(self, queries: np.ndarray, k: int, by: str = "doc") -> list[list[Found]]:
+        """Per query, the top k documents (by="doc") or files (by="file", so two files sharing an
+        ID both appear), each with where its best chunk is. The shards stay in memory (about
+        1.8 GB for the full corpus) so that a run can search many times."""
         if k < 1:
             raise ValueError(f"k must be at least 1, got {k}")
-        best: list[list[tuple[float, str, str]]] = [[] for _ in range(len(queries))]
+        if by not in ("doc", "file"):
+            raise ValueError(f"by must be doc or file, got {by!r}")
+        best: list[list[tuple[float, Found]]] = [[] for _ in range(len(queries))]
         q32 = np.asarray(queries, dtype=np.float32)
         for shard in self.shards:
             scores = q32 @ shard.vectors.astype(np.float32).T
+            keys = shard.docs if by == "doc" else shard.files
             for q in range(len(q32)):
-                best[q] += best_docs(scores[q], shard.docs, shard.paths, k)
+                for score, i in best_docs(scores[q], keys, k):
+                    found = Found(str(shard.docs[i]), str(shard.paths[i]), int(shard.first_words[i]), score)
+                    best[q].append((score, found))
         out = []
         for pairs in best:
             pairs.sort(key=lambda p: -p[0])
-            ranked: list[tuple[str, str, float]] = []
-            seen: set[str] = set()
-            for score, doc, path in pairs:
-                if doc not in seen:
-                    seen.add(doc)
-                    ranked.append((doc, path, score))
+            ranked: list[Found] = []
+            seen: set[tuple[str, ...]] = set()
+            for _, f in pairs:
+                key = (f.doc_id,) if by == "doc" else (f.doc_id, f.path)
+                if key not in seen:
+                    seen.add(key)
+                    ranked.append(f)
                     if len(ranked) == k:
                         break
             out.append(ranked)
         return out
+
+    def documents(self) -> int:
+        """Distinct documents (doc_id, path) in the index."""
+        return len({str(f) for shard in self.shards for f in shard.files})

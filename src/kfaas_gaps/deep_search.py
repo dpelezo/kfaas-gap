@@ -12,7 +12,9 @@ alone. So the deeper search pools both:
     deep = HybridSearch(keyword_index, vector_index, embed, reranker=None, pool=40)
     hits = deep(question, k)   # files, best first
 
-Files are told apart by (doc_id, path), as in the index.
+Files are told apart by (doc_id, path), as in the index; two files sharing an ID can both come
+from vector search. For a file found by vector search, `fetch` shows its text from shortly before
+its best chunk, so the checker reads the passage that matched rather than only the file's start.
 """
 
 from __future__ import annotations
@@ -24,6 +26,8 @@ import numpy as np
 from kfaas_gaps.keyword_index import Hit, KeywordIndex
 from kfaas_gaps.rerank import Scorer, rerank
 from kfaas_gaps.vector_index import BGE_PREFIX, VectorIndex
+
+LEAD_WORDS = 100  # words shown before a vector match's best chunk
 
 Embed = Callable[[list[str]], np.ndarray]
 
@@ -60,12 +64,27 @@ class HybridSearch:
             reranker,
             pool,
         )
+        self.focus: dict[tuple[str, str], int] = {}  # file -> where its best vector chunk starts
 
     def candidates(self, question: str) -> list[Hit]:
+        self.focus = {}  # this question's matches only
         kw = self.keyword.search(question, self.pool)
-        (found,) = self.vectors.search_many(self.embed([BGE_PREFIX + question]), self.pool)
-        vec = [self.keyword.hit(doc, path, score) for doc, path, score in found]
+        (found,) = self.vectors.search_many(self.embed([BGE_PREFIX + question]), self.pool, by="file")
+        vec = []
+        for f in found:
+            vec.append(self.keyword.hit(f.doc_id, f.path, f.score))
+            if f.first_word > 0:
+                self.focus[(f.doc_id, f.path)] = f.first_word
         return interleave(kw, vec)
+
+    def fetch(self, doc_id: str, path: str) -> str:
+        """A file's text for the checker: from LEAD_WORDS before its best vector chunk, if any."""
+        title, body = self.keyword.fields(doc_id, path)
+        start = self.focus.get((doc_id, path), 0) - LEAD_WORDS
+        if start <= 0:
+            return f"{title}\n{body}"
+        words = body.split()
+        return f"{title}\n(from word {start + 1} of {len(words)}) " + " ".join(words[start:])
 
     def __call__(self, question: str, k: int) -> list[Hit]:
         if k < 1:
@@ -75,7 +94,7 @@ class HybridSearch:
             return hits[:k]
         ordered = rerank(
             question,
-            [(str(i), [self.keyword.text(h.doc_id, h.path)]) for i, h in enumerate(hits)],
+            [(str(i), [self.fetch(h.doc_id, h.path)]) for i, h in enumerate(hits)],
             self.reranker,
         )
         return [hits[int(i)] for i, _ in ordered][:k]

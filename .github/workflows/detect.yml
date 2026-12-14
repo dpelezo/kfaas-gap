@@ -17,9 +17,14 @@ name: detect
 # and local builds are the same size), but size alone can't prove identical rankings if the
 # index code changed between the agent's run and this one.
 #
-# Cost, from a free dry run of 10 traces with a stand-in model: at most 7 calls and about 82,000
+# Deeper search: with vectors_run_id, keyword and vector results are pooled (POOL from each) and
+# DEEP_K of them are read, at most 2 x POOL. Without it, the keyword ranking alone.
+#
+# Cost, from a free dry run of 10 traces with a stand-in model (keyword only, DEEP_K 40): at most 7 calls and about 82,000
 # prompt tokens per failed question (when nothing is found). 67 failures: at most about 5.5 million
-# tokens. The default budget, 8,000,000, leaves room for the client's high estimates.
+# tokens. Each further 10 deeper documents adds a check of about 11,000 prompt tokens, so DEEP_K
+# 80 is at most about 11 calls and 125,000 tokens per question, 8.4 million for 67. The default
+# budget, 12,000,000, leaves room for the client's high estimates; raise it for DEEP_K 100.
 
 on:
   workflow_dispatch:
@@ -31,10 +36,10 @@ on:
         description: "Run of the evaluate workflow that judged that agent run"
         required: true
       token_budget:
-        description: "Token budget for the detector (1,000,000 to 10,000,000)"
-        default: "8000000"
+        description: "Token budget for the detector (1,000,000 to 15,000,000)"
+        default: "12000000"
       vectors_run_id:
-        description: "Run of the vectors workflow for the deeper search (empty: keyword only)"
+        description: "Run of the vectors workflow for the deeper search (empty: keyword only). Its shards are kept 90 days; re-run vectors.yml after that"
         default: "49050926700"
       reranker:
         description: "fastembed cross-encoder that orders the deeper search's pool (empty: none)"
@@ -43,8 +48,8 @@ on:
         description: "Candidates from each of keyword and vector search (10 to 200)"
         default: "40"
       deep_k:
-        description: "Deeper documents read per failed question (10 to 100)"
-        default: "40"
+        description: "Deeper documents read per failed question (10 to 100, at most 2 x pool)"
+        default: "80"
 
 permissions:
   contents: read
@@ -84,8 +89,8 @@ jobs:
               if not os.environ[name].isdigit():
                   raise SystemExit(f"{name.lower()} must be a run number, got {os.environ[name]!r}")
           budget = os.environ["BUDGET"]
-          if not (budget.isdigit() and 1_000_000 <= int(budget) <= 10_000_000):
-              raise SystemExit(f"token_budget must be a whole number from 1,000,000 to 10,000,000, got {budget!r}")
+          if not (budget.isdigit() and 1_000_000 <= int(budget) <= 15_000_000):
+              raise SystemExit(f"token_budget must be a whole number from 1,000,000 to 15,000,000, got {budget!r}")
           vectors, reranker = os.environ["VECTORS_RUN"], os.environ["RERANKER"]
           if vectors and not vectors.isdigit():
               raise SystemExit(f"vectors_run_id must be a run number or empty, got {vectors!r}")
@@ -98,15 +103,20 @@ jobs:
               value = os.environ[name]
               if not (value.isdigit() and low <= int(value) <= high):
                   raise SystemExit(f"{name.lower()} must be a whole number from {low} to {high}, got {value!r}")
+          if vectors and int(os.environ["DEEP_K"]) > 2 * int(os.environ["POOL"]):
+              raise SystemExit("deep_k reads past the pool: at most 2 x pool")
           EOF
-      - name: Check both runs are successful runs of the right workflows
+      - name: Check the runs are successful runs of the right workflows
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
           python3 - <<'EOF'
           import json, os, urllib.request
-          for run_id, path in ((os.environ["AGENT_RUN"], "agent.yml"), (os.environ["EVALUATE_RUN"], "evaluate.yml")):
+          runs = [(os.environ["AGENT_RUN"], "agent.yml"), (os.environ["EVALUATE_RUN"], "evaluate.yml")]
+          if os.environ["VECTORS_RUN"]:
+              runs.append((os.environ["VECTORS_RUN"], "vectors.yml"))
+          for run_id, path in runs:
               url = f"https://api.github.com/repos/{os.environ['REPO']}/actions/runs/{run_id}"
               request = urllib.request.Request(url, headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}"})
               with urllib.request.urlopen(request, timeout=60) as r:
@@ -255,7 +265,7 @@ jobs:
           deeper=()
           if [ -n "$VECTORS_RUN" ]; then
             corpus="$(python3 -c 'import json; print(json.load(open("data/corpus.jsonl.manifest.json"))["corpus_sha256"])')"
-            deeper=(--vectors vectors --corpus-sha256 "$corpus" --pool "$POOL")
+            deeper=(--vectors vectors --corpus-sha256 "$corpus" --pool "$POOL" --vectors-run "$VECTORS_RUN")
             if [ -n "$RERANKER" ]; then deeper+=(--reranker "$RERANKER"); fi
           fi
           uv run python -m bench.system.detect run/traces.jsonl failed/failed_ids.json data/keyword.sqlite detector \

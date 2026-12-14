@@ -296,3 +296,20 @@ def test_paths_lists_every_file_with_an_id(tmp_path):
     idx = KeywordIndex(str(tmp_path / "i.sqlite"))
     assert idx.paths("same") == ["a/1.json", "b/1.json"]
     assert idx.paths("none") == []
+
+
+def test_hit_fields_and_count(tmp_path):
+    docs = [
+        {"doc_id": "a", "source": "s", "path": "p/a.json", "date": "2026-01-01", "title": "T", "text": "body"}
+    ]
+    p = tmp_path / "corpus.jsonl"
+    p.write_text("\n".join(json.dumps(d) for d in docs) + "\n")
+    build(str(p), str(tmp_path / "i.sqlite"))
+    idx = KeywordIndex(str(tmp_path / "i.sqlite"))
+    assert idx.hit("a", "p/a.json", 0.5).title == "T"
+    assert idx.fields("a", "p/a.json") == ("T", "body")
+    assert idx.count() == 1
+    with pytest.raises(LookupError):
+        idx.hit("a", "nope")
+    with pytest.raises(LookupError):
+        idx.fields("a", "nope")

@@ -62,3 +62,25 @@ def test_limits_below_one_are_refused(indexes):
         HybridSearch(keyword, vectors, lambda t: np.zeros((1, 2)), pool=0)
     with pytest.raises(ValueError, match="k must be at least 1"):
         HybridSearch(keyword, vectors, lambda t: np.zeros((1, 2)))("q", 0)
+
+
+def test_a_vector_match_is_shown_from_just_before_its_best_chunk(tmp_path):
+    body = " ".join(f"w{i}" for i in range(1000))
+    docs = [{"doc_id": "long", "source": "s", "path": "p/long.json", "date": "", "title": "T", "text": body}]
+    corpus = tmp_path / "corpus.jsonl"
+    corpus.write_text("".join(json.dumps(d) + "\n" for d in docs))
+    build(str(corpus), str(tmp_path / "k.sqlite"))
+    vec = tmp_path / "vec"
+    vec.mkdir()
+    _shard(vec, 0, [[1, 0]], ["long"], shards=1, paths=["p/long.json"], first=[600])
+    keyword = KeywordIndex(str(tmp_path / "k.sqlite"))
+    deep = HybridSearch(
+        keyword, VectorIndex.load(str(vec), CORPUS, MODEL), lambda t: np.array([[1.0, 0.0]] * len(t))
+    )
+    assert deep.fetch("long", "p/long.json").startswith("T\nw0")  # before any search: from the start
+    deep.candidates("anything")
+    shown = deep.fetch("long", "p/long.json")
+    assert shown.startswith("T\n(from word 501 of 1000) w500 ")
+    deep.candidates("other")  # focus is per question
+    deep.focus.clear()
+    assert deep.fetch("long", "p/long.json").startswith("T\nw0")
