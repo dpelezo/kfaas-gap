@@ -3,7 +3,8 @@
 Given a failed question and the documents the agent retrieved, the detector decides the cause, in
 the same order as the benchmark's ground truth (bench/plan.md):
 
-- model: the retrieved documents already hold what the question needs; the model didn't use it.
+- model: the retrieved documents already hold what the question needs, and the deeper search adds
+  nothing needed; the model didn't use it.
 - retrieval: they don't, but a deeper search of the same index finds documents that do (alone or
   with retrieved ones). The knowledge exists; the agent's retrieval missed it.
 - missing_knowledge: neither the retrieved documents nor the deeper search hold it. This is the
@@ -15,6 +16,11 @@ the detector sees only what a deployed agent's operator has (the trace and the i
 counts only with at least one cited document it was shown. Documents that hold part of the
 facts are carried into the next batch (up to CARRY), so facts split across batches can still be
 put together.
+
+A "yes" from the retrieved documents alone isn't final: a question can need several documents, and
+the checker may accept part of the facts as all of them. So the detector then shows the cited
+retrieved documents with the top COMPLETE_K deeper documents, a batch at a time; if the checker
+cites any deeper document as holding needed facts (fully or partly), the cause is retrieval.
 
 The deeper search reads the question's own ranking down to DEEP_K first: the keyword ranking, or
 a hybrid of keyword and vector search (kfaas_gaps.deep_search) when one is given. Only if that finds
@@ -55,6 +61,7 @@ CARRY = 5  # partly relevant documents carried into the next check
 DEEP_K = 40  # how far down the question's own ranking the deeper search reads
 REWRITES = 2  # extra keyword queries written from the question
 REWRITE_K = 10  # documents per extra query
+COMPLETE_K = 30  # deeper documents checked for missing facts after a "model" verdict
 CHECK_TOKENS = 300
 REWRITE_TOKENS = 200
 
@@ -223,6 +230,7 @@ def diagnose(
     deep: Search | None = None,
     deep_k: int = DEEP_K,
     deep_fetch: Fetch | None = None,
+    complete_k: int = COMPLETE_K,
 ) -> Diagnosis:
     """The cause of one failed question, with the checks that decided it. `deep` is the deeper
     search (kfaas_gaps.deep_search.HybridSearch); without one, the keyword ranking is read."""
@@ -257,10 +265,30 @@ def diagnose(
         carry = [shown[p] for p in check.partial if p in shown][:CARRY]
         return False
 
+    seen = set(retrieved_keys)
+
+    def complete() -> None:
+        """After "model": does the deeper search hold needed facts the retrieved evidence lacks?"""
+        cited = {e: h for h in retrieved for e in diagnosis.evidence if h.doc_id == e}
+        evidence_hits = list(cited.values())[:CARRY]
+        for hits in _batches(_new_hits([(question, complete_k)], seen, deep or search)):
+            check, problems = check_batch(
+                question, evidence_hits + hits, "complete", fetch_any, client, words_for
+            )
+            diagnosis.checks.append(check)
+            diagnosis.problems += problems
+            deeper = {h.doc_id for h in hits} - retrieved_ids
+            added = [d for d in check.evidence + check.partial if d in deeper]
+            if added:
+                diagnosis.cause = "retrieval"
+                diagnosis.evidence = list(dict.fromkeys(diagnosis.evidence + added))
+                return
+
     for batch in _batches(retrieved):
         if look(batch, "retrieved"):
+            if diagnosis.cause == "model" and complete_k > 0:
+                complete()
             return diagnosis
-    seen = set(retrieved_keys)
     for batch in _batches(_new_hits([(question, deep_k)], seen, deep or search)):
         if look(batch, "deeper"):
             return diagnosis

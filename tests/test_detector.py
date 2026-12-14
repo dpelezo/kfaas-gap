@@ -74,7 +74,56 @@ def test_the_answer_in_the_retrieved_documents_is_a_model_failure():
     chat = FakeChat(needed=["d3"])
     d = diagnose("q?", RETRIEVED, search, fetch, chat)
     assert (d.cause, d.evidence) == ("model", ["d3"])
-    assert len(chat.calls) == 1  # no deeper search
+    # the completeness check read d10 to d29 (COMPLETE_K 30, less the 10 retrieved) and found nothing needed
+    assert [c.stage for c in d.checks] == ["retrieved", "complete", "complete"]
+    assert _shown(chat.calls[1])[0] == "d3"  # the cited evidence is shown with the deeper documents
+
+
+def test_without_the_completeness_check_a_model_verdict_is_final():
+    chat = FakeChat(needed=["d3"])
+    d = diagnose("q?", RETRIEVED, search, fetch, chat, complete_k=0)
+    assert d.cause == "model"
+    assert len(chat.calls) == 1
+
+
+class LenientChat(FakeChat):
+    """A checker that takes part of the facts for all of them: yes as soon as any needed document is shown."""
+
+    def chat(self, messages, max_tokens=800):
+        self.calls.append(messages)
+        hits = sorted(self.needed & set(_shown(messages)))
+        return _Reply(json.dumps({"contains_answer": bool(hits), "document_ids": hits, "partial_ids": []}))
+
+
+def test_a_needed_deeper_document_turns_a_model_verdict_into_retrieval():
+    chat = LenientChat(needed=["d3", "d15"])
+    d = diagnose("q?", RETRIEVED, search, fetch, chat)
+    assert (d.cause, d.evidence) == ("retrieval", ["d3", "d15"])
+    assert [c.stage for c in d.checks] == [
+        "retrieved",
+        "complete",
+    ]  # stops at the first needed deeper document
+
+
+def test_a_deeper_document_cited_as_partial_counts_too():
+    class PartialChat(FakeChat):
+        def chat(self, messages, max_tokens=800):
+            self.calls.append(messages)
+            shown = set(_shown(messages))
+            partial = sorted({"d22"} & shown)
+            return _Reply(
+                json.dumps(
+                    {
+                        "contains_answer": "d3" in shown,
+                        "document_ids": ["d3"] if "d3" in shown else [],
+                        "partial_ids": partial,
+                    }
+                )
+            )
+
+    d = diagnose("q?", RETRIEVED, search, fetch, PartialChat())
+    assert (d.cause, d.evidence) == ("retrieval", ["d3", "d22"])
+    assert [c.stage for c in d.checks] == ["retrieved", "complete", "complete"]
 
 
 def test_the_answer_further_down_is_a_retrieval_failure_without_any_rewrite():

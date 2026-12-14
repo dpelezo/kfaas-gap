@@ -81,7 +81,7 @@ def test_one_row_per_failed_question():
     a, b, c = table
     assert (a["agree"], a["gold"], a["answered_at"], a["evidence_gold"]) == (True, "all cited", "deeper", 1)
     assert (b["gold_shown"], b["gold_cited"]) == (1, 0)
-    assert a["batches"] == {"retrieved": 1, "deeper": 1}
+    assert a["batches"] == {"retrieved": 1, "deeper": 1, "complete": 0}
     assert (b["agree"], b["gold"], b["answered_at"]) == (False, "partly shown, none cited", None)
     assert (c["detector_cause"], c["gold"], c["evidence_gold"], c["evidence_other"]) == (
         "model",
