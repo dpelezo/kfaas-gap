@@ -153,7 +153,8 @@ def test_every_printed_file_ends_its_line_before_the_end_marker():
         ("held_out", "held out once", "350", "12000000", "needs confirm"),
         ("tuning", "held-out once", "50", "1500000", "needs confirm"),
         ("held_out", "held-out once", "150", "12000000", "all 350"),
-        ("held_out", "held-out once", "350", "5000000", "too small for 350"),
+        ("held_out", "held-out once", "350", "11000000", "budget bench/plan.md fixes"),
+        ("tuning", "yes", "50", "1500000", "needs confirm"),
         ("all", "", "50", "1500000", "split must be"),
     ],
 )

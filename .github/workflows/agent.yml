@@ -75,13 +75,15 @@ jobs:
           split, confirm = os.environ["SPLIT"], os.environ["CONFIRM"]
           if split not in ("tuning", "held_out"):
               raise SystemExit(f"split must be tuning or held_out, got {split!r}")
-          if (split == "held_out") != (confirm == "held-out once"):
+          if confirm != {"tuning": "", "held_out": "held-out once"}[split]:
               raise SystemExit("a held_out run needs confirm set to: held-out once (and a tuning run, confirm empty)")
           limit, budget = os.environ["LIMIT"], os.environ["BUDGET"]
           if split == "tuning" and not (limit.isdigit() and 1 <= int(limit) <= 150):
               raise SystemExit(f"limit must be a whole number from 1 to 150, got {limit!r}")
           if split == "held_out" and limit != "350":
               raise SystemExit(f"a held_out run answers all 350 questions: limit must be 350, got {limit!r}")
+          if split == "held_out" and budget != "12000000":
+              raise SystemExit("a held_out run uses the budget bench/plan.md fixes: 12000000")
           if not (budget.isdigit() and 1 <= int(budget) <= 12_000_000):
               raise SystemExit(f"token_budget must be a whole number from 1 to 12,000,000, got {budget!r}")
           if int(budget) < 30_000 * int(limit):

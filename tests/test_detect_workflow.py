@@ -83,7 +83,7 @@ DEFAULTS = {
         ({"RERANKER": "Xenova/ms-marco-MiniLM-L-12-v2"}, None),
         ({"AGENT_RUN": "x"}, "agent_run"),
         ({"BUDGET": "999999"}, "token_budget"),
-        ({"BUDGET": "15000001"}, "token_budget"),
+        ({"BUDGET": "25000001"}, "token_budget"),
         ({"POOL": "40", "DEEP_K": "81"}, "reads past the pool"),
         ({"VECTORS_RUN": "", "POOL": "10", "DEEP_K": "100"}, None),
         ({"VECTORS_RUN": "abc"}, "vectors_run_id"),
@@ -98,10 +98,62 @@ DEFAULTS = {
         ({"LIMIT": "-1"}, "limit"),
         ({"LIMIT": "201"}, "limit"),
         ({"LIMIT": "00"}, "leading zeros"),
-        ({"SPLIT": "held_out", "CONFIRM": "held-out once"}, None),
+        (
+            {
+                "SPLIT": "held_out",
+                "CONFIRM": "held-out once",
+                "MODEL": "anthropic/claude-haiku-5.5",
+                "POOL": "50",
+                "DEEP_K": "100",
+                "BUDGET": "22000000",
+            },
+            None,
+        ),
+        (
+            {
+                **{
+                    "SPLIT": "held_out",
+                    "CONFIRM": "held-out once",
+                    "MODEL": "anthropic/claude-haiku-5.5",
+                    "POOL": "50",
+                    "DEEP_K": "100",
+                    "BUDGET": "22000000",
+                },
+                "DEEP_K": "80",
+            },
+            "these differ: deep_k",
+        ),
+        (
+            {
+                **{
+                    "SPLIT": "held_out",
+                    "CONFIRM": "held-out once",
+                    "MODEL": "anthropic/claude-haiku-5.5",
+                    "POOL": "50",
+                    "DEEP_K": "100",
+                    "BUDGET": "22000000",
+                },
+                "MODEL": "",
+            },
+            "these differ: model",
+        ),
+        ({"CONFIRM": "typo"}, "needs confirm"),
         ({"SPLIT": "held_out"}, "needs confirm"),
         ({"CONFIRM": "held-out once"}, "needs confirm"),
-        ({"SPLIT": "held_out", "CONFIRM": "held-out once", "LIMIT": "5"}, "no probe limit"),
+        (
+            {
+                **{
+                    "SPLIT": "held_out",
+                    "CONFIRM": "held-out once",
+                    "MODEL": "anthropic/claude-haiku-5.5",
+                    "POOL": "50",
+                    "DEEP_K": "100",
+                    "BUDGET": "22000000",
+                },
+                "LIMIT": "5",
+            },
+            "no probe limit",
+        ),
         ({"LIMIT": "05"}, "leading zeros"),
     ],
 )
@@ -200,3 +252,35 @@ def test_a_probe_with_undiagnosed_questions_fails(tmp_path, summary, fails):
     check = probe_check.split("python3 -c '", 1)[1].split("' || status", 1)[0]
     result = _run(check, {}, cwd=tmp_path)
     assert (result.returncode != 0) is fails
+
+
+def _source_case(tmp_path, source, answers=b'{"question_id": "q_1"}\n'):
+    import hashlib
+
+    (tmp_path / "evaluator-input").mkdir()
+    (tmp_path / "evaluator-input" / "answers.jsonl").write_bytes(answers)
+    if source is not None:
+        (tmp_path / "evaluation" / "eval").mkdir(parents=True)
+        source = {"answers_sha256": hashlib.sha256(answers).hexdigest(), **source}
+        (tmp_path / "evaluation" / "eval" / "source.json").write_text(json.dumps(source))
+
+
+@pytest.mark.parametrize(
+    ("split", "source", "error"),
+    [
+        ("held_out", {"agent_run_id": "7", "split": "held_out"}, None),
+        ("held_out", {"agent_run_id": "8", "split": "held_out"}, "other answers"),
+        ("held_out", {"agent_run_id": "7", "answers_sha256": "0" * 64, "split": "held_out"}, "other answers"),
+        ("held_out", {"agent_run_id": "7", "split": "tuning"}, "judged tuning"),
+        ("held_out", None, "doesn't record"),
+        ("tuning", None, None),
+    ],
+)
+def test_the_evaluation_must_have_judged_this_agent_run(tmp_path, split, source, error):
+    _source_case(tmp_path, source)
+    result = _run(
+        _script("Check the evaluation judged this agent run's answers"),
+        {"SPLIT": split, "AGENT_RUN": "7"},
+        cwd=tmp_path,
+    )
+    assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr
