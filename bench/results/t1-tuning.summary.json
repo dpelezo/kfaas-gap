@@ -568,29 +568,35 @@
     "details_not_scored": 1
    },
    "evidence_check": {
-    "run": 49435306123,
+    "run": 49437511148,
     "method": {
      "fact_coverage": 0.6,
+     "min_terms": 3,
      "window_words": 60,
-     "near_duplicate": 0.8
+     "near_duplicate_share_of_evidence_words": 0.8,
+     "text": "every file of each cited ID, in full (not the excerpt the checker saw)"
     },
     "groups": {
      "cites gold": {
       "questions": 27,
+      "facts_too_short_to_score": 0,
+      "evidence_ids_with_more_than_one_file": 0,
       "facts": 236,
-      "facts_found_in_evidence": 71,
-      "facts_found_in_gold": 104,
+      "facts_found_in_evidence": 74,
+      "facts_found_in_gold": 108,
       "evidence_finds_at_least_as_many": 19,
       "evidence_finds_none_where_gold_finds_some": 1,
       "a_near_duplicate_of_a_gold_document": 0
      },
      "cites no gold": {
       "questions": 34,
+      "facts_too_short_to_score": 0,
+      "evidence_ids_with_more_than_one_file": 0,
       "facts": 139,
-      "facts_found_in_evidence": 7,
-      "facts_found_in_gold": 78,
+      "facts_found_in_evidence": 6,
+      "facts_found_in_gold": 79,
       "evidence_finds_at_least_as_many": 9,
-      "evidence_finds_none_where_gold_finds_some": 21,
+      "evidence_finds_none_where_gold_finds_some": 22,
       "a_near_duplicate_of_a_gold_document": 0
      }
     }
