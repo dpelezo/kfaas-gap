@@ -94,6 +94,7 @@ def test_one_row_per_failed_question():
     assert s["agree"] == 1
     assert s["by_cause_and_gold"]["retrieval -> missing_knowledge, gold partly shown, none cited"] == 1
     assert s["answered_without_gold_evidence"] == 1
+    assert s["problems"] == {}
 
 
 def test_a_gold_document_cited_as_partial_is_cited_but_not_evidence():
@@ -234,3 +235,28 @@ def test_main_prints_the_review_list_only_after_the_breakdown_succeeds(tmp_path,
     with pytest.raises(SystemExit, match="no details"):
         main([*args, "--review", "q_3,q_1,q_0,q_2,q_4"])
     assert "BEGIN review" not in capsys.readouterr().out
+
+
+def test_problems_are_counted_by_kind():
+    details = [
+        dict(d, problems=["deeper check cited ids it wasn't shown, or not as a list"]) for d in DETAILS
+    ]
+    details[0]["problems"].append("rewrite call failed")
+    s = summary(rows(QUESTIONS, CAUSES, details))
+    assert s["problems"] == {
+        "deeper check cited ids it wasn't shown, or not as a list": 3,
+        "rewrite call failed": 1,
+    }
+
+
+def test_unknown_or_malformed_problem_notes_never_reach_the_log():
+    from bench.scorer.t1_rows import problem_kinds
+
+    assert problem_kinds(None) == []
+    assert problem_kinds(["rewrite call failed", "secret text from a reply", 7]) == [
+        "rewrite call failed",
+        "other",
+        "other",
+    ]
+    with pytest.raises(SystemExit, match="isn't a list"):
+        problem_kinds("rewrite call failed")

@@ -13,6 +13,11 @@ on:
       detect_run_id:
         description: "Run of the detect workflow to break down"
         required: true
+      evidence:
+        description: "Also check whether the detector's evidence states the gold answer (exports the corpus, about 5 minutes)"
+        type: choice
+        options: ["false", "true"]
+        default: "false"
       review:
         description: "At least 5 failed questions' opaque IDs (comma-separated) to list by benchmark question ID, sorted, for a hand review"
         default: ""
@@ -25,12 +30,14 @@ env:
   BENCHMARK_REPO: https://github.com/onyx-dot-app/EnterpriseRAG-Bench
   BENCHMARK_COMMIT: d36685e273713975ee20299bbf1ab64165575b3c
   QUESTIONS_SHA256: f9524b9157cd43aae36b99333a124738804306ea6d07f332d49faa6d3d147905
+  # the sealed corpus (bench/results/phase0.md)
+  CORPUS_SHA256: b6479f8b8068794552c225638c2fbd30acf5bb30eefa1bdc36f132bc4b6f09dd
 
 jobs:
   rows:
     name: T1 per question (scorer side)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - name: Check the run is a successful detect run
         env:
@@ -85,5 +92,30 @@ jobs:
             --review "$REVIEW" | sed -n '/=== BEGIN review/,/=== END/p'
           echo "=== BEGIN t1-rows.json"
           cat t1-rows.json
+          echo
+          echo "=== END"
+      - name: Export the corpus
+        if: inputs.evidence == 'true'
+        run: |
+          git init -q bench-src
+          git -C bench-src fetch -q --depth 1 "$BENCHMARK_REPO" "$BENCHMARK_COMMIT"
+          git -C bench-src update-ref --no-deref HEAD FETCH_HEAD
+          test "$(git -C bench-src rev-parse HEAD)" = "$BENCHMARK_COMMIT"
+          mkdir -p data
+          python3 -I tools/export_corpus.py bench-src data/corpus.jsonl 0 2 & p0=$!
+          python3 -I tools/export_corpus.py bench-src data/corpus.jsonl 1 2 & p1=$!
+          wait "$p0"
+          wait "$p1"
+          python3 -I tools/export_corpus.py --merge bench-src data/corpus.jsonl 2
+          rm -rf bench-src
+          sealed="$(python3 -c 'import json; print(json.load(open("data/corpus.jsonl.manifest.json"))["corpus_sha256"])')"
+          test "$sealed" = "$CORPUS_SHA256" || { echo "the corpus is ${sealed:0:12}, not the sealed one"; exit 1; }
+      - name: Does the evidence state the gold answer
+        if: inputs.evidence == 'true'
+        run: |
+          python3 -m bench.scorer.evidence answer-key/questions.jsonl t1/causes.jsonl detector/details.jsonl \
+            data/corpus.jsonl evidence.json --corpus-sha256 "$CORPUS_SHA256" > /dev/null
+          echo "=== BEGIN evidence.json"
+          cat evidence.json
           echo
           echo "=== END"

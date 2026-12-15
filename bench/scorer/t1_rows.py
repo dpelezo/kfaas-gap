@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 from collections import Counter
 
 
@@ -34,6 +35,29 @@ def gold_counts(gold: set[str], checks: list[dict]) -> tuple[int, int]:
     shown = {d for c in checks for d in c["doc_ids"]}
     cited = {d for c in checks for d in c["evidence"] + c["partial"]}
     return len(gold & shown), len(gold & cited & shown)
+
+
+# the detector's problem notes, as kinds; anything else is counted, never printed
+_PROBLEMS = re.compile(
+    r"(retrieved|deeper|complete) check reply was not the requested JSON"
+    r"|(retrieved|deeper) check cited ids it wasn't shown, or not as a list"
+    r"|(retrieved|deeper) check said yes without citing a document it was shown"
+    r"|complete check named ids it wasn't shown as new, or not as a list"
+    r"|complete check call failed"
+    r"|rewrite call failed"
+    r"|rewrite reply was not the requested JSON"
+    r"|empty passage; searched with the question"
+)
+
+
+def problem_kinds(problems: object) -> list[str]:
+    """The detector's notes as known kinds; an unknown note becomes "other", so no free text
+    reaches a public log."""
+    if problems is None:
+        return []
+    if not isinstance(problems, list):
+        raise SystemExit("a detector detail's problems isn't a list")
+    return [p if isinstance(p, str) and _PROBLEMS.fullmatch(p) else "other" for p in problems]
 
 
 def where_gold(gold: set[str], checks: list[dict]) -> str:
@@ -91,6 +115,7 @@ def rows(questions: list[dict], causes: list[dict], details: list[dict]) -> list
                 },
                 "answered_at": answered["stage"] if answered else None,
                 "evidence_gold": len(set(d["evidence"]) & gold),
+                "problems": problem_kinds(d.get("problems")),
                 "evidence_other": len(set(d["evidence"]) - gold),
             }
         )
@@ -109,6 +134,8 @@ def summary(table: list[dict], extra_details: int = 0) -> dict:
             for r in table
         ),
         "details_not_scored": extra_details,
+        # the detector's own problem notes (a fixed vocabulary, no document text), by kind
+        "problems": dict(sorted(Counter(p for r in table for p in r["problems"]).items())),
     }
 
 
