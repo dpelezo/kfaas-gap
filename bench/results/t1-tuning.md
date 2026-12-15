@@ -121,14 +121,14 @@ Against the DeepSeek run on the same code (49347837928): 30 right in both, 22 ga
 | model → retrieval | 0 | 1 | 0 | 0 |
 | model → missing knowledge | 0 | 1 | 0 | 0 |
 
-**The evidence behind right labels.** 24 right "retrieval" verdicts never showed a gold document. A free check (`bench/scorer/evidence.py`, run 49435306123) looked for each gold answer's facts in the detector's evidence and in the gold documents the same lexical way:
+**The evidence behind right labels.** 24 right "retrieval" verdicts never showed a gold document. A free check (`bench/scorer/evidence.py`, run 49437511148) looked for each gold answer's facts in the detector's evidence and in the gold documents the same lexical way:
 
 | Evidence | Questions | Facts found in the evidence | in the gold documents | Evidence finds none where gold finds some | Near-duplicates of gold |
 | --- | --- | --- | --- | --- | --- |
-| Cites a gold document | 27 | 71 of 236 | 104 of 236 | 1 | 0 |
-| Cites no gold document | 34 | 7 of 139 | 78 of 139 | 21 | 0 |
+| Cites a gold document | 27 | 74 of 236 | 108 of 236 | 1 | 0 |
+| Cites no gold document | 34 | 6 of 139 | 79 of 139 | 22 | 0 |
 
-The lexical method misses paraphrased facts (it finds 104 of 236 even in gold), so these are a comparison, not a count of correct evidence. But where Haiku cites no gold document, its evidence states almost none of what the gold states and isn't a near-duplicate of it: those verdicts are right by T1's rule (the cause label) on evidence that doesn't hold the answer. T1 scores the label only; a gap report also shows its evidence, so this is a product risk the pass mark doesn't measure.
+The lexical method reads whole files, not the excerpts the checker saw, and misses paraphrased facts (it finds 108 of 236 even in gold), so these are a comparison, not a count of correct evidence. But where Haiku cites no gold document, its evidence states almost none of what the gold states and isn't a near-duplicate of it: those verdicts are right by T1's rule (the cause label) on evidence that doesn't hold the answer. T1 scores the label only; a gap report also shows its evidence, so this is a product risk the pass mark doesn't measure.
 
 **Problems logged** (47 notes over 31 questions): the completeness check named IDs not shown as new 26 times (ignored by design), and replies weren't the requested JSON 21 times (deeper 12, complete 5, retrieved 4), each counted as "no". Raw replies aren't kept, so the cause isn't known: a reply cut at the 300-token limit, or prose around the JSON, would both do it.
 
