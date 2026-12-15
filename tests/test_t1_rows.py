@@ -179,3 +179,58 @@ def test_details_for_questions_the_scorer_left_out_are_counted(tmp_path):
     out = tmp_path / "out.json"
     main([str(tmp_path / "q.jsonl"), str(tmp_path / "c.jsonl"), str(tmp_path / "d.jsonl"), str(out)])
     assert json.loads(out.read_text())["summary"]["details_not_scored"] == 1
+
+
+def _many():
+    causes = [
+        {
+            "question_id": f"qst_{i}",
+            "id": f"q_{i}",
+            "question_type": "basic",
+            "cause": "retrieval",
+            "gold_not_retrieved": 1,
+        }
+        for i in range(6)
+    ]
+    causes.append(
+        {
+            "question_id": "qst_ok",
+            "id": "q_ok",
+            "question_type": "basic",
+            "cause": None,
+            "gold_not_retrieved": 0,
+        }
+    )
+    return causes
+
+
+def test_review_ids_are_benchmark_ids_sorted_and_unpaired():
+    from bench.scorer.t1_rows import benchmark_ids
+
+    ids = benchmark_ids(_many(), ["q_4", "q_0", "q_2", "q_1", "q_3", "q_0"])
+    assert ids == ["qst_0", "qst_1", "qst_2", "qst_3", "qst_4"]
+    with pytest.raises(SystemExit, match="at least 5"):
+        benchmark_ids(_many(), ["q_0", "q_1", "q_2", "q_3"])
+    with pytest.raises(SystemExit, match="not a scored question: q_x"):
+        benchmark_ids(_many(), ["q_0", "q_1", "q_2", "q_3", "q_x"])
+    with pytest.raises(SystemExit, match="not a failed question: q_ok"):
+        benchmark_ids(_many(), ["q_0", "q_1", "q_2", "q_3", "q_ok"])
+
+
+def test_main_prints_the_review_list_only_after_the_breakdown_succeeds(tmp_path, capsys):
+    questions = [{"question_id": f"qst_{i}", "expected_doc_ids": ["g"]} for i in range(6)] + [
+        {"question_id": "qst_ok", "expected_doc_ids": ["g"]}
+    ]
+    details = [{"id": f"q_{i}", "cause": "missing_knowledge", "evidence": [], "checks": []} for i in range(6)]
+    for name, data in (("q", questions), ("c", _many()), ("d", details)):
+        (tmp_path / f"{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in data))
+    args = [str(tmp_path / f"{n}.jsonl") for n in "qcd"] + [str(tmp_path / "out.json")]
+    main([*args, "--review", "q_3,q_1,q_0,q_2,q_4"])
+    out = capsys.readouterr().out
+    listed = out.split("=== BEGIN review question IDs\n", 1)[1].split("\n=== END", 1)[0]
+    assert listed == "qst_0\nqst_1\nqst_2\nqst_3\nqst_4"
+    # details missing for a failed question: refused, and no list printed
+    (tmp_path / "d.jsonl").write_text("".join(json.dumps(r) + "\n" for r in details[:5]))
+    with pytest.raises(SystemExit, match="no details"):
+        main([*args, "--review", "q_3,q_1,q_0,q_2,q_4"])
+    assert "BEGIN review" not in capsys.readouterr().out
