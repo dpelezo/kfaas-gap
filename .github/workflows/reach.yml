@@ -1,8 +1,10 @@
 name: reach
 
-# Tuning analysis for T1, free (no paid model calls): where do the gold documents rank under
-# keyword search, under the vector index built by vectors.yml, under the best of the two, and
-# under local cross-encoder rerankers given a pool of keyword and vector candidates?
+# Tuning analysis for T1: where do the gold documents rank under keyword search, under the
+# vector index built by vectors.yml, under the best of the two, and under local cross-encoder
+# rerankers given a pool of keyword and vector candidates? Free, except with hyde: true, which
+# makes one model call per tuning question (about 150) for a hypothetical passage, within
+# hyde_budget tokens.
 # A detector's deeper search can only find what its search reaches. Scorer side: it reads the
 # answer key, and prints counts per rank bucket only.
 
@@ -20,6 +22,14 @@ on:
       pool:
         description: "Candidates reranked: keyword top N plus vector top N (10 to 200)"
         default: "50"
+      hyde:
+        description: "Also search with hypothetical passages (HyDE): one paid model call per tuning question"
+        type: choice
+        options: ["false", "true"]
+        default: "false"
+      hyde_budget:
+        description: "Token budget for the HyDE calls (10,000 to 1,000,000)"
+        default: "300000"
 
 permissions:
   contents: read
@@ -44,9 +54,13 @@ jobs:
           RUN_ID: ${{ inputs.vectors_run_id }}
           RERANKERS: ${{ inputs.rerankers }}
           POOL: ${{ inputs.pool }}
+          HYDE_BUDGET: ${{ inputs.hyde_budget }}
         run: |
           python3 - <<'EOF'
           import os, re
+          budget = os.environ["HYDE_BUDGET"]
+          if not (re.fullmatch(r"[1-9][0-9]*", budget) and 10_000 <= int(budget) <= 1_000_000):
+              raise SystemExit(f"hyde_budget must be a whole number from 10,000 to 1,000,000, got {budget!r}")
           if not os.environ["RUN_ID"].isdigit():
               raise SystemExit("vectors_run_id must be a run number")
           pool = os.environ["POOL"]
@@ -106,9 +120,17 @@ jobs:
         env:
           RERANKERS: ${{ inputs.rerankers }}
           POOL: ${{ inputs.pool }}
+          HYDE: ${{ inputs.hyde }}
+          # the model key only for a HyDE run, the only paid part
+          OPENROUTER_API_KEY: ${{ inputs.hyde == 'true' && secrets.OPENROUTER_API_KEY || '' }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          LLM_EXTRA_BODY: ${{ vars.LLM_EXTRA_BODY }}
+          LLM_TOKEN_BUDGET: ${{ inputs.hyde_budget }}
         run: |
+          hyde=()
+          if [ "$HYDE" = "true" ]; then hyde=(--hyde); fi
           uv run python -m bench.scorer.reach answer-key vectors reach.json --split tuning --index data/keyword.sqlite \
-            --rerankers "$RERANKERS" --pool "$POOL" \
+            --rerankers "$RERANKERS" --pool "$POOL" "${hyde[@]}" \
             --corpus-sha256 "$(python3 -c 'import json; print(json.load(open("data/corpus.jsonl.manifest.json"))["corpus_sha256"])')" > /dev/null
           echo "=== BEGIN reach.json"
           cat reach.json

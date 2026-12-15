@@ -21,6 +21,11 @@ pool: how many are in the keyword index at all, and how many keyword search find
 when searching for one of the document's own titles (a document ID can have several files; is the
 document findable, or only the question hard?).
 
+With --hyde, each question also gets a hypothetical passage from the model (kfaas_gaps.hyde),
+embedded as a document (no query prefix) and searched: `vector_hyde` ranks, and pools of keyword
+plus HyDE and of keyword, vector and HyDE. This makes one model call per question (paid; the
+LLM_* environment variables, with LLM_TOKEN_BUDGET).
+
 `pool_sizes` reports, for each N in POOL_SIZES, how many questions have every gold document and
 how many have at least one in the pool, and the pool's mean size in documents. A document can
 have more than one file, so a detector reading the whole pool checks at least that many files.
@@ -113,6 +118,7 @@ def main(
     texts_of: Callable[[str], list[str]] | None = None,
     scorers: dict[str, Callable[[], Scorer]] | None = None,
     title_of: Callable[[str], list[str] | None] | None = None,
+    chat: object | None = None,
 ) -> dict:
     parser = argparse.ArgumentParser(description="Where gold documents rank (tuning analysis).")
     parser.add_argument("answer_key_dir")
@@ -123,6 +129,7 @@ def main(
     parser.add_argument("--index")
     parser.add_argument("--rerankers", default="", help="comma-separated fastembed cross-encoder models")
     parser.add_argument("--pool", type=int, default=50, help="keyword top N plus vector top N are reranked")
+    parser.add_argument("--hyde", action="store_true", help="also search with hypothetical passages (paid)")
     args = parser.parse_args(argv)
     if not 10 <= args.pool <= DEPTH:
         raise SystemExit(f"--pool must be from 10 to {DEPTH}, got {args.pool}")
@@ -220,6 +227,8 @@ def main(
                 for d, ts in titles.items()
             ),
         }
+    if args.hyde:
+        result.update(_hyde(args, texts, gold, questions, keyword, prefixed, index, embed, chat))
     result["pool_sizes"] = {}
     for n in POOL_SIZES:
         sized = [set(pool(k, v, n)) for k, v in zip(keyword, prefixed, strict=True)]
@@ -244,6 +253,55 @@ def main(
         del score
     _write(args.out, result)
     return result
+
+
+def _hyde(args, texts, gold, questions, keyword, prefixed, index, embed, chat) -> dict:
+    from kfaas_gaps.hyde import hypothetical_passage
+
+    if chat is None:
+        from kfaas_gaps.llm import ChatClient
+
+        chat = ChatClient.from_env()
+    passages, problems = [], 0
+    for t in texts:
+        passage, problem = hypothetical_passage(t, chat)  # type: ignore[arg-type]
+        passages.append(passage)
+        problems += problem is not None
+    hyde = ranks_of_found(index.search_many(embed(passages), DEPTH))
+
+    def counts(pools: list[set[str]], golds: list[set[str]] = gold) -> dict:
+        return {
+            "every_gold_document": sum(g <= p for g, p in zip(golds, pools, strict=True)),
+            "at_least_one_gold_document": sum(bool(g & p) for g, p in zip(golds, pools, strict=True)),
+            "mean_documents": round(sum(len(p) for p in pools) / len(pools), 1) if pools else 0.0,
+        }
+
+    n = args.pool
+    kw_hyde = [set(pool(k, h, n)) for k, h in zip(keyword, hyde, strict=True)]
+    three = [
+        set(pool(k, v, n)) | set(pool({}, h, n)) for k, v, h in zip(keyword, prefixed, hyde, strict=True)
+    ]
+    semantic = [i for i, q in enumerate(questions) if q.get("question_type") == "semantic"]
+    usage = getattr(chat, "usage_report", lambda: {})()
+    return {
+        "vector_hyde": summarise([worst_rank(r, g) for r, g in zip(hyde, gold, strict=True)]),
+        "hyde_pools": {
+            f"keyword {n} + HyDE {n}": counts(kw_hyde),
+            f"keyword {n} + vector {n} + HyDE {n}": counts(three),
+            f"keyword {n} + vector {n} + HyDE {n}, semantic questions only": counts(
+                [three[i] for i in semantic], [gold[i] for i in semantic]
+            )
+            | {"questions": len(semantic)},
+        },
+        "hyde_empty_passages": problems,
+        "hyde_usage": {
+            k: usage.get(k) for k in ("model", "calls", "prompt_tokens", "completion_tokens", "cost_usd")
+        },
+    }
+
+
+def ranks_of_found(results: list[list[Found]]) -> list[dict[str, int]]:
+    return [{f.doc_id: i for i, f in enumerate(r, 1)} for r in results]
 
 
 def _write(path: str, result: dict) -> None:
