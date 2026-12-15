@@ -19,11 +19,19 @@ on:
         description: "Run of the agent workflow whose answers are judged (it must cover the whole split)"
         required: true
       token_budget:
-        description: "Token budget for the judge (input + output, 100,000 to 5,000,000)"
+        description: "Token budget for the judge (input + output, 100,000 to 8,000,000)"
         default: "2000000"
       max_concurrent:
         description: "Judge calls at once (1 to 4)"
         default: "2"
+      split:
+        description: "Split: tuning, or held_out (once per condition, after bench/plan.md fixes the condition)"
+        type: choice
+        options: ["tuning", "held_out"]
+        default: "tuning"
+      confirm:
+        description: "For held_out only: type held-out once"
+        default: ""
 
 permissions:
   contents: read
@@ -38,7 +46,7 @@ env:
   BENCHMARK_COMMIT: d36685e273713975ee20299bbf1ab64165575b3c
   QUESTIONS_SHA256: f9524b9157cd43aae36b99333a124738804306ea6d07f332d49faa6d3d147905
   JUDGE_MODEL: anthropic/claude-haiku-5.5 # chosen by T0; change only by a new T0
-  SPLIT: tuning # held-out runs once per condition, from its own change
+  SPLIT: ${{ inputs.split }} # held_out runs once per condition (bench/plan.md)
 
 jobs:
   evaluate:
@@ -49,6 +57,7 @@ jobs:
       RUN_ID: ${{ inputs.agent_run_id }}
       BUDGET: ${{ inputs.token_budget }}
       MAX_CONCURRENT: ${{ inputs.max_concurrent }}
+      CONFIRM: ${{ inputs.confirm }}
     steps:
       - name: Check inputs
         run: |
@@ -57,8 +66,15 @@ jobs:
           run_id, budget, concurrent = os.environ["RUN_ID"], os.environ["BUDGET"], os.environ["MAX_CONCURRENT"]
           if not run_id.isdigit():
               raise SystemExit(f"agent_run_id must be a run number, got {run_id!r}")
-          if not (budget.isdigit() and 100_000 <= int(budget) <= 5_000_000):
-              raise SystemExit(f"token_budget must be a whole number from 100,000 to 5,000,000, got {budget!r}")
+          split, confirm = os.environ["SPLIT"], os.environ["CONFIRM"]
+          if split not in ("tuning", "held_out"):
+              raise SystemExit(f"split must be tuning or held_out, got {split!r}")
+          if confirm != {"tuning": "", "held_out": "held-out once"}[split]:
+              raise SystemExit("a held_out run needs confirm set to: held-out once (and a tuning run, confirm empty)")
+          if split == "held_out" and budget != "8000000":
+              raise SystemExit("a held_out run uses the budget bench/plan.md fixes: 8000000")
+          if not (budget.isdigit() and 100_000 <= int(budget) <= 8_000_000):
+              raise SystemExit(f"token_budget must be a whole number from 100,000 to 8,000,000, got {budget!r}")
           if not (concurrent.isdigit() and 1 <= int(concurrent) <= 4):
               raise SystemExit(f"max_concurrent must be a whole number from 1 to 4, got {concurrent!r}")
           EOF
@@ -69,6 +85,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
         run: |
           python3 - <<'EOF'
           import json, os, urllib.request
@@ -78,6 +96,11 @@ jobs:
               run = json.load(r)
           if run.get("path") != ".github/workflows/agent.yml" or run.get("conclusion") != "success":
               raise SystemExit(f"run {run.get('id')} is {run.get('path')} ({run.get('conclusion')}), not a successful agent run")
+          if os.environ["SPLIT"] == "held_out":
+              if os.environ["REF"] != "refs/heads/main":
+                  raise SystemExit(f"a held_out run runs from main, not {os.environ['REF']}")
+              if run["head_sha"] != os.environ["SHA"]:
+                  raise SystemExit(f"the agent run is on {run['head_sha'][:12]}; held_out runs all on {os.environ['SHA'][:12]}")
           print("agent run", run["id"], "on", run["head_sha"][:12])
           EOF
       - name: Take the benchmark's evaluator and questions at the pinned commit
@@ -176,11 +199,21 @@ jobs:
           cat causes/causes.summary.json
           echo  # the file may not end with a newline
           echo "=== END"
+      - name: Record which answers were judged
+        run: |
+          python3 - <<'EOF'
+          import hashlib, json, os
+          sha = hashlib.sha256(open("evaluator/answers/answers.jsonl", "rb").read()).hexdigest()
+          json.dump({"agent_run_id": os.environ["RUN_ID"], "answers_sha256": sha, "split": os.environ["SPLIT"]},
+                    open("eval/source.json", "w"))
+          print("judged agent run", os.environ["RUN_ID"], "answers", sha[:12])
+          EOF
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: evaluation
           path: |
+            eval/source.json
             eval/results.json
             eval/calls.jsonl
             causes/causes.jsonl

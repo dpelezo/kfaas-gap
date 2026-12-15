@@ -1,9 +1,9 @@
 name: agent
 
-# Runs the baseline agent (bench/system/baseline_agent.py) on EnterpriseRAG-Bench tuning
-# questions with a paid model, then converts its answers for the benchmark's evaluator.
-# On demand only, with a hard token budget. Held-out is not offered here: it runs once per
-# condition, from its own change, after tuning is done.
+# Runs the baseline agent (bench/system/baseline_agent.py) on EnterpriseRAG-Bench questions
+# with a paid model, then converts its answers for the benchmark's evaluator. On demand only,
+# with a hard token budget. Tuning by default; held_out runs once per condition, all 350
+# questions, only with confirm set to "held-out once" (bench/plan.md fixes the condition first).
 #
 # The two sides stay apart, job by job:
 # - questions (scorer side): has SPLIT_KEY; reads the benchmark's questions.jsonl and hands on
@@ -31,11 +31,19 @@ on:
   workflow_dispatch:
     inputs:
       limit:
-        description: "Tuning questions to answer (1 to 150; the first N in opaque-id order)"
+        description: "Questions to answer (the first N in opaque-id order): 1 to 150 for tuning; all 350 for held_out"
         default: "50"
       token_budget:
-        description: "Token budget for the run (at least 30,000 per question; each call must fit what is left)"
+        description: "Token budget for the run (at least 30,000 per question, at most 12,000,000; each call must fit what is left)"
         default: "1500000"
+      split:
+        description: "Split: tuning, or held_out (once per condition, after bench/plan.md fixes the condition)"
+        type: choice
+        options: ["tuning", "held_out"]
+        default: "tuning"
+      confirm:
+        description: "For held_out only: type held-out once"
+        default: ""
 
 permissions:
   contents: read
@@ -57,16 +65,27 @@ jobs:
     env:
       LIMIT: ${{ inputs.limit }}
       BUDGET: ${{ inputs.token_budget }}
+      SPLIT: ${{ inputs.split }}
+      CONFIRM: ${{ inputs.confirm }}
     steps:
       - name: Check inputs
         run: |
           python3 - <<'EOF'
           import os
+          split, confirm = os.environ["SPLIT"], os.environ["CONFIRM"]
+          if split not in ("tuning", "held_out"):
+              raise SystemExit(f"split must be tuning or held_out, got {split!r}")
+          if confirm != {"tuning": "", "held_out": "held-out once"}[split]:
+              raise SystemExit("a held_out run needs confirm set to: held-out once (and a tuning run, confirm empty)")
           limit, budget = os.environ["LIMIT"], os.environ["BUDGET"]
-          if not (limit.isdigit() and 1 <= int(limit) <= 150):
+          if split == "tuning" and not (limit.isdigit() and 1 <= int(limit) <= 150):
               raise SystemExit(f"limit must be a whole number from 1 to 150, got {limit!r}")
-          if not (budget.isdigit() and 1 <= int(budget) <= 5_000_000):
-              raise SystemExit(f"token_budget must be a whole number from 1 to 5,000,000, got {budget!r}")
+          if split == "held_out" and limit != "350":
+              raise SystemExit(f"a held_out run answers all 350 questions: limit must be 350, got {limit!r}")
+          if split == "held_out" and budget != "12000000":
+              raise SystemExit("a held_out run uses the budget bench/plan.md fixes: 12000000")
+          if not (budget.isdigit() and 1 <= int(budget) <= 12_000_000):
+              raise SystemExit(f"token_budget must be a whole number from 1 to 12,000,000, got {budget!r}")
           if int(budget) < 30_000 * int(limit):
               raise SystemExit(
                   f"token_budget {budget} is too small for {limit} questions: "
@@ -115,6 +134,7 @@ jobs:
     env:
       PYTHONPATH: src
       LIMIT: ${{ inputs.limit }}
+      SPLIT: ${{ inputs.split }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -153,7 +173,7 @@ jobs:
         with:
           name: public-questions
           path: system
-      - name: Run the agent on tuning questions
+      - name: Run the agent on the split's questions
         env:
           LLM_MODEL: ${{ vars.LLM_MODEL }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
@@ -162,7 +182,7 @@ jobs:
         run: |
           test -n "$LLM_MODEL" || { echo "set the LLM_MODEL repository variable"; exit 1; }
           uv run python -m bench.system.baseline_agent system/public_questions.jsonl data/keyword.sqlite run \
-            --split tuning --limit "$LIMIT"
+            --split "$SPLIT" --limit "$LIMIT"
       - name: Print the run summary
         if: always()
         run: |

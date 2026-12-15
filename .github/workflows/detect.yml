@@ -1,7 +1,8 @@
 name: detect
 
-# T1 (bench/plan.md): runs the gap detector on an agent run's failed tuning questions and scores
-# its cause labels against the true causes. On demand only, with a token budget.
+# T1 (bench/plan.md): runs the gap detector on an agent run's failed questions and scores its
+# cause labels against the true causes. On demand only, with a token budget. Tuning by default;
+# held_out runs once per condition, with confirm set to "held-out once" and no probe limit.
 #
 # - failures (scorer side): turns the evaluate run's verdicts into the list of failed questions'
 #   opaque IDs: the failure signal a deployed agent gets. No causes, gold documents or types.
@@ -36,7 +37,7 @@ on:
         description: "Run of the evaluate workflow that judged that agent run"
         required: true
       token_budget:
-        description: "Token budget for the detector (1,000,000 to 15,000,000)"
+        description: "Token budget for the detector (1,000,000 to 25,000,000)"
         default: "12000000"
       vectors_run_id:
         description: "Run of the vectors workflow for the deeper search (empty: keyword only). Its shards are kept 90 days; re-run vectors.yml after that"
@@ -56,6 +57,14 @@ on:
       limit:
         description: "Diagnose only the first N failed questions, for a cost probe; not scored (0: all, scored)"
         default: "0"
+      split:
+        description: "Split: tuning, or held_out (once per condition, after bench/plan.md fixes the condition)"
+        type: choice
+        options: ["tuning", "held_out"]
+        default: "tuning"
+      confirm:
+        description: "For held_out only: type held-out once"
+        default: ""
 
 permissions:
   contents: read
@@ -71,7 +80,7 @@ env:
   QUESTIONS_SHA256: f9524b9157cd43aae36b99333a124738804306ea6d07f332d49faa6d3d147905
   # the sealed corpus, the same in CI and locally (bench/results/phase0.md)
   CORPUS_SHA256: b6479f8b8068794552c225638c2fbd30acf5bb30eefa1bdc36f132bc4b6f09dd
-  SPLIT: tuning
+  SPLIT: ${{ inputs.split }} # held_out runs once per condition (bench/plan.md)
 
 jobs:
   failures:
@@ -88,6 +97,7 @@ jobs:
       DEEP_K: ${{ inputs.deep_k }}
       MODEL: ${{ inputs.model }}
       LIMIT: ${{ inputs.limit }}
+      CONFIRM: ${{ inputs.confirm }}
     steps:
       - name: Check inputs
         run: |
@@ -97,8 +107,8 @@ jobs:
               if not os.environ[name].isdigit():
                   raise SystemExit(f"{name.lower()} must be a run number, got {os.environ[name]!r}")
           budget = os.environ["BUDGET"]
-          if not (budget.isdigit() and 1_000_000 <= int(budget) <= 15_000_000):
-              raise SystemExit(f"token_budget must be a whole number from 1,000,000 to 15,000,000, got {budget!r}")
+          if not (budget.isdigit() and 1_000_000 <= int(budget) <= 25_000_000):
+              raise SystemExit(f"token_budget must be a whole number from 1,000,000 to 25,000,000, got {budget!r}")
           vectors, reranker = os.environ["VECTORS_RUN"], os.environ["RERANKER"]
           if vectors and not vectors.isdigit():
               raise SystemExit(f"vectors_run_id must be a run number or empty, got {vectors!r}")
@@ -113,6 +123,20 @@ jobs:
                   raise SystemExit(f"{name.lower()} must be a whole number from {low} to {high}, got {value!r}")
           if vectors and int(os.environ["DEEP_K"]) > 2 * int(os.environ["POOL"]):
               raise SystemExit("deep_k reads past the pool: at most 2 x pool")
+          split, confirm = os.environ["SPLIT"], os.environ["CONFIRM"]
+          if split not in ("tuning", "held_out"):
+              raise SystemExit(f"split must be tuning or held_out, got {split!r}")
+          if confirm != {"tuning": "", "held_out": "held-out once"}[split]:
+              raise SystemExit("a held_out run needs confirm set to: held-out once (and a tuning run, confirm empty)")
+          if split == "held_out" and os.environ["LIMIT"] != "0":
+              raise SystemExit("a held_out run diagnoses every failure: no probe limit")
+          # held_out runs only the condition bench/plan.md fixes
+          frozen = {"MODEL": "anthropic/claude-haiku-5.5", "VECTORS_RUN": "49050926700", "RERANKER": "",
+                    "POOL": "50", "DEEP_K": "100", "BUDGET": "22000000"}
+          if split == "held_out":
+              differ = [k.lower() for k, v in frozen.items() if os.environ[k] != v]
+              if differ:
+                  raise SystemExit(f"a held_out run uses the settings bench/plan.md fixes; these differ: {', '.join(differ)}")
           model = os.environ["MODEL"]
           if model and not re.fullmatch(r"[\w.-]+/[\w.:-]+", model):
               raise SystemExit(f"not a model name: {model!r}")
@@ -125,9 +149,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
         run: |
           python3 - <<'EOF'
           import json, os, urllib.request
+          held_out = os.environ["SPLIT"] == "held_out"
+          if held_out and os.environ["REF"] != "refs/heads/main":
+              raise SystemExit(f"a held_out run runs from main, not {os.environ['REF']}")
           runs = [(os.environ["AGENT_RUN"], "agent.yml"), (os.environ["EVALUATE_RUN"], "evaluate.yml")]
           if os.environ["VECTORS_RUN"]:
               runs.append((os.environ["VECTORS_RUN"], "vectors.yml"))
@@ -138,6 +167,8 @@ jobs:
                   run = json.load(r)
               if run.get("path") != f".github/workflows/{path}" or run.get("conclusion") != "success":
                   raise SystemExit(f"run {run_id} is {run.get('path')} ({run.get('conclusion')}), not a successful {path} run")
+              if held_out and path != "vectors.yml" and run["head_sha"] != os.environ["SHA"]:
+                  raise SystemExit(f"the {path} run is on {run['head_sha'][:12]}; held_out runs all on {os.environ['SHA'][:12]}")
               print(path, run_id, "on", run["head_sha"][:12])
           EOF
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -167,6 +198,23 @@ jobs:
           path: evaluation
           run-id: ${{ inputs.evaluate_run_id }}
           github-token: ${{ github.token }}
+      - name: Check the evaluation judged this agent run's answers
+        run: |
+          python3 - <<'EOF'
+          import hashlib, json, os
+          if not os.path.exists("evaluation/eval/source.json"):
+              if os.environ["SPLIT"] == "held_out":
+                  raise SystemExit("the evaluation doesn't record which answers it judged")
+              print("an older evaluation without its source record: not checked")
+              raise SystemExit(0)
+          source = json.load(open("evaluation/eval/source.json"))
+          sha = hashlib.sha256(open("evaluator-input/answers.jsonl", "rb").read()).hexdigest()
+          if source.get("agent_run_id") != os.environ["AGENT_RUN"] or source.get("answers_sha256") != sha:
+              raise SystemExit("the evaluation judged other answers than this agent run's")
+          if source.get("split") != os.environ["SPLIT"]:
+              raise SystemExit(f"the evaluation judged {source.get('split')}, not {os.environ['SPLIT']}")
+          print("the evaluation judged agent run", source["agent_run_id"], "answers", sha[:12])
+          EOF
       - name: Write the failed questions' opaque IDs
         run: |
           mkdir -p failed

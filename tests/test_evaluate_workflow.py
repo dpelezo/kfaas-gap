@@ -26,9 +26,8 @@ def test_the_judge_is_the_one_t0_chose():
     assert f"JUDGE_MODEL: {t0['decision']['model']}" in TEXT
 
 
-def test_tuning_only():
-    assert "SPLIT: tuning" in TEXT
-    assert "held_out" not in TEXT
+def test_the_split_is_an_input():
+    assert "SPLIT: ${{ inputs.split }}" in TEXT
 
 
 def test_the_key_reaches_only_the_proxy():
@@ -65,13 +64,14 @@ def _run(script: str, env: dict[str, str], cwd: pathlib.Path | None = None) -> s
         ("49186609528", "2000000", "2", None),
         ("abc", "2000000", "2", "agent_run_id"),
         ("1", "99999", "2", "token_budget"),
-        ("1", "5000001", "2", "token_budget"),
+        ("1", "8000001", "2", "token_budget"),
         ("1", "2000000", "0", "max_concurrent"),
         ("1", "2000000", "5", "max_concurrent"),
     ],
 )
 def test_the_inputs_are_checked(run_id, budget, concurrent, error):
-    result = _run(_script("Check inputs"), {"RUN_ID": run_id, "BUDGET": budget, "MAX_CONCURRENT": concurrent})
+    env = {"RUN_ID": run_id, "BUDGET": budget, "MAX_CONCURRENT": concurrent, "SPLIT": "tuning", "CONFIRM": ""}
+    result = _run(_script("Check inputs"), env)
     assert (result.returncode == 0) if error is None else (error in result.stderr)
 
 
@@ -147,3 +147,39 @@ def test_the_source_run_and_the_whole_split_are_checked_before_judging():
     assert TEXT.index("- name: Check the run is a finished run of the agent workflow") < judging
     assert TEXT.index("- name: Check the answers came from") < judging
     assert ".github/workflows/agent.yml" in TEXT
+
+
+@pytest.mark.parametrize(
+    ("split", "confirm", "ok"),
+    [
+        ("held_out", "held-out once", True),
+        ("held_out", "", False),
+        ("tuning", "held-out once", False),
+        ("tuning", "yes", False),
+    ],
+)
+def test_a_held_out_judging_is_confirmed(split, confirm, ok):
+    budget = "8000000" if split == "held_out" else "2000000"
+    env = {"RUN_ID": "1", "BUDGET": budget, "MAX_CONCURRENT": "2", "SPLIT": split, "CONFIRM": confirm}
+    result = _run(_script("Check inputs"), env)
+    assert (result.returncode == 0) is ok, result.stderr
+
+
+def test_the_evaluation_records_which_answers_it_judged(tmp_path):
+    import hashlib
+
+    (tmp_path / "evaluator" / "answers").mkdir(parents=True)
+    (tmp_path / "eval").mkdir()
+    (tmp_path / "evaluator" / "answers" / "answers.jsonl").write_bytes(b"x\n")
+    result = _run(
+        _script("Record which answers were judged"), {"RUN_ID": "7", "SPLIT": "held_out"}, cwd=tmp_path
+    )
+    assert result.returncode == 0, result.stderr
+    source = json.loads((tmp_path / "eval" / "source.json").read_text())
+    assert source == {
+        "agent_run_id": "7",
+        "answers_sha256": hashlib.sha256(b"x\n").hexdigest(),
+        "split": "held_out",
+    }
+    upload = TEXT[TEXT.index("name: evaluation") :]
+    assert "eval/source.json" in upload.split("retention-days")[0]

@@ -40,6 +40,20 @@ These turn the plan's words into rules code can apply. They are scorer-side: the
 - Detector (system side): reads the trace, searches the index deeper ("was it in the corpus?"), and labels the cause.
 - **Pass:** at least 70% agreement with the ground-truth cause on held-out failures, with the 95% interval's lower bound at 60% or more. A per-cause confusion table is reported.
 
+#### T1 on held-out: the condition, fixed before the run
+
+Chosen on tuning (`bench/results/t1-tuning.md`) and frozen here; held-out runs once with exactly this.
+
+- **Code:** the merge commit of the pull request that adds this section, on main; the evaluate and detect workflows refuse a held_out run whose agent or evaluate run is on another commit, or that isn't run from main.
+- **Agent:** the baseline agent on all 350 held-out questions, with the repository variables `LLM_MODEL` `deepseek/deepseek-v4.1-flash` and `LLM_EXTRA_BODY` `{"reasoning":{"enabled":false},"provider":{"sort":"price"}}`, as for tuning run 49186609528; neither may change before the held-out runs. (The agent records the model it requested; the provider's reported model isn't kept.)
+- **Judge:** Claude Haiku 5.5 (T0), through `evaluate.yml`.
+- **Detector:** checker `anthropic/claude-haiku-5.5` (`detect.yml` input `model`); keyword and vector deeper search with vectors run 49050926700, pool 50, deep_k 100, no reranker; completeness check (complete_k 30); rewrites through keyword search (2 queries, 10 each); 1,500 words of a retrieved document and 800 of a deeper one, 10 a batch, up to 5 carried. As recorded in the settings of tuning run 49432028295.
+- **Budgets (caps, not estimates; the workflows refuse others on held_out):** agent 12,000,000 tokens; judge 8,000,000; detector 22,000,000. The detector cap comes from tuning run 49432028295 (6,948,392 tokens for 68 failures, about 102,000 each) times about 160 held-out failures (tuning's failure rate, 67 of 147, on 350 questions) plus a third for headroom; at Haiku's measured rate (about $0.10 per million tokens) it caps the detector's spend at about $2.25.
+- **The evaluation is bound to its answers:** `evaluate.yml` records the agent run and the hash of the answers it judged; `detect.yml` refuses a held_out evaluation that judged other answers.
+- **Pass:** unchanged (above).
+- **Reported beside T1, not pass/fail, fixed now:** (1) the evidence check, `bench/scorer/evidence.py` as merged in #44, run by `t1-rows.yml` with `evidence: true` on the held-out detect run (scorer side, no model calls): a fact counts as found in a file when 60% of its distinctive words (at least 3) fall within some 60-word stretch of it; for answered verdicts, how many cite a gold document, and facts found in the evidence against facts found in the gold documents, for evidence citing gold and citing none, with near-duplicates (80% of an evidence file's distinct words in a gold file); (2) the detector's logged problems, by kind; (3) per-cause and per-question-type agreement, each as successes out of total with its 95% Wilson interval, as the pass mark is.
+- **If a run fails partway** (a budget stop, a provider outage), the partial result is recorded as it is and the owner decides whether the condition is re-run; nothing is re-run to change a score.
+
 ### T2. Most "gaps" are really retrieval
 
 *Claim: AskALCF found 76% of missing facts were already in the corpus.*
