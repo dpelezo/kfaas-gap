@@ -1,7 +1,8 @@
 name: detect
 
-# T1 (bench/plan.md): runs the gap detector on an agent run's failed tuning questions and scores
-# its cause labels against the true causes. On demand only, with a token budget.
+# T1 (bench/plan.md): runs the gap detector on an agent run's failed questions and scores its
+# cause labels against the true causes. On demand only, with a token budget. Tuning by default;
+# held_out runs once per condition, with confirm set to "held-out once" and no probe limit.
 #
 # - failures (scorer side): turns the evaluate run's verdicts into the list of failed questions'
 #   opaque IDs: the failure signal a deployed agent gets. No causes, gold documents or types.
@@ -56,6 +57,14 @@ on:
       limit:
         description: "Diagnose only the first N failed questions, for a cost probe; not scored (0: all, scored)"
         default: "0"
+      split:
+        description: "Split: tuning, or held_out (once per condition, after bench/plan.md fixes the condition)"
+        type: choice
+        options: ["tuning", "held_out"]
+        default: "tuning"
+      confirm:
+        description: "For held_out only: type held-out once"
+        default: ""
 
 permissions:
   contents: read
@@ -71,7 +80,7 @@ env:
   QUESTIONS_SHA256: f9524b9157cd43aae36b99333a124738804306ea6d07f332d49faa6d3d147905
   # the sealed corpus, the same in CI and locally (bench/results/phase0.md)
   CORPUS_SHA256: b6479f8b8068794552c225638c2fbd30acf5bb30eefa1bdc36f132bc4b6f09dd
-  SPLIT: tuning
+  SPLIT: ${{ inputs.split }} # held_out runs once per condition (bench/plan.md)
 
 jobs:
   failures:
@@ -88,6 +97,7 @@ jobs:
       DEEP_K: ${{ inputs.deep_k }}
       MODEL: ${{ inputs.model }}
       LIMIT: ${{ inputs.limit }}
+      CONFIRM: ${{ inputs.confirm }}
     steps:
       - name: Check inputs
         run: |
@@ -113,6 +123,13 @@ jobs:
                   raise SystemExit(f"{name.lower()} must be a whole number from {low} to {high}, got {value!r}")
           if vectors and int(os.environ["DEEP_K"]) > 2 * int(os.environ["POOL"]):
               raise SystemExit("deep_k reads past the pool: at most 2 x pool")
+          split, confirm = os.environ["SPLIT"], os.environ["CONFIRM"]
+          if split not in ("tuning", "held_out"):
+              raise SystemExit(f"split must be tuning or held_out, got {split!r}")
+          if (split == "held_out") != (confirm == "held-out once"):
+              raise SystemExit("a held_out run needs confirm set to: held-out once (and a tuning run, confirm empty)")
+          if split == "held_out" and os.environ["LIMIT"] != "0":
+              raise SystemExit("a held_out run diagnoses every failure: no probe limit")
           model = os.environ["MODEL"]
           if model and not re.fullmatch(r"[\w.-]+/[\w.:-]+", model):
               raise SystemExit(f"not a model name: {model!r}")

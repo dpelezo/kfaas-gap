@@ -37,10 +37,10 @@ def test_the_agent_job_never_gets_the_key_or_the_answer_key():
     assert agent.index("rm -rf bench-src") < agent.index("bench.system.baseline_agent")
 
 
-def test_the_agent_runs_on_tuning_only_with_a_budget():
+def test_the_agent_runs_on_the_chosen_split_with_a_budget():
     agent = jobs()["agent"]
-    assert "--split tuning" in agent
-    assert "held_out" not in agent
+    assert '--split "$SPLIT"' in agent
+    assert "SPLIT: ${{ inputs.split }}" in agent
     assert "LLM_TOKEN_BUDGET: ${{ inputs.token_budget }}" in agent
 
 
@@ -88,12 +88,13 @@ def _run(script: str, env: dict[str, str], cwd: pathlib.Path | None = None) -> s
         ("151", "5000000", "limit must be"),
         ("ten", "1500000", "limit must be"),
         ("50", "0", "token_budget must be"),
-        ("50", "5000001", "token_budget must be"),
+        ("50", "12000001", "token_budget must be"),
         ("150", "1500000", "too small for 150 questions"),
     ],
 )
 def test_the_dispatch_inputs_are_checked(limit, budget, error):
-    result = _run(_script("questions", "Check inputs"), {"LIMIT": limit, "BUDGET": budget})
+    env = {"LIMIT": limit, "BUDGET": budget, "SPLIT": "tuning", "CONFIRM": ""}
+    result = _run(_script("questions", "Check inputs"), env)
     if error is None:
         assert result.returncode == 0, result.stderr
     else:
@@ -142,3 +143,21 @@ def test_every_printed_file_ends_its_line_before_the_end_marker():
     assert ends
     for i in ends:
         assert lines[i - 1].strip().startswith("echo  #"), lines[i - 2 : i + 1]
+
+
+@pytest.mark.parametrize(
+    ("split", "confirm", "limit", "budget", "error"),
+    [
+        ("held_out", "held-out once", "350", "12000000", None),
+        ("held_out", "", "350", "12000000", "needs confirm"),
+        ("held_out", "held out once", "350", "12000000", "needs confirm"),
+        ("tuning", "held-out once", "50", "1500000", "needs confirm"),
+        ("held_out", "held-out once", "150", "12000000", "all 350"),
+        ("held_out", "held-out once", "350", "5000000", "too small for 350"),
+        ("all", "", "50", "1500000", "split must be"),
+    ],
+)
+def test_a_held_out_run_is_confirmed_and_complete(split, confirm, limit, budget, error):
+    env = {"LIMIT": limit, "BUDGET": budget, "SPLIT": split, "CONFIRM": confirm}
+    result = _run(_script("questions", "Check inputs"), env)
+    assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr

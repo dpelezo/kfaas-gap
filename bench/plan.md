@@ -40,6 +40,19 @@ These turn the plan's words into rules code can apply. They are scorer-side: the
 - Detector (system side): reads the trace, searches the index deeper ("was it in the corpus?"), and labels the cause.
 - **Pass:** at least 70% agreement with the ground-truth cause on held-out failures, with the 95% interval's lower bound at 60% or more. A per-cause confusion table is reported.
 
+#### T1 on held-out: the condition, fixed before the run
+
+Chosen on tuning (`bench/results/t1-tuning.md`) and frozen here; held-out runs once with exactly this.
+
+- **Code:** the merge commit of the pull request that adds this section; each run records its commit.
+- **Agent:** the baseline agent, `LLM_MODEL` `deepseek/deepseek-v4.1-flash`, `LLM_EXTRA_BODY` `{"reasoning":{"enabled":false},"provider":{"sort":"price"}}` (the repository variables, unchanged since the tuning runs), all 350 held-out questions.
+- **Judge:** Claude Haiku 5.5 (T0), through `evaluate.yml`.
+- **Detector:** checker `anthropic/claude-haiku-5.5` (`detect.yml` input `model`); keyword and vector deeper search with vectors run 49050926700, pool 50, deep_k 100, no reranker; completeness check (complete_k 30); rewrites through keyword search (2 queries, 10 each); 1,500 words of a retrieved document and 800 of a deeper one, 10 a batch, up to 5 carried. As recorded in the settings of tuning run 49432028295.
+- **Budgets (caps, not estimates):** agent 12,000,000 tokens; judge 8,000,000; detector 15,000,000.
+- **Pass:** unchanged (above).
+- **Reported beside T1, not pass/fail, fixed now:** (1) the evidence check (`bench/scorer/evidence.py`, unchanged method: a fact found when 60% of its distinctive words fall within 60 words; near-duplicate at 80% shared distinct words): for answered verdicts, how many cite a gold document, and facts found in the evidence against facts found in the gold documents, for evidence citing gold and citing none; (2) the detector's logged problems, by kind; (3) per-cause and per-question-type agreement.
+- **If a run fails partway** (a budget stop, a provider outage), the partial result is recorded as it is and the owner decides whether the condition is re-run; nothing is re-run to change a score.
+
 ### T2. Most "gaps" are really retrieval
 
 *Claim: AskALCF found 76% of missing facts were already in the corpus.*

@@ -19,11 +19,19 @@ on:
         description: "Run of the agent workflow whose answers are judged (it must cover the whole split)"
         required: true
       token_budget:
-        description: "Token budget for the judge (input + output, 100,000 to 5,000,000)"
+        description: "Token budget for the judge (input + output, 100,000 to 8,000,000)"
         default: "2000000"
       max_concurrent:
         description: "Judge calls at once (1 to 4)"
         default: "2"
+      split:
+        description: "Split: tuning, or held_out (once per condition, after bench/plan.md fixes the condition)"
+        type: choice
+        options: ["tuning", "held_out"]
+        default: "tuning"
+      confirm:
+        description: "For held_out only: type held-out once"
+        default: ""
 
 permissions:
   contents: read
@@ -38,7 +46,7 @@ env:
   BENCHMARK_COMMIT: d36685e273713975ee20299bbf1ab64165575b3c
   QUESTIONS_SHA256: f9524b9157cd43aae36b99333a124738804306ea6d07f332d49faa6d3d147905
   JUDGE_MODEL: anthropic/claude-haiku-5.5 # chosen by T0; change only by a new T0
-  SPLIT: tuning # held-out runs once per condition, from its own change
+  SPLIT: ${{ inputs.split }} # held_out runs once per condition (bench/plan.md)
 
 jobs:
   evaluate:
@@ -49,6 +57,7 @@ jobs:
       RUN_ID: ${{ inputs.agent_run_id }}
       BUDGET: ${{ inputs.token_budget }}
       MAX_CONCURRENT: ${{ inputs.max_concurrent }}
+      CONFIRM: ${{ inputs.confirm }}
     steps:
       - name: Check inputs
         run: |
@@ -57,8 +66,13 @@ jobs:
           run_id, budget, concurrent = os.environ["RUN_ID"], os.environ["BUDGET"], os.environ["MAX_CONCURRENT"]
           if not run_id.isdigit():
               raise SystemExit(f"agent_run_id must be a run number, got {run_id!r}")
-          if not (budget.isdigit() and 100_000 <= int(budget) <= 5_000_000):
-              raise SystemExit(f"token_budget must be a whole number from 100,000 to 5,000,000, got {budget!r}")
+          split, confirm = os.environ["SPLIT"], os.environ["CONFIRM"]
+          if split not in ("tuning", "held_out"):
+              raise SystemExit(f"split must be tuning or held_out, got {split!r}")
+          if (split == "held_out") != (confirm == "held-out once"):
+              raise SystemExit("a held_out run needs confirm set to: held-out once (and a tuning run, confirm empty)")
+          if not (budget.isdigit() and 100_000 <= int(budget) <= 8_000_000):
+              raise SystemExit(f"token_budget must be a whole number from 100,000 to 8,000,000, got {budget!r}")
           if not (concurrent.isdigit() and 1 <= int(concurrent) <= 4):
               raise SystemExit(f"max_concurrent must be a whole number from 1 to 4, got {concurrent!r}")
           EOF

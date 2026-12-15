@@ -36,8 +36,7 @@ def test_on_demand_tuning_only():
     head = TEXT.split("\njobs:\n")[0]
     assert re.search(r"(?m)^on:\n  workflow_dispatch:", head)
     assert not re.search(r"(?m)^  (push|pull_request|schedule):", head)
-    assert "SPLIT: tuning" in TEXT
-    assert "held_out" not in TEXT
+    assert "SPLIT: ${{ inputs.split }}" in TEXT
 
 
 def test_actions_are_pinned_by_commit():
@@ -71,6 +70,8 @@ DEFAULTS = {
     "DEEP_K": "80",
     "MODEL": "",
     "LIMIT": "0",
+    "SPLIT": "tuning",
+    "CONFIRM": "",
 }
 
 
@@ -97,6 +98,10 @@ DEFAULTS = {
         ({"LIMIT": "-1"}, "limit"),
         ({"LIMIT": "201"}, "limit"),
         ({"LIMIT": "00"}, "leading zeros"),
+        ({"SPLIT": "held_out", "CONFIRM": "held-out once"}, None),
+        ({"SPLIT": "held_out"}, "needs confirm"),
+        ({"CONFIRM": "held-out once"}, "needs confirm"),
+        ({"SPLIT": "held_out", "CONFIRM": "held-out once", "LIMIT": "5"}, "no probe limit"),
         ({"LIMIT": "05"}, "leading zeros"),
     ],
 )
