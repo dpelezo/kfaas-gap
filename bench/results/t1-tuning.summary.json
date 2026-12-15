@@ -484,6 +484,129 @@
     "answered_without_gold_evidence": 10,
     "details_not_scored": 1
    }
+  },
+  {
+   "deeper_search": "keyword+vector, completeness check; checker anthropic/claude-haiku-5.5",
+   "detect_run": 49432028295,
+   "breakdown_run": 49432028295,
+   "settings": {
+    "deeper_search": {
+     "kind": "keyword+vector",
+     "pool": 50,
+     "reranker": null,
+     "vectors_run": "49050926700",
+     "corpus_sha256": "b6479f8b8068794552c225638c2fbd30acf5bb30eefa1bdc36f132bc4b6f09dd",
+     "embedding_model_sha256": "dcc52dedc73755de62156d8cce48d99856550891584e3a4a35d23f6f178fa9a8"
+    },
+    "deep_k": 100,
+    "retrieved_words": 1500,
+    "deeper_words": 800,
+    "batch": 10,
+    "carry": 5,
+    "rewrites": 2,
+    "rewrite_k": 10,
+    "complete_k": 30
+   },
+   "by_cause": {
+    "missing_knowledge": 6,
+    "model": 14,
+    "retrieval": 48
+   },
+   "usage": {
+    "model": "anthropic/claude-haiku-5.5",
+    "calls": 276,
+    "prompt_tokens": 6913925,
+    "completion_tokens": 34467,
+    "budget": 12000000,
+    "budget_unenforceable": null,
+    "unconfirmed_tokens": 0,
+    "cost_usd": 0.708626,
+    "providers": {
+     "Google": 276
+    }
+   },
+   "t1": {
+    "split": "tuning",
+    "agreement": 52,
+    "failed": 67,
+    "share": 0.7761,
+    "ci95": [
+     0.6629,
+     0.8594
+    ],
+    "text": "52/67 (78%; 95% CI 66% to 86%)",
+    "pass": null,
+    "bar": "at least 70%, lower bound at least 60%, on held-out",
+    "confusion": {
+     "model -> missing_knowledge": 1,
+     "model -> model": 5,
+     "model -> retrieval": 1,
+     "retrieval -> missing_knowledge": 5,
+     "retrieval -> model": 8,
+     "retrieval -> retrieval": 47
+    }
+   },
+   "breakdown": {
+    "failed": 67,
+    "agree": 52,
+    "by_cause_and_gold": {
+     "model -> missing_knowledge, gold all shown, none cited": 1,
+     "model -> model, gold all cited": 5,
+     "model -> retrieval, gold all shown, none cited": 1,
+     "retrieval -> missing_knowledge, gold all cited": 1,
+     "retrieval -> missing_knowledge, gold all shown, none cited": 2,
+     "retrieval -> missing_knowledge, gold never shown": 2,
+     "retrieval -> model, gold all shown, none cited": 2,
+     "retrieval -> model, gold never shown": 3,
+     "retrieval -> model, gold some cited": 3,
+     "retrieval -> retrieval, gold all cited": 10,
+     "retrieval -> retrieval, gold all shown, none cited": 2,
+     "retrieval -> retrieval, gold never shown": 24,
+     "retrieval -> retrieval, gold some cited": 11
+    },
+    "answered_without_gold_evidence": 34,
+    "details_not_scored": 1
+   },
+   "evidence_check": {
+    "run": 49437511148,
+    "method": {
+     "fact_coverage": 0.6,
+     "min_terms": 3,
+     "window_words": 60,
+     "near_duplicate_share_of_evidence_words": 0.8,
+     "text": "every file of each cited ID, in full (not the excerpt the checker saw)"
+    },
+    "groups": {
+     "cites gold": {
+      "questions": 27,
+      "facts_too_short_to_score": 0,
+      "evidence_ids_with_more_than_one_file": 0,
+      "facts": 236,
+      "facts_found_in_evidence": 74,
+      "facts_found_in_gold": 108,
+      "evidence_finds_at_least_as_many": 19,
+      "evidence_finds_none_where_gold_finds_some": 1,
+      "a_near_duplicate_of_a_gold_document": 0
+     },
+     "cites no gold": {
+      "questions": 34,
+      "facts_too_short_to_score": 0,
+      "evidence_ids_with_more_than_one_file": 0,
+      "facts": 139,
+      "facts_found_in_evidence": 6,
+      "facts_found_in_gold": 79,
+      "evidence_finds_at_least_as_many": 9,
+      "evidence_finds_none_where_gold_finds_some": 22,
+      "a_near_duplicate_of_a_gold_document": 0
+     }
+    }
+   },
+   "problems": {
+    "complete check named ids it wasn't shown as new, or not as a list": 26,
+    "complete check reply was not the requested JSON": 5,
+    "deeper check reply was not the requested JSON": 12,
+    "retrieved check reply was not the requested JSON": 4
+   }
   }
  ],
  "movement": {
@@ -605,5 +728,40 @@
    "q_e484e441a36c"
   ],
   "wrong_in_both": 28
+ },
+ "movement_haiku": {
+  "compared_with": 49347837928,
+  "right_in_both": 30,
+  "gained": [
+   "q_1117856b9520",
+   "q_3c458e6909e3",
+   "q_3f8ffa2dca86",
+   "q_48f66090ab72",
+   "q_537f70f8a070",
+   "q_5bb75ebb4b50",
+   "q_601157cbfe8b",
+   "q_6695685e4e43",
+   "q_7e40293ce98f",
+   "q_7f6325f73cf1",
+   "q_80ede746cdbf",
+   "q_9ca576c7e773",
+   "q_a9b397120cdd",
+   "q_af4a00b1dff7",
+   "q_cbcd68c055da",
+   "q_cc26edf2a543",
+   "q_cdbc5026d972",
+   "q_d41118b2e37f",
+   "q_ddf1151c118b",
+   "q_e2f2ff56406b",
+   "q_ed8034dedc46",
+   "q_f6d79d08a433"
+  ],
+  "lost": [
+   "q_2b54fc544ad8",
+   "q_a384f52cd1bf",
+   "q_a7aebf992880",
+   "q_dc9889ef40ad"
+  ],
+  "wrong_in_both": 11
  }
 }
