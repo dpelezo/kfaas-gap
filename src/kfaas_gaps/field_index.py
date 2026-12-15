@@ -83,7 +83,10 @@ def build_field_index(keyword_path: str, out_path: str, batch: int = 20000) -> i
     finally:
         src.close()
     con.close()
-    os.replace(tmp, out_path)
+    try:
+        os.link(tmp, out_path)  # unlike a rename, fails if another build published first
+    finally:
+        os.unlink(tmp)
     return n
 
 

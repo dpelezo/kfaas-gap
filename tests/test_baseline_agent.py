@@ -310,14 +310,30 @@ def title_path_search(question, k):
     hits = [
         Hit("d1", "slack", "slack/a.json", "2026-03-04", "eng", 2.0),  # already shown: skipped
         Hit("d3", "slack", "slack/c.json", "2026-03-05", "eng", 1.5),
+        Hit("d3", "slack", "slack/c2.json", "2026-03-05", "eng", 1.4),  # d3's second file: skipped
         Hit("d4", "jira", "jira/d.json", "", "t", 1.0),
     ]
     return hits[:k]
 
 
+MORE = {
+    ("d3", "slack/c.json"): "Nebula tracker.",
+    ("d3", "slack/c2.json"): "Again.",
+    ("d4", "jira/d.json"): "Other.",
+}
+
+
 def fetch_more(doc_id, path):
-    return {**DOCS, ("d3", "slack/c.json"): "Nebula tracker.", ("d4", "jira/d.json"): "Other."}[
-        (doc_id, path)
+    return {**DOCS, **MORE}[(doc_id, path)]
+
+
+def test_each_new_document_takes_one_extra_slot():
+    from bench.system.baseline_agent import retrieve
+
+    docs = retrieve("q", search, fetch_more, extra_search=title_path_search, extra=2)
+    assert [(d.hit.doc_id, d.hit.path, d.via) for d in docs][2:] == [
+        ("d3", "slack/c.json", "title_path"),
+        ("d4", "jira/d.json", "title_path"),
     ]
 
 
@@ -330,6 +346,7 @@ def test_extra_title_path_files_are_added_after_the_keyword_files_and_labelled(t
         fetch_more,
         _client(transport),
         str(out),
+        split="tuning",
         extra_search=title_path_search,
         extra_fields=1,
         field_index_id="fields.sqlite:10",
@@ -363,43 +380,48 @@ def test_a_default_run_records_the_same_settings_and_trace_as_before(tmp_path):
 def test_resuming_with_another_extra_setting_is_refused(tmp_path):
     out = str(tmp_path / "r")
     transport, _ = _transport([GOOD] * 6)
-    run(
-        _questions(tmp_path),
-        search,
-        fetch_more,
-        _client(transport),
-        out,
-        extra_search=title_path_search,
-        extra_fields=1,
-    )
+    kw = {"split": "tuning", "extra_search": title_path_search, "field_index_id": "fields.sqlite:10"}
+    run(_questions(tmp_path), search, fetch_more, _client(transport), out, extra_fields=1, **kw)
     with pytest.raises(SystemExit, match="extra_fields"):
+        run(_questions(tmp_path), search, fetch_more, _client(transport), out, extra_fields=2, **kw)
+    with pytest.raises(SystemExit, match="field_index"):
         run(
             _questions(tmp_path),
             search,
             fetch_more,
             _client(transport),
             out,
+            split="tuning",
             extra_search=title_path_search,
-            extra_fields=2,
+            extra_fields=1,
+            field_index_id="fields.sqlite:99",
         )
     with pytest.raises(SystemExit, match="extra_fields"):
-        run(_questions(tmp_path), search, fetch_more, _client(transport), out)
+        run(_questions(tmp_path), search, fetch_more, _client(transport), out, split="tuning")
 
 
 def test_bad_extra_settings_are_refused(tmp_path):
     transport, _ = _transport([])
+    out = str(tmp_path / "r")
     with pytest.raises(ValueError, match="extra_fields must be"):
-        run(
-            _questions(tmp_path),
-            search,
-            fetch,
-            _client(transport),
-            str(tmp_path / "r"),
-            extra_fields=11,
-            extra_search=title_path_search,
-        )
+        run(_questions(tmp_path), search, fetch, _client(transport), out, extra_fields=11)
     with pytest.raises(ValueError, match="needs a title-and-path search"):
-        run(_questions(tmp_path), search, fetch, _client(transport), str(tmp_path / "r"), extra_fields=2)
+        run(_questions(tmp_path), search, fetch, _client(transport), out, split="tuning", extra_fields=2)
+    kw = {"extra_fields": 2, "extra_search": title_path_search}
+    with pytest.raises(ValueError, match="its index id"):
+        run(_questions(tmp_path), search, fetch, _client(transport), out, split="tuning", **kw)
+    for split in ("held_out", "all"):
+        with pytest.raises(ValueError, match="tuning experiment"):
+            run(
+                _questions(tmp_path),
+                search,
+                fetch,
+                _client(transport),
+                out,
+                split=split,
+                field_index_id="f:1",
+                **kw,
+            )
 
 
 def test_the_command_line_needs_a_field_index_for_extra_files(tmp_path, capsys):

@@ -89,8 +89,8 @@ jobs:
           if split == "held_out" and budget != "12000000":
               raise SystemExit("a held_out run uses the budget bench/plan.md fixes: 12000000")
           extra = os.environ["EXTRA_FIELDS"]
-          if not (extra.isdigit() and 0 <= int(extra) <= 10):
-              raise SystemExit(f"extra_fields must be a whole number from 0 to 10, got {extra!r}")
+          if extra not in [str(n) for n in range(11)]:
+              raise SystemExit(f"extra_fields must be a whole number from 0 to 10, written plainly, got {extra!r}")
           if split == "held_out" and extra != "0":
               raise SystemExit("a held_out run uses the condition bench/plan.md fixes: extra_fields 0")
           if not (budget.isdigit() and 1 <= int(budget) <= 12_000_000):
@@ -99,6 +99,13 @@ jobs:
               raise SystemExit(
                   f"token_budget {budget} is too small for {limit} questions: "
                   f"allow at least 30,000 per question ({30_000 * int(limit)})"
+              )
+          # an extra file is at most 1,500 words: about 9,000 characters, 4,500 tokens by the
+          # client's high estimate (characters / 2), so allow 5,000 more per file
+          if int(budget) < (30_000 + 5_000 * int(extra)) * int(limit):
+              raise SystemExit(
+                  f"token_budget {budget} is too small for {limit} questions with {extra} extra files: "
+                  f"allow at least {30_000 + 5_000 * int(extra):,} per question"
               )
           EOF
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

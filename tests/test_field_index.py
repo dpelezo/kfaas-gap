@@ -71,3 +71,21 @@ def test_it_refuses_a_file_that_is_not_a_field_index_and_never_overwrites(tmp_pa
     with pytest.raises(FileExistsError):
         build_field_index(db, str(fields))
     assert fields.read_text() == "keep me"
+
+
+def test_a_build_never_replaces_an_index_published_while_it_ran(tmp_path, monkeypatch):
+    import kfaas_gaps.field_index as fi
+
+    db = _keyword(tmp_path, DOCS)
+    out = tmp_path / "fields.sqlite"
+    real_fingerprint = fi.fingerprint
+
+    def publish_first(con, schema="main"):
+        out.write_text("another build's index")  # appears after the existence check
+        return real_fingerprint(con, schema)
+
+    monkeypatch.setattr(fi, "fingerprint", publish_first)
+    with pytest.raises(FileExistsError):
+        build_field_index(db, str(out))
+    assert out.read_text() == "another build's index"
+    assert not list(tmp_path.glob("*.building"))

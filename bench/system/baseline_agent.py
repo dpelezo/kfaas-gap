@@ -85,16 +85,21 @@ def retrieve(
     extra_search: Search | None = None,
     extra: int = 0,
 ) -> list[Retrieved]:
-    """The top k keyword files, then up to `extra` title-and-path files whose documents aren't
-    among the keyword files."""
+    """The top k keyword files, then the first title-and-path file of each of up to `extra`
+    documents that aren't among the keyword files."""
     hits = [(h, "keyword") for h in search(question, k)]
     if extra:
         if extra_search is None:
             raise ValueError("extra files need a title-and-path search")
         shown = {h.doc_id for h, _ in hits}
-        hits += [(h, "title_path") for h in extra_search(question, EXTRA_DEPTH) if h.doc_id not in shown][
-            :extra
-        ]
+        added: list[Hit] = []
+        for h in extra_search(question, EXTRA_DEPTH):
+            if len(added) == extra:
+                break
+            if h.doc_id not in shown:
+                shown.add(h.doc_id)
+                added.append(h)
+        hits += [(h, "title_path") for h in added]
     docs = []
     for hit, via in hits:
         words = fetch(hit.doc_id, hit.path).split()
@@ -314,8 +319,10 @@ def run(
 ) -> dict:
     if not 0 <= extra_fields <= MAX_EXTRA_FIELDS:
         raise ValueError(f"extra_fields must be 0 to {MAX_EXTRA_FIELDS}, got {extra_fields}")
-    if extra_fields and extra_search is None:
-        raise ValueError("extra_fields needs a title-and-path search")
+    if extra_fields and (extra_search is None or not field_index_id):
+        raise ValueError("extra_fields needs a title-and-path search and its index id")
+    if extra_fields and split != "tuning":
+        raise ValueError("extra_fields is a tuning experiment: held_out keeps the frozen condition")
     if split not in ("all", "tuning", "held_out"):
         raise ValueError(f"split must be all, tuning or held_out, not {split!r}")
     if limit < 0:
