@@ -1,6 +1,6 @@
-# T1 on the tuning split: the detector names the cause for half of failures
+# T1 on the tuning split: with Haiku 5.5 as the checker, 52 of 67
 
-**Reading: with keyword and vector deeper search and a completeness check on model verdicts, the detector named the true cause of 34 of 67 failed questions, 51% (95% CI 39% to 62%), against 23 of 67, 34% (95% CI 24% to 46%), without the check, and 14 of 67, 21% (95% CI 13% to 32%), with keyword search alone.** This is the tuning split; the pass mark (at least 70%, lower bound at least 60%) applies to held-out, which isn't run yet.
+**Reading: with Claude Haiku 5.5 as the checker, the detector named the true cause of 52 of 67 failed questions, 78% (95% CI 66% to 86%), against 34 of 67, 51% (95% CI 39% to 62%), with DeepSeek V4.1 Flash on the same code. But 34 of its answered verdicts rest on evidence that cites no gold document, and that evidence states almost none of the gold answer's facts (see below).** This is the tuning split; the pass mark (at least 70%, lower bound at least 60%) applies to held-out, which isn't run yet.
 
 Both runs diagnose the same failures: agent run [49186609528](https://github.com/dpelezo/kfaas-gap/actions/runs/49186609528), judged by evaluate run [49189602789](https://github.com/dpelezo/kfaas-gap/actions/runs/49189602789) (see [T2](t2-tuning.md)). The detector's model is DeepSeek V4.1 Flash. True causes come from `bench/scorer/causes.py`; the per-question breakdown from `bench/scorer/t1_rows.py`.
 
@@ -12,6 +12,7 @@ Both runs diagnose the same failures: agent run [49186609528](https://github.com
 | The same, with keyword passage focus (#29, reverted in #30) | [49385623804](https://github.com/dpelezo/kfaas-gap/actions/runs/49385623804) | 34/67 (51%; 39% to 62%) | 504 | 5,782,705 | $0.13108 |
 | The #27 run's code, with rewrites sent to vector search too (#33, reverted in #34) | [49405883551](https://github.com/dpelezo/kfaas-gap/actions/runs/49405883551) | 31/67 (46%; 35% to 58%) | 571 | 6,848,934 | $0.156515 |
 | The #27 run's code, with the checker told to match on meaning (#37, reverted in #38) | [49419059050](https://github.com/dpelezo/kfaas-gap/actions/runs/49419059050) | 36/67 (54%; 42% to 65%) | 489 | 5,867,600 | $0.130643 |
+| The #27 run's code, with Claude Haiku 5.5 as the checker (#40's `model` input) | [49432028295](https://github.com/dpelezo/kfaas-gap/actions/runs/49432028295) | 52/67 (78%; 66% to 86%) | 276 | 6,913,925 | $0.708626 |
 
 ## Per question
 
@@ -86,6 +87,32 @@ In the three runs before it, 8 to 11 failures were called missing knowledge alth
 Against 49347837928: 31 right in both, 5 gained, 3 lost, 28 wrong in both. None of the 9 targeted is now right: 8 are unchanged, and `q_3f8ffa2dca86` moved from missing knowledge to model. 3 of the 5 gains (`q_7e40293ce98f`, `q_969156c5e710`, `q_f6d79d08a433`) were never shown a gold document and are now called retrieval on documents that aren't gold: the right label with the wrong evidence, the named risk. With the target unmoved, the owner reverted it (#38).
 
 The same 8 or 9 failures have resisted every checker change. 3 of them are true model failures: the agent retrieved the gold documents and still answered wrong.
+
+## Haiku 5.5 as the checker
+
+The hand review showed the gold documents answer the 9 stubborn failures, so the next test was a stronger checker model with the same code (#40 added the `model` input). A 5-question probe (49427582539) cost $0.044125; the full run (49432028295) cost $0.708626.
+
+Against the DeepSeek run on the same code (49347837928): 30 right in both, 22 gained, 4 lost, 11 wrong in both. The model change touches every verdict, so no movement is attributed to it one by one; the net +18 is beyond the about ±5 seen between runs. Of the 9 hand-reviewed failures, 5 are now right, including all 3 true model failures.
+
+| True → detector | Gold never shown | Shown, none cited | Some cited | All cited |
+| --- | --- | --- | --- | --- |
+| retrieval → retrieval (right) | 24 | 2 | 11 | 10 |
+| retrieval → model | 3 | 2 | 3 | 0 |
+| retrieval → missing knowledge | 2 | 2 | 0 | 1 |
+| model → model (right) | 0 | 0 | 0 | 5 |
+| model → retrieval | 0 | 1 | 0 | 0 |
+| model → missing knowledge | 0 | 1 | 0 | 0 |
+
+**The evidence behind right labels.** 24 right "retrieval" verdicts never showed a gold document. A free check (`bench/scorer/evidence.py`, run 49435306123) looked for each gold answer's facts in the detector's evidence and in the gold documents the same lexical way:
+
+| Evidence | Questions | Facts found in the evidence | in the gold documents | Evidence finds none where gold finds some | Near-duplicates of gold |
+| --- | --- | --- | --- | --- | --- |
+| Cites a gold document | 27 | 71 of 236 | 104 of 236 | 1 | 0 |
+| Cites no gold document | 34 | 7 of 139 | 78 of 139 | 21 | 0 |
+
+The lexical method misses paraphrased facts (it finds 104 of 236 even in gold), so these are a comparison, not a count of correct evidence. But where Haiku cites no gold document, its evidence states almost none of what the gold states and isn't a near-duplicate of it: those verdicts are right by T1's rule (the cause label) on evidence that doesn't hold the answer. T1 scores the label only; a gap report also shows its evidence, so this is a product risk the pass mark doesn't measure.
+
+**Problems logged** (47 notes over 31 questions): the completeness check named IDs not shown as new 26 times (ignored by design), and replies weren't the requested JSON 21 times (deeper 12, complete 5, retrieved 4), each counted as "no". Raw replies aren't kept, so the cause isn't known: a reply cut at the 300-token limit, or prose around the JSON, would both do it.
 
 ## Rerankers (free, reach only)
 
