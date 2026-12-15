@@ -205,3 +205,165 @@ def test_by_type_and_whether_unreached_gold_is_findable_by_its_title(tmp_path):
         "not_in_the_keyword_index": 1,
         "found_by_their_own_title_in_keyword_top_10": 1,
     }
+
+
+def test_hyde_searches_with_the_passage_and_reports_pools_and_usage(tmp_path):
+    key = _key(
+        tmp_path,
+        [
+            {
+                "question_id": "qst_1",
+                "question": "x",
+                "question_type": "semantic",
+                "expected_doc_ids": ["g1"],
+            },
+            {"question_id": "qst_2", "question": "y", "question_type": "basic", "expected_doc_ids": ["d1"]},
+        ],
+    )
+    vec = tmp_path / "vec"
+    vec.mkdir()
+    # the question's embedding finds d1; only the passage's finds g1
+    _shard(vec, 0, [[1, 0], [0, 1]], ["d1", "g1"], shards=1)
+
+    class Chat:
+        calls = 0
+
+        def chat(self, messages, max_tokens=800):
+            Chat.calls += 1
+            return _Reply("a passage about g")
+
+        def usage_report(self):
+            return {
+                "model": "m/fake",
+                "calls": Chat.calls,
+                "prompt_tokens": 9,
+                "completion_tokens": 3,
+                "cost_usd": 0.0,
+            }
+
+    def embed(texts):
+        return np.array([[0.0, 1.0] if t.startswith("a passage") else [1.0, 0.0] for t in texts])
+
+    result = main(
+        [key, str(vec), str(tmp_path / "out.json"), "--corpus-sha256", CORPUS, "--pool", "10", "--hyde"],
+        embedder=(embed, MODEL),
+        keyword_search=lambda q, k: [],
+        chat=Chat(),
+    )
+    pools = result["hyde_pools"]
+    three = pools["keyword 10 + vector 10 + HyDE 10"]
+    assert three["every_gold_document"] == 2
+    assert pools["keyword 10 + vector 10 + HyDE 10, semantic questions only"]["questions"] == 1
+    assert result["hyde_empty_passages"] == 0
+    assert result["hyde_usage"]["calls"] == 2
+    assert "hyde_pools" not in main(
+        [key, str(vec), str(tmp_path / "o2.json"), "--corpus-sha256", CORPUS],
+        embedder=(embed, MODEL),
+        keyword_search=lambda q, k: [],
+    )
+
+
+@dataclass
+class _Reply:
+    content: str
+
+
+def _hyde_setup(tmp_path):
+    key = _key(
+        tmp_path,
+        [
+            # qst_1's gold isn't in the vectors: only qst_2 can be credited
+            {
+                "question_id": "qst_1",
+                "question": "x",
+                "question_type": "semantic",
+                "expected_doc_ids": ["zz"],
+            },
+            {
+                "question_id": "qst_2",
+                "question": "y",
+                "question_type": "semantic",
+                "expected_doc_ids": ["g1"],
+            },
+        ],
+    )
+    vec = tmp_path / "vec"
+    vec.mkdir()
+    _shard(vec, 0, [[1, 0], [0, 1]], ["d1", "g1"], shards=1)
+    return key, str(vec)
+
+
+def _embed(texts):
+    # the question "y", searched without the prefix, would find g1: a fallback must get no credit for it
+    return np.array([[0.0, 1.0] if t in ("y", "a passage") else [1.0, 0.0] for t in texts])
+
+
+class _ScriptedChat:
+    def __init__(self, replies):
+        self.replies, self.calls = list(replies), 0
+
+    def chat(self, messages, max_tokens=800):
+        self.calls += 1
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return _Reply(reply)
+
+    def usage_report(self):
+        return {"model": "m/fake", "calls": self.calls, "unconfirmed_tokens": 7}
+
+
+def test_an_empty_passage_gets_no_hyde_credit(tmp_path):
+    key, vec = _hyde_setup(tmp_path)
+    result = main(
+        [key, vec, str(tmp_path / "out.json"), "--corpus-sha256", CORPUS, "--pool", "10", "--hyde"],
+        embedder=(_embed, MODEL),
+        keyword_search=lambda q, k: [],
+        chat=_ScriptedChat(["something else", "   "]),
+    )
+    assert result["hyde_empty_passages"] == 1
+    assert result["hyde_pools"]["keyword 10 + HyDE 10"]["at_least_one_gold_document"] == 0
+    # with a passage for qst_2, the same search credits it
+    again = main(
+        [key, vec, str(tmp_path / "o2.json"), "--corpus-sha256", CORPUS, "--pool", "10", "--hyde"],
+        embedder=(_embed, MODEL),
+        keyword_search=lambda q, k: [],
+        chat=_ScriptedChat(["something else", "a passage"]),
+    )
+    assert again["hyde_pools"]["keyword 10 + HyDE 10"]["at_least_one_gold_document"] == 1
+    assert result["hyde_usage"]["unconfirmed_tokens"] == 7
+
+
+def test_a_hyde_failure_keeps_the_free_report_and_the_usage_marked_incomplete(tmp_path):
+    from kfaas_gaps.llm import BudgetExceededError
+
+    key, vec = _hyde_setup(tmp_path)
+    out = tmp_path / "out.json"
+    with pytest.raises(SystemExit, match="HyDE stopped: budget spent"):
+        main(
+            [key, vec, str(out), "--corpus-sha256", CORPUS, "--pool", "10", "--hyde"],
+            embedder=(_embed, MODEL),
+            keyword_search=lambda q, k: [],
+            chat=_ScriptedChat(["a passage", BudgetExceededError("budget spent")]),
+        )
+    written = json.loads(out.read_text())
+    assert written["hyde_incomplete"] == {"questions_done": 1, "of": 2, "error": "budget spent"}
+    assert written["hyde_usage"]["calls"] == 2
+    assert "keyword" in written
+    assert "hyde_pools" not in written
+
+
+def test_hyde_needs_the_index_and_a_token_budget(tmp_path, monkeypatch):
+    key, vec = _hyde_setup(tmp_path)
+    with pytest.raises(SystemExit, match="--hyde needs --index"):
+        main(
+            [key, vec, str(tmp_path / "o.json"), "--corpus-sha256", CORPUS, "--hyde"],
+            embedder=(_embed, MODEL),
+        )
+    monkeypatch.delenv("LLM_TOKEN_BUDGET", raising=False)
+    with pytest.raises(SystemExit, match="set LLM_TOKEN_BUDGET"):
+        main(
+            [key, vec, str(tmp_path / "o.json"), "--corpus-sha256", CORPUS, "--hyde"],
+            embedder=(_embed, MODEL),
+            keyword_search=lambda q, k: [],
+        )
