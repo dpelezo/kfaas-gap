@@ -91,6 +91,7 @@ def rows(questions: list[dict], causes: list[dict], details: list[dict]) -> list
                 },
                 "answered_at": answered["stage"] if answered else None,
                 "evidence_gold": len(set(d["evidence"]) & gold),
+                "problems": list(d.get("problems") or []),
                 "evidence_other": len(set(d["evidence"]) - gold),
             }
         )
@@ -109,6 +110,8 @@ def summary(table: list[dict], extra_details: int = 0) -> dict:
             for r in table
         ),
         "details_not_scored": extra_details,
+        # the detector's own problem notes (a fixed vocabulary, no document text), by kind
+        "problems": dict(sorted(Counter(p for r in table for p in r["problems"]).items())),
     }
 
 
