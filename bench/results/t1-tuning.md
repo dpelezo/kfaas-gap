@@ -87,6 +87,24 @@ Against 49347837928: 31 right in both, 5 gained, 3 lost, 28 wrong in both. None 
 
 The same 8 or 9 failures have resisted every checker change. 3 of them are true model failures: the agent retrieved the gold documents and still answered wrong.
 
+## Hand review of the stubborn failures
+
+In the run on the current code (49347837928), 9 failures were called missing knowledge although the checker was shown every gold document (or some) and cited none; the same 8 or 9 resisted every checker change. The owner read each question, its gold answer and facts, and its gold documents in full (listed by benchmark ID through `t1-rows.yml --review`, run 49429669129; which were search and which model failures was kept from the reviewer).
+
+| Benchmark ID | Type | Owner's verdict |
+| --- | --- | --- |
+| qst_0138 | basic | Answers |
+| qst_0176 | semantic | Answers |
+| qst_0180 | semantic | Answers |
+| qst_0196 | semantic | Answers |
+| qst_0239 | semantic | Answers |
+| qst_0273 | semantic | Answers (the source gives no year; the question asks only for dates) |
+| qst_0283 | semantic | Answers (the mitigations are stated as suggestions, not findings) |
+| qst_0293 | semantic | Answers |
+| qst_0405 | constrained | Answers (the PRD's required fields, FR-2, are clearest; an earlier example shows a different draft schema) |
+
+9 of 9 answer. Every gold document is 1,305 words or shorter, and the facts sit early, mostly well within the 800 words the checker reads of a deeper document. So the gold labels hold, and these misses are the checker's: DeepSeek V4.1 Flash, reasoning off, judging 10 documents a batch, misses answers a reader sees at once. (Not verified here: that the checker was shown the same text the owner read; the per-batch details are in the run's artifacts.)
+
 ## Rerankers (free, reach only)
 
 `reach-tuning.json`, on all 141 tuning questions with gold documents. The pool is keyword top 50 plus vector top 50; it holds every gold document for 107/141 (76%; 68% to 82%).
