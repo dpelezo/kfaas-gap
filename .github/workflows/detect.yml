@@ -50,6 +50,12 @@ on:
       deep_k:
         description: "Deeper documents read per failed question (10 to 100, at most 2 x pool)"
         default: "80"
+      model:
+        description: "Checker model (empty: the LLM_MODEL repository variable)"
+        default: ""
+      limit:
+        description: "Diagnose only the first N failed questions, for a cost probe; not scored (0: all, scored)"
+        default: "0"
 
 permissions:
   contents: read
@@ -80,6 +86,8 @@ jobs:
       RERANKER: ${{ inputs.reranker }}
       POOL: ${{ inputs.pool }}
       DEEP_K: ${{ inputs.deep_k }}
+      MODEL: ${{ inputs.model }}
+      LIMIT: ${{ inputs.limit }}
     steps:
       - name: Check inputs
         run: |
@@ -105,6 +113,13 @@ jobs:
                   raise SystemExit(f"{name.lower()} must be a whole number from {low} to {high}, got {value!r}")
           if vectors and int(os.environ["DEEP_K"]) > 2 * int(os.environ["POOL"]):
               raise SystemExit("deep_k reads past the pool: at most 2 x pool")
+          model = os.environ["MODEL"]
+          if model and not re.fullmatch(r"[\w.-]+/[\w.:-]+", model):
+              raise SystemExit(f"not a model name: {model!r}")
+          limit = os.environ["LIMIT"]
+          # one spelling per number, so later steps can compare the text with "0"
+          if not (re.fullmatch(r"0|[1-9][0-9]{0,2}", limit) and int(limit) <= 200):
+              raise SystemExit(f"limit must be a whole number from 0 to 200 without leading zeros, got {limit!r}")
           EOF
       - name: Check the runs are successful runs of the right workflows
         env:
@@ -187,6 +202,7 @@ jobs:
       RERANKER: ${{ inputs.reranker }}
       POOL: ${{ inputs.pool }}
       DEEP_K: ${{ inputs.deep_k }}
+      LIMIT: ${{ inputs.limit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -254,9 +270,20 @@ jobs:
               raise SystemExit(f"the agent used index {recorded}, this one is {actual}")
           print("corpus", sealed[:12], "and index", actual, "match the agent's")
           EOF
+      - name: Take the probe's questions
+        if: inputs.limit != '0'
+        run: |
+          python3 - <<'EOF'
+          # a cost probe: the first LIMIT failed questions only (the score job is skipped)
+          import json, os
+          ids = json.load(open("failed/failed_ids.json"))
+          probe = ids[: int(os.environ["LIMIT"])]
+          json.dump(probe, open("failed/probe_ids.json", "w"))
+          print(f"probe: {len(probe)} of {len(ids)} failed questions")
+          EOF
       - name: Run the detector
         env:
-          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          LLM_MODEL: ${{ inputs.model || vars.LLM_MODEL }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           LLM_TOKEN_BUDGET: ${{ inputs.token_budget }}
           LLM_EXTRA_BODY: ${{ vars.LLM_EXTRA_BODY }}
@@ -268,12 +295,19 @@ jobs:
             deeper=(--vectors vectors --corpus-sha256 "$corpus" --pool "$POOL" --vectors-run "$VECTORS_RUN")
             if [ -n "$RERANKER" ]; then deeper+=(--reranker "$RERANKER"); fi
           fi
-          uv run python -m bench.system.detect run/traces.jsonl failed/failed_ids.json data/keyword.sqlite detector \
+          echo "checker model: $LLM_MODEL"
+          failed=failed/failed_ids.json
+          if [ "$LIMIT" != "0" ]; then failed=failed/probe_ids.json; fi  # written by the step before
+          uv run python -m bench.system.detect run/traces.jsonl "$failed" data/keyword.sqlite detector \
             --deep-k "$DEEP_K" "${deeper[@]}" > /dev/null || status=$?
           echo "=== BEGIN detector/summary.json"
           cat detector/summary.json
           echo  # the file may not end with a newline
           echo "=== END"
+          if [ "$LIMIT" != "0" ] && [ -z "${status:-}" ]; then
+            # no scorer checks a probe, so fail it here if any question went undiagnosed
+            python3 -c 'import json, sys; s = json.load(open("detector/summary.json")); sys.exit(0 if s["complete"] and not s["errors"] else "the probe left questions undiagnosed")' || status=$?
+          fi
           exit "${status:-0}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -286,6 +320,7 @@ jobs:
   score:
     name: score the detector against the true causes (T1, scorer side)
     needs: detect
+    if: inputs.limit == '0'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

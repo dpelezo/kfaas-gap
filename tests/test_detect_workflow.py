@@ -69,6 +69,8 @@ DEFAULTS = {
     "RERANKER": "",
     "POOL": "40",
     "DEEP_K": "80",
+    "MODEL": "",
+    "LIMIT": "0",
 }
 
 
@@ -88,6 +90,14 @@ DEFAULTS = {
         ({"RERANKER": "not a model"}, "not a model name"),
         ({"POOL": "9"}, "pool"),
         ({"DEEP_K": "101"}, "deep_k"),
+        ({"MODEL": "anthropic/claude-haiku-5.5"}, None),
+        ({"MODEL": "deepseek/deepseek-v4.1-flash:nitro"}, None),
+        ({"MODEL": "haiku; rm -rf /"}, "not a model name"),
+        ({"LIMIT": "5"}, None),
+        ({"LIMIT": "-1"}, "limit"),
+        ({"LIMIT": "201"}, "limit"),
+        ({"LIMIT": "00"}, "leading zeros"),
+        ({"LIMIT": "05"}, "leading zeros"),
     ],
 )
 def test_the_inputs_are_checked(changes, error):
@@ -151,3 +161,37 @@ def test_the_corpus_and_index_must_be_the_agents(tmp_path):
     assert "the agent used index" in _run(script, env, cwd=tmp_path).stderr
     (tmp_path / "data/corpus.jsonl.manifest.json").write_text(json.dumps({"corpus_sha256": "0" * 64}))
     assert "not the sealed" in _run(script, env, cwd=tmp_path).stderr
+
+
+def test_a_model_input_overrides_the_variable_and_a_probe_is_not_scored():
+    assert "LLM_MODEL: ${{ inputs.model || vars.LLM_MODEL }}" in TEXT
+    score = TEXT[TEXT.index("\n  score:") :]
+    assert "if: inputs.limit == '0'" in score.split("steps:", 1)[0]
+
+
+def test_a_probe_takes_the_first_n_failed_questions_in_order(tmp_path):
+    (tmp_path / "failed").mkdir()
+    (tmp_path / "failed" / "failed_ids.json").write_text(json.dumps([f"q_{i}" for i in range(10)]))
+    result = _run(_script("Take the probe's questions"), {"LIMIT": "3"}, cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert json.loads((tmp_path / "failed" / "probe_ids.json").read_text()) == ["q_0", "q_1", "q_2"]
+    run_step = TEXT[TEXT.index("- name: Run the detector") :]
+    assert "failed=failed/probe_ids.json" in run_step.split("uv run python")[0]
+
+
+@pytest.mark.parametrize(
+    ("summary", "fails"),
+    [
+        ({"complete": True, "errors": []}, False),
+        ({"complete": False, "errors": []}, True),
+        ({"complete": True, "errors": [{"id": "q_0", "error": "provider error"}]}, True),
+    ],
+)
+def test_a_probe_with_undiagnosed_questions_fails(tmp_path, summary, fails):
+    (tmp_path / "detector").mkdir()
+    (tmp_path / "detector" / "summary.json").write_text(json.dumps(summary))
+    run_step = TEXT[TEXT.index("- name: Run the detector") :]
+    probe_check = run_step.split("# no scorer checks a probe", 1)[1]
+    check = probe_check.split("python3 -c '", 1)[1].split("' || status", 1)[0]
+    result = _run(check, {}, cwd=tmp_path)
+    assert (result.returncode != 0) is fails
