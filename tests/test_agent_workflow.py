@@ -93,7 +93,7 @@ def _run(script: str, env: dict[str, str], cwd: pathlib.Path | None = None) -> s
     ],
 )
 def test_the_dispatch_inputs_are_checked(limit, budget, error):
-    env = {"LIMIT": limit, "BUDGET": budget, "SPLIT": "tuning", "CONFIRM": ""}
+    env = {"LIMIT": limit, "BUDGET": budget, "SPLIT": "tuning", "CONFIRM": "", "EXTRA_FIELDS": "0"}
     result = _run(_script("questions", "Check inputs"), env)
     if error is None:
         assert result.returncode == 0, result.stderr
@@ -159,6 +159,35 @@ def test_every_printed_file_ends_its_line_before_the_end_marker():
     ],
 )
 def test_a_held_out_run_is_confirmed_and_complete(split, confirm, limit, budget, error):
-    env = {"LIMIT": limit, "BUDGET": budget, "SPLIT": split, "CONFIRM": confirm}
+    env = {"LIMIT": limit, "BUDGET": budget, "SPLIT": split, "CONFIRM": confirm, "EXTRA_FIELDS": "0"}
     result = _run(_script("questions", "Check inputs"), env)
     assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr
+
+
+@pytest.mark.parametrize(
+    ("split", "confirm", "limit", "budget", "extra", "error"),
+    [
+        ("tuning", "", "150", "4500000", "5", None),
+        ("tuning", "", "150", "4500000", "10", None),
+        ("tuning", "", "150", "4500000", "11", "extra_fields must be"),
+        ("tuning", "", "150", "4500000", "-1", "extra_fields must be"),
+        ("tuning", "", "150", "4500000", "five", "extra_fields must be"),
+        ("held_out", "held-out once", "350", "12000000", "0", None),
+        ("held_out", "held-out once", "350", "12000000", "5", "extra_fields 0"),
+    ],
+)
+def test_extra_fields_is_checked_and_never_on_for_held_out(split, confirm, limit, budget, extra, error):
+    env = {"LIMIT": limit, "BUDGET": budget, "SPLIT": split, "CONFIRM": confirm, "EXTRA_FIELDS": extra}
+    result = _run(_script("questions", "Check inputs"), env)
+    assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr
+
+
+def test_extra_fields_is_off_by_default_and_builds_its_index_only_when_on():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert re.search(r'extra_fields:\n\s+description: "[^"]*"\n\s+default: "0"', text)
+    agent = jobs()["agent"]
+    assert "if: inputs.extra_fields != '0'" in agent
+    assert "build_field_index" in agent
+    run_step = agent[agent.index("- name: Run the agent on the split's questions") :]
+    assert 'if [ "$EXTRA_FIELDS" != "0" ]' in run_step
+    assert '--extra-fields "$EXTRA_FIELDS" --field-index data/fields.sqlite' in run_step
