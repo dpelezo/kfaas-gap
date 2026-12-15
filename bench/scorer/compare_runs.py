@@ -3,8 +3,8 @@
     python -m bench.scorer.compare_runs BEFORE_DIR AFTER_DIR OUT_JSON
 
 Each directory is an evaluate workflow's "evaluation" artifact: causes/causes.jsonl (one row per
-scored question: correct, cause, question type, gold documents not retrieved) and
-eval/source.json (the agent run and split it judged). Free: no model calls.
+scored question: correct, cause, question type, gold documents not retrieved), eval/source.json
+(the agent run and split it judged) and eval/calls.jsonl (the judge calls). Free: no model calls.
 
 Reports, for the questions scored in both:
 - right in both, wrong in both, gained (wrong before, right after) and lost, with an exact
@@ -15,9 +15,11 @@ Reports, for the questions scored in both:
 - the opaque IDs of the gained, the lost, and the new model failures (wrong with every gold
   document shown, and not a model failure before), for a hand review.
 
-Refuses runs of different splits, the same agent run twice, rows that aren't one per question,
-and runs that didn't score the same questions. Names questions by opaque ID only: no benchmark
-question IDs, gold IDs or question text.
+Refuses: runs of different splits or judges; the same agent run twice; a source without a split
+or a run number; rows that aren't one per question and per opaque ID, that contradict the source's
+split, or whose correct flag and cause disagree; and runs whose questions differ in set, opaque ID,
+type or number of gold documents. Names questions by opaque ID only (checked against its form): no
+benchmark question IDs, gold IDs or question text.
 """
 
 from __future__ import annotations
@@ -25,34 +27,55 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 from collections import Counter
 from math import comb
 from pathlib import Path
 
+from bench.scorer.budget_proxy import report as calls_report
+from bench.scorer.causes import CAUSES
 from bench.scorer.stats import fmt
 
-OUTCOMES = ("correct", "retrieval", "model", "missing_knowledge")
+SPLITS = ("tuning", "held_out")
+OPAQUE_ID = re.compile(r"q_[0-9a-f]{12}")
+
+
+def _count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def _load(run_dir: str) -> tuple[dict, dict[str, dict]]:
     base = Path(run_dir)
     source_path, rows_path = base / "eval" / "source.json", base / "causes" / "causes.jsonl"
-    for p in (source_path, rows_path):
+    calls_path = base / "eval" / "calls.jsonl"
+    for p in (source_path, rows_path, calls_path):
         if not p.is_file():
             raise SystemExit(f"{p} is missing: is {run_dir} an evaluate run's evaluation artifact?")
     source = json.loads(source_path.read_text(encoding="utf-8"))
+    if source.get("split") not in SPLITS or not str(source.get("agent_run_id", "")).isdigit():
+        raise SystemExit(f"{source_path} needs a split ({' or '.join(SPLITS)}) and an agent run number")
+    source["judges"] = calls_report(str(calls_path))["requested_models"]
     rows: dict[str, dict] = {}
+    opaque: set[str] = set()
     for n, line in enumerate(rows_path.read_text(encoding="utf-8").splitlines(), 1):
         row = json.loads(line)
+        where = f"{rows_path} line {n}"
         for key, kind in (("question_id", str), ("id", str), ("question_type", str), ("correct", bool)):
             if not isinstance(row.get(key), kind):
-                raise SystemExit(f"{rows_path} line {n}: {key} is missing or not a {kind.__name__}")
-        if row["question_id"] in rows:
-            raise SystemExit(f"{rows_path} line {n}: a question appears twice")
-        outcome = outcome_of(row)
-        if outcome not in OUTCOMES:
-            raise SystemExit(f"{rows_path} line {n}: unknown outcome {outcome!r}")
+                raise SystemExit(f"{where}: {key} is missing or not a {kind.__name__}")
+        if not OPAQUE_ID.fullmatch(row["id"]):
+            raise SystemExit(f"{where}: id is not an opaque ID")
+        for key in ("gold_documents", "gold_not_retrieved"):
+            if not _count(row.get(key)):
+                raise SystemExit(f"{where}: {key} is missing or not a whole number")
+        if row.get("split") != source["split"]:
+            raise SystemExit(f"{where}: the row's split isn't the source's {source['split']}")
+        if row["correct"] != (row.get("cause") is None) or (row.get("cause") not in (None, *CAUSES)):
+            raise SystemExit(f"{where}: correct and cause disagree, or the cause is unknown")
+        if row["question_id"] in rows or row["id"] in opaque:
+            raise SystemExit(f"{where}: a question appears twice")
         rows[row["question_id"]] = row
+        opaque.add(row["id"])
     return source, rows
 
 
@@ -73,6 +96,10 @@ def compare(before: dict[str, dict], after: dict[str, dict]) -> dict:
     if set(before) != set(after):
         only = len(set(before) ^ set(after))
         raise SystemExit(f"the runs scored different questions ({only} in one run only)")
+    for q in before:
+        for key in ("id", "question_type", "gold_documents"):
+            if before[q][key] != after[q][key]:
+                raise SystemExit(f"question {before[q]['id']}: its {key} differs between the runs")
     pairs = [(before[q], after[q]) for q in sorted(before, key=lambda q: before[q]["id"])]
     n = len(pairs)
     gained = [a["id"] for b, a in pairs if not b["correct"] and a["correct"]]
@@ -86,13 +113,8 @@ def compare(before: dict[str, dict], after: dict[str, dict]) -> dict:
         c["gained"] += not b["correct"] and a["correct"]
         c["lost"] += b["correct"] and not a["correct"]
 
-    counted = [
-        (b["gold_not_retrieved"], a["gold_not_retrieved"])
-        for b, a in pairs
-        if isinstance(b.get("gold_not_retrieved"), int) and isinstance(a.get("gold_not_retrieved"), int)
-    ]
-    shown_more = sum(after_missing < before_missing for before_missing, after_missing in counted)
-    shown_fewer = sum(after_missing > before_missing for before_missing, after_missing in counted)
+    shown_more = sum(a["gold_not_retrieved"] < b["gold_not_retrieved"] for b, a in pairs)
+    shown_fewer = sum(a["gold_not_retrieved"] > b["gold_not_retrieved"] for b, a in pairs)
     new_model = [a["id"] for b, a in pairs if outcome_of(a) == "model" and outcome_of(b) != "model"]
     return {
         "questions": n,
@@ -102,7 +124,7 @@ def compare(before: dict[str, dict], after: dict[str, dict]) -> dict:
         "wrong_in_both": n - both - len(gained) - len(lost),
         "gained": len(gained),
         "lost": len(lost),
-        "mcnemar_exact_p": round(mcnemar_exact(len(gained), len(lost)), 4),
+        "mcnemar_exact_p": float(f"{mcnemar_exact(len(gained), len(lost)):.3g}"),
         "moves": dict(sorted(moves.items())),
         "by_type": {t: dict(c) for t, c in sorted(by_type.items())},
         "shown_more_gold": shown_more,
@@ -120,12 +142,15 @@ def main(argv: list[str] | None = None) -> dict:
     (src_b, before), (src_a, after) = _load(args.before), _load(args.after)
     if src_b.get("split") != src_a.get("split"):
         raise SystemExit(f"the runs judged different splits: {src_b.get('split')} and {src_a.get('split')}")
-    if src_b.get("agent_run_id") == src_a.get("agent_run_id"):
+    if src_b["agent_run_id"] == src_a["agent_run_id"]:
         raise SystemExit("both evaluations judged the same agent run")
+    if not src_b["judges"] or src_b["judges"] != src_a["judges"]:
+        raise SystemExit(f"the runs used different judges: {src_b['judges']} and {src_a['judges']}")
     result = {
         "split": src_a.get("split"),
         "before_agent_run": src_b.get("agent_run_id"),
         "after_agent_run": src_a.get("agent_run_id"),
+        "judge": src_a["judges"],
     } | compare(before, after)
     tmp = args.out + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
