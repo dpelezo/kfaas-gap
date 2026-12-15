@@ -6,18 +6,21 @@ Free (no model calls). Each variant changes one thing against the baseline, the 
 search (`KeywordIndex.search`: BM25 over title and text, title weighted 2.0):
 
 - `title_weight_5` and `title_weight_10`: the same search with the title weighted more.
-- `title_only`: a search over titles alone, in the side index (the control for the next one).
+- `title_only`: a search over titles alone, in its own table of the side index (the control for
+  the next one, so paths affect neither its matches nor its ranking).
 - `title_and_path`: the side index's search over each file's title and path words. Most files
   are Slack threads whose title is only the channel name; the path holds the topic.
 - `baseline_fused_with_title_and_path`: the baseline and the title-and-path search merged by
   reciprocal rank fusion (RRF_K).
 
 "Top N" is the first N file hits, as the agent receives them (an ID with two files in the top 10
-is one document shown); for the fused variant it is the first N distinct documents. `recall`
+is one document shown), for every variant: fusion ranks files too. `recall`
 counts questions with every and with at least one gold document in the top 10, 50 and 100,
 overall and per question type, with 95% intervals; `against_baseline` adds per-question gains and
-losses. `agent_context_plus_title_and_path` adds the side search's first N new documents to the
-agent's top 10, against the control of the baseline's own next N hits.
+losses. `agent_context_plus_title_and_path` adds the side search's first N new documents (one
+file each) to the
+agent's top 10, against a control of the same number of files from the baseline's own next hits;
+`agent_context_plus_title_only` does the same with the title-only search.
 
 `gold_loss_baseline` follows each gold document at the agent's depth (10): not in the index, not
 in the top 200, ranked 11 to 200, or shown; and, of those shown, whether the lexical fact check of
@@ -26,7 +29,8 @@ MAX_DOC_WORDS words (a lower bound: paraphrased facts aren't found). "Shown but 
 still wrong" is the model cause, counted by bench.scorer.causes from a run's evaluation.
 
 SIDE_SQLITE is built from the keyword index on the first run and reused after, only if its
-fingerprint of the keyword index's rowids, IDs, titles and paths still matches. Counts only: no
+fingerprint of the keyword index's rowids, IDs, titles and paths still matches. The keyword index
+must hold the full corpus (511,962 files). Counts only: no
 IDs, question or document text.
 """
 
@@ -43,6 +47,7 @@ from collections.abc import Callable
 
 from bench.scorer.evidence import MIN_TERMS, fact_terms, found_in
 from bench.scorer.reach import keyword_ranks, load_questions
+from bench.scorer.score_t6 import EXPECTED_DOCUMENTS
 from bench.scorer.stats import wilson
 from bench.system.baseline_agent import MAX_DOC_WORDS, TOP_K
 from kfaas_gaps.keyword_index import KeywordIndex, nfkc, to_match
@@ -51,7 +56,7 @@ DEPTH = 200
 CUTOFFS = (10, 50, 100)
 EXTRA = (2, 3, 5)
 RRF_K = 60
-SIDE_VERSION = "title-path-v1"
+SIDE_VERSION = "title-path-v2"
 _SEP = re.compile(r"[/_\-.]+")
 
 File = tuple[str, str]  # (document ID, path): a search hit is a file, and an ID can have several
@@ -89,6 +94,9 @@ def build_side(index_path: str, side_path: str, batch: int = 20000) -> int:
         con.execute(
             "CREATE VIRTUAL TABLE side USING fts5(title, path, content='', tokenize='porter unicode61')"
         )
+        con.execute(
+            "CREATE VIRTUAL TABLE side_title USING fts5(title, content='', tokenize='porter unicode61')"
+        )
         con.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         n = 0
         rows = src.execute("SELECT rowid, title, path FROM doc_store ORDER BY rowid")
@@ -97,10 +105,14 @@ def build_side(index_path: str, side_path: str, batch: int = 20000) -> int:
                 "INSERT INTO side(rowid, title, path) VALUES (?,?,?)",
                 [(r, nfkc(t), nfkc(path_words(p))) for r, t, p in chunk],
             )
+            con.executemany(
+                "INSERT INTO side_title(rowid, title) VALUES (?,?)", [(r, nfkc(t)) for r, t, _ in chunk]
+            )
             n += len(chunk)
         con.execute("INSERT INTO meta VALUES ('source_fingerprint', ?)", (source_fingerprint(src),))
         con.commit()
         con.execute("INSERT INTO side(side) VALUES ('optimize')")
+        con.execute("INSERT INTO side_title(side_title) VALUES ('optimize')")
         con.commit()
     except BaseException:
         con.close()
@@ -160,14 +172,13 @@ class Searches:
         return self._run("SELECT rowid, bm25(side) AS sc FROM s.side WHERE side MATCH ?", match, k)
 
     def title_only(self, question: str, k: int) -> list[File]:
-        """The control for title_and_path: the same side index and ranking, matching titles only."""
+        """The control for title_and_path: titles alone, in their own table, so neither matching nor
+        BM25's length normalisation sees the paths."""
         match = to_match(question)
         if not match:
             return []
         return self._run(
-            "SELECT rowid, bm25(side, 1.0, 0.0) AS sc FROM s.side WHERE side MATCH ?",
-            f"{{title}} : ({match})",
-            k,
+            "SELECT rowid, bm25(side_title) AS sc FROM s.side_title WHERE side_title MATCH ?", match, k
         )
 
 
@@ -176,16 +187,17 @@ def docs(hits: list[File]) -> list[str]:
     return [d for d, _ in hits]
 
 
-def rrf(*hit_lists: list[str], k: int = RRF_K) -> list[str]:
-    """Distinct documents ordered by reciprocal rank fusion of each list's first-hit positions.
-    Ties go to the earlier position in the first list, then the document ID, so the order is fixed."""
-    ranks = [keyword_ranks([_Doc(d) for d in hits]) for hits in hit_lists]
+def rrf(*hit_lists: list[File], k: int = RRF_K) -> list[File]:
+    """Files ordered by reciprocal rank fusion of their positions in each list, so the fused list
+    uses file slots like the baseline. Ties go to the earlier position in the first list, then
+    the file, so the order is fixed."""
+    ranks = [{f: i for i, f in reversed(list(enumerate(hits, 1)))} for hits in hit_lists]
     found = set().union(*ranks)
     first = ranks[0] if ranks else {}
 
-    def key(doc: str) -> tuple:
-        score = sum(1.0 / (k + r[doc]) for r in ranks if doc in r)
-        return (-score, first.get(doc, len(first) + DEPTH), doc)
+    def key(f: File) -> tuple:
+        score = sum(1.0 / (k + r[f]) for r in ranks if f in r)
+        return (-score, first.get(f, len(first) + DEPTH), f)
 
     return sorted(found, key=key)
 
@@ -239,25 +251,29 @@ def against_baseline(questions: list[dict], base: list[list[str]], other: list[l
 
 
 def plus_extra(questions: list[dict], base: list[list[str]], extra: list[list[str]]) -> dict:
-    """The agent's first TOP_K file hits plus the other search's first N files whose document isn't
-    already shown, against the control of the same number of files from the baseline alone (its
-    first TOP_K + N hits). Both can only gain over the first TOP_K."""
+    """The agent's first TOP_K file hits plus the other search's first file of each of up to N
+    documents not already shown, against a control of the same number of files from the baseline
+    alone (its next hits). Both can only gain over the first TOP_K. `mean_files` counts file slots;
+    `control_short` counts questions where the baseline ran out of hits before matching them."""
     golds = [set(q["expected_doc_ids"]) for q in questions]
     alone = [g <= set(b[:TOP_K]) for g, b in zip(golds, base, strict=True)]
     out = {}
     for n in EXTRA:
-        shown = []
+        shown, control, slots, short = [], [], [], 0
         for b, e in zip(base, extra, strict=True):
-            head = set(b[:TOP_K])
-            shown.append(head | set([d for d in e if d not in head][:n]))
-        deeper = [set(b[: TOP_K + n]) for b in base]
+            head = b[:TOP_K]
+            added = [d for d in dict.fromkeys(e) if d not in set(head)][:n]
+            shown.append(set(head) | set(added))
+            control.append(set(b[: len(head) + len(added)]))
+            slots.append(len(head) + len(added))
+            short += len(b) < len(head) + len(added)
         now = [g <= s for g, s in zip(golds, shown, strict=True)]
-        control = [g <= s for g, s in zip(golds, deeper, strict=True)]
+        same = [g <= s for g, s in zip(golds, control, strict=True)]
         out[f"top_{TOP_K}_plus_{n}"] = _share(sum(now), len(now)) | {
             "gained": sum(a and not b for a, b in zip(now, alone, strict=True)),
-            "mean_documents": round(sum(map(len, shown)) / len(shown), 1) if shown else 0.0,
-            "control_baseline_top_" + str(TOP_K + n): _share(sum(control), len(control))
-            | {"gained": sum(a and not b for a, b in zip(control, alone, strict=True))},
+            "mean_files": round(sum(slots) / len(slots), 1) if slots else 0.0,
+            "control_same_files_from_baseline": _share(sum(same), len(same))
+            | {"gained": sum(a and not b for a, b in zip(same, alone, strict=True)), "control_short": short},
         }
     return out
 
@@ -317,6 +333,9 @@ def main(argv: list[str] | None = None) -> dict:
     parser.add_argument("--split", default="tuning", choices=["tuning"])
     args = parser.parse_args(argv)
     questions, without_gold = load_questions(args.answer_key_dir, args.split)
+    files = KeywordIndex(args.index).count()
+    if files != EXPECTED_DOCUMENTS:
+        raise SystemExit(f"the keyword index has {files} files, not the full corpus's {EXPECTED_DOCUMENTS}")
     built = None
     if not os.path.exists(args.side):
         built = build_side(args.index, args.side)
@@ -324,29 +343,33 @@ def main(argv: list[str] | None = None) -> dict:
     s.check_side()
     texts = [q["question"] for q in questions]
     base = [s.baseline(t, DEPTH) for t in texts]
-    side = [docs(s.title_and_path(t, DEPTH)) for t in texts]
+    side_files = [s.title_and_path(t, DEPTH) for t in texts]
+    side = [docs(h) for h in side_files]
     variants = {
         "baseline": [docs(h) for h in base],
         "title_weight_5": [docs(s.weighted(t, DEPTH, 5.0)) for t in texts],
         "title_weight_10": [docs(s.weighted(t, DEPTH, 10.0)) for t in texts],
         "title_only": [docs(s.title_only(t, DEPTH)) for t in texts],
         "title_and_path": side,
-        "baseline_fused_with_title_and_path": [rrf(docs(b), p) for b, p in zip(base, side, strict=True)],
+        "baseline_fused_with_title_and_path": [
+            docs(rrf(b, p)) for b, p in zip(base, side_files, strict=True)
+        ],
     }
     result = {
         "split": args.split,
         "questions_with_gold": len(questions),
         "questions_without_gold": without_gold,
-        "files_in_index": s.index.count(),
+        "files_in_index": files,
         "files_in_side_index": built if built is not None else "reused",
         "agent_depth": TOP_K,
         "agent_max_doc_words": MAX_DOC_WORDS,
-        "cutoffs_count": "file hits as the agent receives them; for the fused variant, distinct documents",
+        "cutoffs_count": "file hits, as the agent receives them, for every variant",
         "gold_loss_baseline": gold_loss(
             questions, base, lambda d: bool(s.index.paths(d)), lambda d, p: s.index.text(d, p)
         ),
         "recall": {name: recall(questions, ordered) for name, ordered in variants.items()},
         "agent_context_plus_title_and_path": plus_extra(questions, variants["baseline"], side),
+        "agent_context_plus_title_only": plus_extra(questions, variants["baseline"], variants["title_only"]),
         "against_baseline": {
             name: against_baseline(questions, variants["baseline"], ordered)
             for name, ordered in variants.items()
