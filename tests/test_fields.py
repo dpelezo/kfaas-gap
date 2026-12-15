@@ -92,9 +92,25 @@ def test_the_baseline_is_the_agents_search_and_only_the_path_finds_a_topic_it_al
     assert s.title_and_path("the of", 10) == []  # stop words only: no query
 
 
-def test_rrf_keeps_both_lists_and_breaks_ties_by_the_first_list():
-    assert rrf(["a", "a", "b"], ["c"]) == ["a", "c", "b"]
-    assert rrf(["x"], ["y"]) == ["x", "y"]  # equal scores: the first list's document first
+def test_rrf_ranks_files_and_breaks_ties_by_the_first_list():
+    a1, a2, b, c = ("a", "1"), ("a", "2"), ("b", "1"), ("c", "1")
+    # both files of "a" keep their own slots, as in the baseline
+    assert rrf([a1, a2, b], [c]) == [a1, c, a2, b]
+    assert rrf([("x", "1")], [("y", "1")]) == [("x", "1"), ("y", "1")]  # equal scores: first list first
+
+
+def test_the_title_only_control_ignores_paths_in_matching_and_ranking(tmp_path):
+    rows = [
+        dict(DOCS[2], doc_id="short", title="refund policy", path="p/a.json"),
+        dict(DOCS[2], doc_id="long", title="refund policy", path="p/" + "-".join(["x"] * 40) + ".json"),
+    ]
+    db = _build(tmp_path, rows, "titles")
+    side = str(tmp_path / "titles-side.sqlite")
+    build_side(db, side)
+    s = Searches(db, side)
+    # equal titles score equally, so the rowid order decides, whatever the paths' lengths
+    assert docs(s.title_only("refund policy", 10)) == ["short", "long"]
+    assert docs(s.title_only("x", 10)) == []
 
 
 def test_recall_counts_every_and_any_by_type_with_intervals():
@@ -122,17 +138,23 @@ def test_against_baseline_counts_gains_and_losses_per_question():
     assert 0 < out["interval_95"][0] < 2 / 3 < out["interval_95"][1] < 1
 
 
-def test_plus_extra_adds_only_new_documents_and_reports_the_same_depth_control():
-    qs = [{"expected_doc_ids": ["g"]}, {"expected_doc_ids": ["h"]}]
-    base = [[f"b{i}" for i in range(12)], [f"c{i}" for i in range(11)] + ["h"]]
-    extra = [["b0", "b1", "g"], ["z"]]
+def test_plus_extra_adds_only_new_documents_and_gives_the_control_the_same_files():
+    qs = [{"expected_doc_ids": ["g"]}, {"expected_doc_ids": ["h"]}, {"expected_doc_ids": ["k"]}]
+    base = [
+        [f"b{i}" for i in range(12)],
+        [f"c{i}" for i in range(11)] + ["h"],
+        [f"d{i}" for i in range(10)] + ["k"],
+    ]
+    extra = [["b0", "b1", "g"], ["z", "y"], ["d0"]]
     out = plus_extra(qs, base, extra)["top_10_plus_2"]
     # "g" is the extra search's third hit but its first new one, so 2 extras reach it
     assert out["every"] == 1
     assert out["gained"] == 1
-    assert out["mean_documents"] == 11.0  # b0-b9 + g; c0-c9 + z
-    control = out["control_baseline_top_12"]
-    assert control["every"] == 1  # the baseline's own 11th and 12th hits reach "h" instead
+    assert out["mean_files"] == 11.0  # 10 + g; 10 + z + y; 10 + nothing new
+    control = out["control_same_files_from_baseline"]
+    # question 2: two files added, so the control gets 12 and reaches "h"; question 3: none
+    # added, so the control gets only 10 and doesn't reach "k" at the 11th
+    assert control["every"] == 1
     assert control["gained"] == 1
 
 
@@ -172,7 +194,8 @@ def test_a_fact_with_fewer_than_three_distinctive_words_is_never_checked(monkeyp
     assert out["shown_but_cut_before_a_fact"] == 0
 
 
-def test_main_writes_counts_only_and_reuses_the_side_index(tmp_path, index):
+def test_main_writes_counts_only_and_reuses_the_side_index(tmp_path, index, monkeypatch):
+    monkeypatch.setattr(fields, "EXPECTED_DOCUMENTS", 3)
     db, side = index
     key = _key(
         tmp_path,
@@ -202,12 +225,22 @@ def test_main_writes_counts_only_and_reuses_the_side_index(tmp_path, index):
     assert result["recall"]["title_only"]["all"]["10"]["every"] == 0
     assert result["recall"]["title_and_path"]["all"]["10"]["every"] == 1
     assert result["recall"]["baseline_fused_with_title_and_path"]["all"]["10"]["every"] == 1
+    assert result["agent_context_plus_title_and_path"]["top_10_plus_2"]["gained"] == 1
+    assert result["agent_context_plus_title_only"]["top_10_plus_2"]["gained"] == 0  # d1's title is "eng-ml"
     text = out.read_text()
     for leaked in ("qst_1", "d1", "retention"):
         assert leaked not in text
 
 
-def test_main_refuses_a_side_index_from_other_content_of_the_same_size(tmp_path, index):
+def test_main_refuses_less_than_the_full_corpus(tmp_path, index):
+    db, side = index
+    key = _key(tmp_path, [{"question_id": "qst_1", "question": "x", "expected_doc_ids": ["d1"]}])
+    with pytest.raises(SystemExit, match="full corpus"):
+        main([key, db, side, str(tmp_path / "out.json")])
+
+
+def test_main_refuses_a_side_index_from_other_content_of_the_same_size(tmp_path, index, monkeypatch):
+    monkeypatch.setattr(fields, "EXPECTED_DOCUMENTS", 3)
     db, _ = index
     swapped = [dict(d, path=d["path"].replace("retention", "billing")) for d in DOCS]
     other = _build(tmp_path, swapped, "other")
