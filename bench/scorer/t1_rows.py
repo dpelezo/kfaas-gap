@@ -112,14 +112,26 @@ def summary(table: list[dict], extra_details: int = 0) -> dict:
     }
 
 
+REVIEW_MIN = 5  # fewer IDs than this would let a log pair opaque and benchmark IDs
+
+
 def benchmark_ids(causes: list[dict], opaque: list[str]) -> list[str]:
     """The benchmark's question IDs for some failed questions, sorted, so the owner can read them
-    in the benchmark for a hand review. Sorted, not paired, so the opaque IDs stay unlinked."""
-    by_opaque = {c["id"]: c["question_id"] for c in causes}
-    missing = [o for o in opaque if o not in by_opaque]
+    in the benchmark for a hand review. Sorted, not paired, and at least REVIEW_MIN of them, so a
+    log doesn't link an opaque ID to its benchmark ID."""
+    wanted = list(dict.fromkeys(opaque))
+    if len(wanted) < REVIEW_MIN:
+        raise SystemExit(
+            f"a review lists at least {REVIEW_MIN} questions, so IDs can't be paired; got {len(wanted)}"
+        )
+    by_opaque = {c["id"]: c for c in causes}
+    missing = [o for o in wanted if o not in by_opaque]
     if missing:
         raise SystemExit(f"not a scored question: {', '.join(missing)}")
-    return sorted(by_opaque[o] for o in dict.fromkeys(opaque))
+    passed = [o for o in wanted if by_opaque[o]["cause"] is None]
+    if passed:
+        raise SystemExit(f"not a failed question: {', '.join(passed)}")
+    return sorted(by_opaque[o]["question_id"] for o in wanted)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -131,11 +143,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--review", default="", help="comma-separated opaque IDs to list by benchmark ID")
     args = parser.parse_args(argv)
     causes, details = _jsonl(args.causes), _jsonl(args.details)
-    if args.review:
-        ids = benchmark_ids(causes, [o for o in args.review.split(",") if o])
-        print("=== BEGIN review question IDs")
-        print("\n".join(ids))
-        print("=== END")
+    review = benchmark_ids(causes, [o for o in args.review.split(",") if o]) if args.review else []
     table = rows(_jsonl(args.questions), causes, details)
     extra = len({d["id"] for d in details} - {r["id"] for r in table})
     result = {"summary": summary(table, extra), "rows": table}
@@ -143,6 +151,10 @@ def main(argv: list[str] | None = None) -> None:
         json.dump(result, fh, indent=1)
     os.replace(args.out + ".tmp", args.out)
     print(json.dumps(result["summary"], indent=1))
+    if review:  # only once the breakdown has accepted its inputs
+        print("=== BEGIN review question IDs")
+        print("\n".join(review))
+        print("=== END")
 
 
 if __name__ == "__main__":

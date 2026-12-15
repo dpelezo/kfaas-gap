@@ -14,7 +14,7 @@ on:
         description: "Run of the detect workflow to break down"
         required: true
       review:
-        description: "Opaque IDs (comma-separated) to list by benchmark question ID, sorted, for a hand review"
+        description: "At least 5 failed questions' opaque IDs (comma-separated) to list by benchmark question ID, sorted, for a hand review"
         default: ""
 
 permissions:
