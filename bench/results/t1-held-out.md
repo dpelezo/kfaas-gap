@@ -15,6 +15,8 @@ This is the one held-out run of the condition fixed in `bench/plan.md` ("T1 on h
 
 Held-out total: $2.042141.
 
+The counts narrow by rule, as on tuning: `bench/scorer/causes.py` leaves out High Level questions (no gold documents) and questions on the disputed list, so 342 of the 350 answers are scored. The detector diagnoses every answer the evaluator judged wrong, 145; 140 of them are scored failures with an answer in the corpus, and the other 5 (`details_not_scored`) are failures the scorer leaves out by the same rule.
+
 ## T2 by question type
 
 | Type | Retrieval failures |
