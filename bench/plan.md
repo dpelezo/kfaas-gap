@@ -45,7 +45,7 @@ These turn the plan's words into rules code can apply. They are scorer-side: the
 Chosen on tuning (`bench/results/t1-tuning.md`) and frozen here; held-out runs once with exactly this.
 
 - **Code:** the merge commit of the pull request that adds this section; each run records its commit.
-- **Agent:** the baseline agent, `LLM_MODEL` `deepseek/deepseek-v4.1-flash`, `LLM_EXTRA_BODY` `{"reasoning":{"enabled":false},"provider":{"sort":"price"}}` (the repository variables, unchanged since the tuning runs), all 350 held-out questions.
+- **Agent:** the baseline agent on all 350 held-out questions, with the repository variables `LLM_MODEL` `deepseek/deepseek-v4.1-flash` and `LLM_EXTRA_BODY` `{"reasoning":{"enabled":false},"provider":{"sort":"price"}}`, as for tuning run 49186609528; neither may change before the held-out runs. Each run records the model its calls went to.
 - **Judge:** Claude Haiku 5.5 (T0), through `evaluate.yml`.
 - **Detector:** checker `anthropic/claude-haiku-5.5` (`detect.yml` input `model`); keyword and vector deeper search with vectors run 49050926700, pool 50, deep_k 100, no reranker; completeness check (complete_k 30); rewrites through keyword search (2 queries, 10 each); 1,500 words of a retrieved document and 800 of a deeper one, 10 a batch, up to 5 carried. As recorded in the settings of tuning run 49432028295.
 - **Budgets (caps, not estimates):** agent 12,000,000 tokens; judge 8,000,000; detector 15,000,000.
