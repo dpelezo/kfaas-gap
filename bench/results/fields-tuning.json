@@ -1,0 +1,934 @@
+{
+ "split": "tuning",
+ "questions_with_gold": 141,
+ "questions_without_gold": 9,
+ "files_in_index": 511962,
+ "files_in_side_index": "reused",
+ "agent_depth": 10,
+ "agent_max_doc_words": 1500,
+ "gold_loss_baseline": {
+  "not_in_index": 0,
+  "not_in_top_200": 45,
+  "ranked_11_to_200": 61,
+  "shown": 126,
+  "shown_but_cut_before_a_fact": 2,
+  "by_type": {
+   "basic": {
+    "not_in_index": 0,
+    "not_in_top_200": 8,
+    "ranked_11_to_200": 12,
+    "shown": 32
+   },
+   "completeness": {
+    "not_in_index": 0,
+    "not_in_top_200": 9,
+    "ranked_11_to_200": 11,
+    "shown": 16
+   },
+   "conflicting_info": {
+    "not_in_index": 0,
+    "not_in_top_200": 1,
+    "ranked_11_to_200": 2,
+    "shown": 9
+   },
+   "constrained": {
+    "not_in_index": 0,
+    "not_in_top_200": 2,
+    "ranked_11_to_200": 1,
+    "shown": 10
+   },
+   "intra_document_reasoning": {
+    "not_in_index": 0,
+    "not_in_top_200": 0,
+    "ranked_11_to_200": 0,
+    "shown": 12
+   },
+   "miscellaneous": {
+    "not_in_index": 0,
+    "not_in_top_200": 0,
+    "ranked_11_to_200": 1,
+    "shown": 5
+   },
+   "project_related": {
+    "not_in_index": 0,
+    "not_in_top_200": 11,
+    "ranked_11_to_200": 25,
+    "shown": 27
+   },
+   "semantic": {
+    "not_in_index": 0,
+    "not_in_top_200": 14,
+    "ranked_11_to_200": 9,
+    "shown": 15
+   }
+  }
+ },
+ "recall": {
+  "baseline": {
+   "all": {
+    "10": {
+     "every": 74,
+     "any": 97
+    },
+    "50": {
+     "every": 91,
+     "any": 109
+    },
+    "100": {
+     "every": 99,
+     "any": 113
+    }
+   },
+   "by_type": {
+    "basic": {
+     "questions": 52,
+     "10": {
+      "every": 32,
+      "any": 32
+     },
+     "50": {
+      "every": 39,
+      "any": 39
+     },
+     "100": {
+      "every": 41,
+      "any": 41
+     }
+    },
+    "completeness": {
+     "questions": 6,
+     "10": {
+      "every": 1,
+      "any": 6
+     },
+     "50": {
+      "every": 2,
+      "any": 6
+     },
+     "100": {
+      "every": 2,
+      "any": 6
+     }
+    },
+    "conflicting_info": {
+     "questions": 6,
+     "10": {
+      "every": 3,
+      "any": 6
+     },
+     "50": {
+      "every": 4,
+      "any": 6
+     },
+     "100": {
+      "every": 5,
+      "any": 6
+     }
+    },
+    "constrained": {
+     "questions": 9,
+     "10": {
+      "every": 6,
+      "any": 9
+     },
+     "50": {
+      "every": 6,
+      "any": 9
+     },
+     "100": {
+      "every": 7,
+      "any": 9
+     }
+    },
+    "intra_document_reasoning": {
+     "questions": 12,
+     "10": {
+      "every": 12,
+      "any": 12
+     },
+     "50": {
+      "every": 12,
+      "any": 12
+     },
+     "100": {
+      "every": 12,
+      "any": 12
+     }
+    },
+    "miscellaneous": {
+     "questions": 6,
+     "10": {
+      "every": 5,
+      "any": 5
+     },
+     "50": {
+      "every": 5,
+      "any": 5
+     },
+     "100": {
+      "every": 6,
+      "any": 6
+     }
+    },
+    "project_related": {
+     "questions": 12,
+     "10": {
+      "every": 0,
+      "any": 12
+     },
+     "50": {
+      "every": 3,
+      "any": 12
+     },
+     "100": {
+      "every": 5,
+      "any": 12
+     }
+    },
+    "semantic": {
+     "questions": 38,
+     "10": {
+      "every": 15,
+      "any": 15
+     },
+     "50": {
+      "every": 20,
+      "any": 20
+     },
+     "100": {
+      "every": 21,
+      "any": 21
+     }
+    }
+   }
+  },
+  "title_weight_5": {
+   "all": {
+    "10": {
+     "every": 73,
+     "any": 96
+    },
+    "50": {
+     "every": 92,
+     "any": 110
+    },
+    "100": {
+     "every": 101,
+     "any": 114
+    }
+   },
+   "by_type": {
+    "basic": {
+     "questions": 52,
+     "10": {
+      "every": 31,
+      "any": 31
+     },
+     "50": {
+      "every": 39,
+      "any": 39
+     },
+     "100": {
+      "every": 42,
+      "any": 42
+     }
+    },
+    "completeness": {
+     "questions": 6,
+     "10": {
+      "every": 1,
+      "any": 6
+     },
+     "50": {
+      "every": 2,
+      "any": 6
+     },
+     "100": {
+      "every": 2,
+      "any": 6
+     }
+    },
+    "conflicting_info": {
+     "questions": 6,
+     "10": {
+      "every": 3,
+      "any": 6
+     },
+     "50": {
+      "every": 4,
+      "any": 6
+     },
+     "100": {
+      "every": 5,
+      "any": 6
+     }
+    },
+    "constrained": {
+     "questions": 9,
+     "10": {
+      "every": 6,
+      "any": 9
+     },
+     "50": {
+      "every": 6,
+      "any": 9
+     },
+     "100": {
+      "every": 7,
+      "any": 9
+     }
+    },
+    "intra_document_reasoning": {
+     "questions": 12,
+     "10": {
+      "every": 12,
+      "any": 12
+     },
+     "50": {
+      "every": 12,
+      "any": 12
+     },
+     "100": {
+      "every": 12,
+      "any": 12
+     }
+    },
+    "miscellaneous": {
+     "questions": 6,
+     "10": {
+      "every": 5,
+      "any": 5
+     },
+     "50": {
+      "every": 6,
+      "any": 6
+     },
+     "100": {
+      "every": 6,
+      "any": 6
+     }
+    },
+    "project_related": {
+     "questions": 12,
+     "10": {
+      "every": 0,
+      "any": 12
+     },
+     "50": {
+      "every": 3,
+      "any": 12
+     },
+     "100": {
+      "every": 6,
+      "any": 12
+     }
+    },
+    "semantic": {
+     "questions": 38,
+     "10": {
+      "every": 15,
+      "any": 15
+     },
+     "50": {
+      "every": 20,
+      "any": 20
+     },
+     "100": {
+      "every": 21,
+      "any": 21
+     }
+    }
+   }
+  },
+  "title_weight_10": {
+   "all": {
+    "10": {
+     "every": 72,
+     "any": 95
+    },
+    "50": {
+     "every": 94,
+     "any": 111
+    },
+    "100": {
+     "every": 99,
+     "any": 112
+    }
+   },
+   "by_type": {
+    "basic": {
+     "questions": 52,
+     "10": {
+      "every": 31,
+      "any": 31
+     },
+     "50": {
+      "every": 40,
+      "any": 40
+     },
+     "100": {
+      "every": 41,
+      "any": 41
+     }
+    },
+    "completeness": {
+     "questions": 6,
+     "10": {
+      "every": 1,
+      "any": 6
+     },
+     "50": {
+      "every": 2,
+      "any": 6
+     },
+     "100": {
+      "every": 2,
+      "any": 6
+     }
+    },
+    "conflicting_info": {
+     "questions": 6,
+     "10": {
+      "every": 3,
+      "any": 6
+     },
+     "50": {
+      "every": 5,
+      "any": 6
+     },
+     "100": {
+      "every": 5,
+      "any": 6
+     }
+    },
+    "constrained": {
+     "questions": 9,
+     "10": {
+      "every": 6,
+      "any": 9
+     },
+     "50": {
+      "every": 6,
+      "any": 9
+     },
+     "100": {
+      "every": 7,
+      "any": 9
+     }
+    },
+    "intra_document_reasoning": {
+     "questions": 12,
+     "10": {
+      "every": 12,
+      "any": 12
+     },
+     "50": {
+      "every": 12,
+      "any": 12
+     },
+     "100": {
+      "every": 12,
+      "any": 12
+     }
+    },
+    "miscellaneous": {
+     "questions": 6,
+     "10": {
+      "every": 5,
+      "any": 5
+     },
+     "50": {
+      "every": 6,
+      "any": 6
+     },
+     "100": {
+      "every": 6,
+      "any": 6
+     }
+    },
+    "project_related": {
+     "questions": 12,
+     "10": {
+      "every": 0,
+      "any": 12
+     },
+     "50": {
+      "every": 3,
+      "any": 12
+     },
+     "100": {
+      "every": 6,
+      "any": 12
+     }
+    },
+    "semantic": {
+     "questions": 38,
+     "10": {
+      "every": 14,
+      "any": 14
+     },
+     "50": {
+      "every": 20,
+      "any": 20
+     },
+     "100": {
+      "every": 20,
+      "any": 20
+     }
+    }
+   }
+  },
+  "title_and_path": {
+   "all": {
+    "10": {
+     "every": 37,
+     "any": 57
+    },
+    "50": {
+     "every": 52,
+     "any": 69
+    },
+    "100": {
+     "every": 59,
+     "any": 74
+    }
+   },
+   "by_type": {
+    "basic": {
+     "questions": 52,
+     "10": {
+      "every": 16,
+      "any": 16
+     },
+     "50": {
+      "every": 23,
+      "any": 23
+     },
+     "100": {
+      "every": 26,
+      "any": 26
+     }
+    },
+    "completeness": {
+     "questions": 6,
+     "10": {
+      "every": 1,
+      "any": 6
+     },
+     "50": {
+      "every": 1,
+      "any": 6
+     },
+     "100": {
+      "every": 1,
+      "any": 6
+     }
+    },
+    "conflicting_info": {
+     "questions": 6,
+     "10": {
+      "every": 2,
+      "any": 4
+     },
+     "50": {
+      "every": 3,
+      "any": 5
+     },
+     "100": {
+      "every": 3,
+      "any": 5
+     }
+    },
+    "constrained": {
+     "questions": 9,
+     "10": {
+      "every": 6,
+      "any": 8
+     },
+     "50": {
+      "every": 8,
+      "any": 9
+     },
+     "100": {
+      "every": 8,
+      "any": 9
+     }
+    },
+    "intra_document_reasoning": {
+     "questions": 12,
+     "10": {
+      "every": 6,
+      "any": 6
+     },
+     "50": {
+      "every": 7,
+      "any": 7
+     },
+     "100": {
+      "every": 9,
+      "any": 9
+     }
+    },
+    "miscellaneous": {
+     "questions": 6,
+     "10": {
+      "every": 5,
+      "any": 5
+     },
+     "50": {
+      "every": 5,
+      "any": 5
+     },
+     "100": {
+      "every": 5,
+      "any": 5
+     }
+    },
+    "project_related": {
+     "questions": 12,
+     "10": {
+      "every": 1,
+      "any": 12
+     },
+     "50": {
+      "every": 3,
+      "any": 12
+     },
+     "100": {
+      "every": 5,
+      "any": 12
+     }
+    },
+    "semantic": {
+     "questions": 38,
+     "10": {
+      "every": 0,
+      "any": 0
+     },
+     "50": {
+      "every": 2,
+      "any": 2
+     },
+     "100": {
+      "every": 2,
+      "any": 2
+     }
+    }
+   }
+  },
+  "baseline_fused_with_title_and_path": {
+   "all": {
+    "10": {
+     "every": 69,
+     "any": 91
+    },
+    "50": {
+     "every": 101,
+     "any": 113
+    },
+    "100": {
+     "every": 107,
+     "any": 116
+    }
+   },
+   "by_type": {
+    "basic": {
+     "questions": 52,
+     "10": {
+      "every": 29,
+      "any": 29
+     },
+     "50": {
+      "every": 44,
+      "any": 44
+     },
+     "100": {
+      "every": 45,
+      "any": 45
+     }
+    },
+    "completeness": {
+     "questions": 6,
+     "10": {
+      "every": 1,
+      "any": 6
+     },
+     "50": {
+      "every": 2,
+      "any": 6
+     },
+     "100": {
+      "every": 2,
+      "any": 6
+     }
+    },
+    "conflicting_info": {
+     "questions": 6,
+     "10": {
+      "every": 3,
+      "any": 6
+     },
+     "50": {
+      "every": 3,
+      "any": 6
+     },
+     "100": {
+      "every": 4,
+      "any": 6
+     }
+    },
+    "constrained": {
+     "questions": 9,
+     "10": {
+      "every": 6,
+      "any": 9
+     },
+     "50": {
+      "every": 9,
+      "any": 9
+     },
+     "100": {
+      "every": 9,
+      "any": 9
+     }
+    },
+    "intra_document_reasoning": {
+     "questions": 12,
+     "10": {
+      "every": 10,
+      "any": 10
+     },
+     "50": {
+      "every": 12,
+      "any": 12
+     },
+     "100": {
+      "every": 12,
+      "any": 12
+     }
+    },
+    "miscellaneous": {
+     "questions": 6,
+     "10": {
+      "every": 6,
+      "any": 6
+     },
+     "50": {
+      "every": 6,
+      "any": 6
+     },
+     "100": {
+      "every": 6,
+      "any": 6
+     }
+    },
+    "project_related": {
+     "questions": 12,
+     "10": {
+      "every": 1,
+      "any": 12
+     },
+     "50": {
+      "every": 7,
+      "any": 12
+     },
+     "100": {
+      "every": 9,
+      "any": 12
+     }
+    },
+    "semantic": {
+     "questions": 38,
+     "10": {
+      "every": 13,
+      "any": 13
+     },
+     "50": {
+      "every": 18,
+      "any": 18
+     },
+     "100": {
+      "every": 20,
+      "any": 20
+     }
+    }
+   }
+  }
+ },
+ "agent_context_plus_title_and_path": {
+  "top_10_plus_2": {
+   "every": 79,
+   "interval_95": [
+    0.478,
+    0.64
+   ],
+   "gained": 5,
+   "mean_documents": 12.0
+  },
+  "top_10_plus_3": {
+   "every": 79,
+   "interval_95": [
+    0.478,
+    0.64
+   ],
+   "gained": 5,
+   "mean_documents": 13.0
+  },
+  "top_10_plus_5": {
+   "every": 84,
+   "interval_95": [
+    0.513,
+    0.673
+   ],
+   "gained": 10,
+   "mean_documents": 15.0
+  }
+ },
+ "against_baseline": {
+  "baseline": {
+   "10": {
+    "every": 74,
+    "interval_95": [
+     0.443,
+     0.605
+    ],
+    "gained": 0,
+    "lost": 0
+   },
+   "50": {
+    "every": 91,
+    "interval_95": [
+     0.564,
+     0.72
+    ],
+    "gained": 0,
+    "lost": 0
+   },
+   "100": {
+    "every": 99,
+    "interval_95": [
+     0.622,
+     0.771
+    ],
+    "gained": 0,
+    "lost": 0
+   }
+  },
+  "title_weight_5": {
+   "10": {
+    "every": 73,
+    "interval_95": [
+     0.436,
+     0.599
+    ],
+    "gained": 0,
+    "lost": 1
+   },
+   "50": {
+    "every": 92,
+    "interval_95": [
+     0.571,
+     0.726
+    ],
+    "gained": 1,
+    "lost": 0
+   },
+   "100": {
+    "every": 101,
+    "interval_95": [
+     0.637,
+     0.784
+    ],
+    "gained": 2,
+    "lost": 0
+   }
+  },
+  "title_weight_10": {
+   "10": {
+    "every": 72,
+    "interval_95": [
+     0.429,
+     0.592
+    ],
+    "gained": 0,
+    "lost": 2
+   },
+   "50": {
+    "every": 94,
+    "interval_95": [
+     0.585,
+     0.739
+    ],
+    "gained": 3,
+    "lost": 0
+   },
+   "100": {
+    "every": 99,
+    "interval_95": [
+     0.622,
+     0.771
+    ],
+    "gained": 2,
+    "lost": 2
+   }
+  },
+  "title_and_path": {
+   "10": {
+    "every": 37,
+    "interval_95": [
+     0.197,
+     0.341
+    ],
+    "gained": 8,
+    "lost": 45
+   },
+   "50": {
+    "every": 52,
+    "interval_95": [
+     0.294,
+     0.451
+    ],
+    "gained": 12,
+    "lost": 51
+   },
+   "100": {
+    "every": 59,
+    "interval_95": [
+     0.34,
+     0.501
+    ],
+    "gained": 11,
+    "lost": 51
+   }
+  },
+  "baseline_fused_with_title_and_path": {
+   "10": {
+    "every": 69,
+    "interval_95": [
+     0.408,
+     0.571
+    ],
+    "gained": 8,
+    "lost": 13
+   },
+   "50": {
+    "every": 101,
+    "interval_95": [
+     0.637,
+     0.784
+    ],
+    "gained": 14,
+    "lost": 4
+   },
+   "100": {
+    "every": 107,
+    "interval_95": [
+     0.682,
+     0.822
+    ],
+    "gained": 11,
+    "lost": 3
+   }
+  }
+ }
+}

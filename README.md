@@ -19,6 +19,7 @@ Work in progress: the first milestone proves the method on EnterpriseRAG-Bench.
 - [T0](bench/results/t0.md): the judge (Claude Haiku 5.5, 46/50 agreement with the owner; 92%, 95% CI 81% to 97%).
 - [T2 on tuning](bench/results/t2-tuning.md): 60 of 67 failures were retrieval (90%; 95% CI 80% to 95%).
 - [T1 and T2 on held-out](bench/results/t1-held-out.md): T1 FAIL, the detector named the true cause for 81 of 140 (58%; 95% CI 50% to 66%) against a mark of 70% with a lower bound of 60%; T2 held, 113 of 140 failures were retrieval (81%; 95% CI 73% to 86%).
+- [Gold-document loss and title/path search on tuning](bench/results/fields-tuning.md): of 232 gold documents, 106 never reach the agent's top 10 and only 2 are cut before a fact. Adding 5 title-and-path results to the agent's 10 puts every gold document in front of it for 84 of 141 questions (60%; 95% CI 51% to 67%), up from 74 (52%; 44% to 61%). Retrieval only, free.
 - [T1 on tuning](bench/results/t1-tuning.md): the detector named the true cause for 52 of 67 (78%; 95% CI 66% to 86%) with Claude Haiku 5.5 as its checker, though many of its right verdicts rest on evidence that doesn't hold the answer; rerankers measured.
 
 ## Benchmark data
