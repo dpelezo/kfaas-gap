@@ -100,16 +100,18 @@ def test_rrf_ranks_files_and_breaks_ties_by_the_first_list():
 
 
 def test_the_title_only_control_ignores_paths_in_matching_and_ranking(tmp_path):
+    # the long path comes first: a path-length penalty would put "short" first, rowid order "long"
     rows = [
-        dict(DOCS[2], doc_id="short", title="refund policy", path="p/a.json"),
         dict(DOCS[2], doc_id="long", title="refund policy", path="p/" + "-".join(["x"] * 40) + ".json"),
+        dict(DOCS[2], doc_id="short", title="refund policy", path="p/a.json"),
     ]
     db = _build(tmp_path, rows, "titles")
     side = str(tmp_path / "titles-side.sqlite")
     build_side(db, side)
     s = Searches(db, side)
     # equal titles score equally, so the rowid order decides, whatever the paths' lengths
-    assert docs(s.title_only("refund policy", 10)) == ["short", "long"]
+    assert docs(s.title_only("refund policy", 10)) == ["long", "short"]
+    assert docs(s.title_and_path("refund policy", 10)) == ["short", "long"]  # the penalty, where paths count
     assert docs(s.title_only("x", 10)) == []
 
 
@@ -232,11 +234,13 @@ def test_main_writes_counts_only_and_reuses_the_side_index(tmp_path, index, monk
         assert leaked not in text
 
 
-def test_main_refuses_less_than_the_full_corpus(tmp_path, index):
-    db, side = index
+def test_main_refuses_less_than_the_full_corpus_before_building_anything(tmp_path, index):
+    db, _ = index
     key = _key(tmp_path, [{"question_id": "qst_1", "question": "x", "expected_doc_ids": ["d1"]}])
+    side = tmp_path / "new-side.sqlite"
     with pytest.raises(SystemExit, match="full corpus"):
-        main([key, db, side, str(tmp_path / "out.json")])
+        main([key, db, str(side), str(tmp_path / "out.json")])
+    assert not side.exists()
 
 
 def test_main_refuses_a_side_index_from_other_content_of_the_same_size(tmp_path, index, monkeypatch):
@@ -249,3 +253,13 @@ def test_main_refuses_a_side_index_from_other_content_of_the_same_size(tmp_path,
     key = _key(tmp_path, [{"question_id": "qst_1", "question": "x", "expected_doc_ids": ["d1"]}])
     with pytest.raises(SystemExit, match="side index"):
         main([key, db, str(stale), str(tmp_path / "out.json")])
+
+
+def test_plus_extra_counts_a_new_document_once_and_flags_a_short_control():
+    qs = [{"expected_doc_ids": ["g"]}]
+    base = [[f"b{i}" for i in range(10)]]  # the baseline has no hits past its top 10
+    extra = [["n", "n", "g"]]  # two files of "n", then "g"
+    out = plus_extra(qs, base, extra)["top_10_plus_2"]
+    assert out["every"] == 1  # "n" uses one slot, so "g" gets the second
+    assert out["mean_files"] == 12.0
+    assert out["control_same_files_from_baseline"]["control_short"] == 1

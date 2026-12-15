@@ -1565,7 +1565,8 @@
      0.45,
      0.612
     ],
-    "gained": 1
+    "gained": 1,
+    "control_short": 0
    }
   },
   "top_10_plus_3": {
@@ -1582,7 +1583,8 @@
      0.45,
      0.612
     ],
-    "gained": 1
+    "gained": 1,
+    "control_short": 0
    }
   },
   "top_10_plus_5": {
@@ -1599,7 +1601,8 @@
      0.464,
      0.626
     ],
-    "gained": 3
+    "gained": 3,
+    "control_short": 0
    }
   }
  },
@@ -1618,7 +1621,8 @@
      0.45,
      0.612
     ],
-    "gained": 1
+    "gained": 1,
+    "control_short": 0
    }
   },
   "top_10_plus_3": {
@@ -1635,7 +1639,8 @@
      0.45,
      0.612
     ],
-    "gained": 1
+    "gained": 1,
+    "control_short": 0
    }
   },
   "top_10_plus_5": {
@@ -1652,7 +1657,8 @@
      0.464,
      0.626
     ],
-    "gained": 3
+    "gained": 3,
+    "control_short": 0
    }
   }
  },

@@ -39,7 +39,7 @@ Gains and losses are per question, against the baseline.
 
 ## Adding documents to the agent's context
 
-This keeps the baseline's top 10 and adds up to N of the title-and-path search's files whose documents aren't already shown. The control adds as many of the baseline's own next hits as were added, question by question, so both show the same number of files. Neither can lose a question against the top 10 alone. Showing more files is a second factor (prompt length), so it is reported apart.
+This keeps the baseline's top 10 and adds the title-and-path search's first file of each of up to N documents not already shown. The control adds as many of the baseline's own next hits as were added, question by question, so both show the same number of files. The baseline never ran out of hits before matching (0 questions). Neither can lose a question against the top 10 alone. Showing more files is a second factor (prompt length), so it is reported apart.
 
 | Files shown | + Title and path (gained) | + Title only (gained) | Control: baseline's next hits (gained) |
 | --- | --- | --- | --- |

@@ -17,7 +17,8 @@ search (`KeywordIndex.search`: BM25 over title and text, title weighted 2.0):
 is one document shown), for every variant: fusion ranks files too. `recall`
 counts questions with every and with at least one gold document in the top 10, 50 and 100,
 overall and per question type, with 95% intervals; `against_baseline` adds per-question gains and
-losses. `agent_context_plus_title_and_path` adds the side search's first N new documents to the
+losses. `agent_context_plus_title_and_path` adds the side search's first N new documents (one
+file each) to the
 agent's top 10, against a control of the same number of files from the baseline's own next hits;
 `agent_context_plus_title_only` does the same with the title-only search.
 
@@ -250,27 +251,29 @@ def against_baseline(questions: list[dict], base: list[list[str]], other: list[l
 
 
 def plus_extra(questions: list[dict], base: list[list[str]], extra: list[list[str]]) -> dict:
-    """The agent's first TOP_K file hits plus up to N of the other search's files whose document
-    isn't already shown, against a control of the same number of files from the baseline alone
-    (its next hits). Both can only gain over the first TOP_K. `mean_files` counts file slots."""
+    """The agent's first TOP_K file hits plus the other search's first file of each of up to N
+    documents not already shown, against a control of the same number of files from the baseline
+    alone (its next hits). Both can only gain over the first TOP_K. `mean_files` counts file slots;
+    `control_short` counts questions where the baseline ran out of hits before matching them."""
     golds = [set(q["expected_doc_ids"]) for q in questions]
     alone = [g <= set(b[:TOP_K]) for g, b in zip(golds, base, strict=True)]
     out = {}
     for n in EXTRA:
-        shown, control, slots = [], [], []
+        shown, control, slots, short = [], [], [], 0
         for b, e in zip(base, extra, strict=True):
             head = b[:TOP_K]
-            added = [d for d in e if d not in set(head)][:n]
+            added = [d for d in dict.fromkeys(e) if d not in set(head)][:n]
             shown.append(set(head) | set(added))
             control.append(set(b[: len(head) + len(added)]))
             slots.append(len(head) + len(added))
+            short += len(b) < len(head) + len(added)
         now = [g <= s for g, s in zip(golds, shown, strict=True)]
         same = [g <= s for g, s in zip(golds, control, strict=True)]
         out[f"top_{TOP_K}_plus_{n}"] = _share(sum(now), len(now)) | {
             "gained": sum(a and not b for a, b in zip(now, alone, strict=True)),
             "mean_files": round(sum(slots) / len(slots), 1) if slots else 0.0,
             "control_same_files_from_baseline": _share(sum(same), len(same))
-            | {"gained": sum(a and not b for a, b in zip(same, alone, strict=True))},
+            | {"gained": sum(a and not b for a, b in zip(same, alone, strict=True)), "control_short": short},
         }
     return out
 
@@ -330,13 +333,13 @@ def main(argv: list[str] | None = None) -> dict:
     parser.add_argument("--split", default="tuning", choices=["tuning"])
     args = parser.parse_args(argv)
     questions, without_gold = load_questions(args.answer_key_dir, args.split)
+    files = KeywordIndex(args.index).count()
+    if files != EXPECTED_DOCUMENTS:
+        raise SystemExit(f"the keyword index has {files} files, not the full corpus's {EXPECTED_DOCUMENTS}")
     built = None
     if not os.path.exists(args.side):
         built = build_side(args.index, args.side)
     s = Searches(args.index, args.side)
-    files = s.index.count()
-    if files != EXPECTED_DOCUMENTS:
-        raise SystemExit(f"the keyword index has {files} files, not the full corpus's {EXPECTED_DOCUMENTS}")
     s.check_side()
     texts = [q["question"] for q in questions]
     base = [s.baseline(t, DEPTH) for t in texts]
