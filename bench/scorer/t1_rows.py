@@ -112,14 +112,30 @@ def summary(table: list[dict], extra_details: int = 0) -> dict:
     }
 
 
+def benchmark_ids(causes: list[dict], opaque: list[str]) -> list[str]:
+    """The benchmark's question IDs for some failed questions, sorted, so the owner can read them
+    in the benchmark for a hand review. Sorted, not paired, so the opaque IDs stay unlinked."""
+    by_opaque = {c["id"]: c["question_id"] for c in causes}
+    missing = [o for o in opaque if o not in by_opaque]
+    if missing:
+        raise SystemExit(f"not a scored question: {', '.join(missing)}")
+    return sorted(by_opaque[o] for o in dict.fromkeys(opaque))
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="T1 per question: where the gold documents got to.")
     parser.add_argument("questions")
     parser.add_argument("causes")
     parser.add_argument("details")
     parser.add_argument("out")
+    parser.add_argument("--review", default="", help="comma-separated opaque IDs to list by benchmark ID")
     args = parser.parse_args(argv)
     causes, details = _jsonl(args.causes), _jsonl(args.details)
+    if args.review:
+        ids = benchmark_ids(causes, [o for o in args.review.split(",") if o])
+        print("=== BEGIN review question IDs")
+        print("\n".join(ids))
+        print("=== END")
     table = rows(_jsonl(args.questions), causes, details)
     extra = len({d["id"] for d in details} - {r["id"] for r in table})
     result = {"summary": summary(table, extra), "rows": table}

@@ -13,6 +13,9 @@ on:
       detect_run_id:
         description: "Run of the detect workflow to break down"
         required: true
+      review:
+        description: "Opaque IDs (comma-separated) to list by benchmark question ID, sorted, for a hand review"
+        default: ""
 
 permissions:
   contents: read
@@ -73,8 +76,13 @@ jobs:
           run-id: ${{ inputs.detect_run_id }}
           github-token: ${{ github.token }}
       - name: Break T1 down per question
+        env:
+          REVIEW: ${{ inputs.review }}
         run: |
-          python3 -m bench.scorer.t1_rows answer-key/questions.jsonl t1/causes.jsonl detector/details.jsonl t1-rows.json > /dev/null
+          set -o pipefail
+          case "$REVIEW" in *[!a-z0-9_,]*) echo "review must be opaque IDs separated by commas"; exit 1;; esac
+          python3 -m bench.scorer.t1_rows answer-key/questions.jsonl t1/causes.jsonl detector/details.jsonl t1-rows.json \
+            --review "$REVIEW" | sed -n '/=== BEGIN review/,/=== END/p'
           echo "=== BEGIN t1-rows.json"
           cat t1-rows.json
           echo

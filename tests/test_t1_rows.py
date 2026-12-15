@@ -179,3 +179,21 @@ def test_details_for_questions_the_scorer_left_out_are_counted(tmp_path):
     out = tmp_path / "out.json"
     main([str(tmp_path / "q.jsonl"), str(tmp_path / "c.jsonl"), str(tmp_path / "d.jsonl"), str(out)])
     assert json.loads(out.read_text())["summary"]["details_not_scored"] == 1
+
+
+def test_review_ids_are_benchmark_ids_sorted_and_unpaired():
+    from bench.scorer.t1_rows import benchmark_ids
+
+    assert benchmark_ids(CAUSES, ["q_c", "q_a", "q_c"]) == ["qst_1", "qst_3"]
+    with pytest.raises(SystemExit, match="not a scored question: q_x"):
+        benchmark_ids(CAUSES, ["q_x"])
+
+
+def test_main_prints_the_review_list(tmp_path, capsys):
+    for name, data in (("q", QUESTIONS), ("c", CAUSES), ("d", DETAILS)):
+        (tmp_path / f"{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in data))
+    args = [str(tmp_path / f"{n}.jsonl") for n in "qcd"] + [str(tmp_path / "out.json")]
+    main([*args, "--review", "q_b,q_a"])
+    out = capsys.readouterr().out
+    assert out.split("=== BEGIN review question IDs\n", 1)[1].split("\n=== END", 1)[0] == "qst_1\nqst_2"
+    assert "q_b" not in out.split("=== END", 1)[0]  # no pairing of opaque and benchmark IDs
