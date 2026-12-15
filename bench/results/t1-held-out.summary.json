@@ -1,0 +1,389 @@
+{
+ "split": "held_out",
+ "commit": "6ff057d",
+ "agent": {
+  "run": 49440961511,
+  "summary": {
+   "selected": 350,
+   "answered_total": 350,
+   "errors_this_run": 0,
+   "replies_with_problems_this_run": 15,
+   "replies_this_run": {
+    "finish_reasons": {
+     "length": 13,
+     "stop": 337
+    },
+    "problems": {
+     "document_ids was missing or not a list": 1,
+     "dropped a cited id that wasn't retrieved": 1,
+     "reply stopped at the token limit": 13,
+     "reply was not the requested JSON": 13
+    },
+    "empty_answers": 0,
+    "empty_answers_by_finish_reason": {},
+    "reasoning_tokens": 0,
+    "reasoning_tokens_in_empty_answers": 0
+   },
+   "complete": true,
+   "seconds": 837.2,
+   "top_k": 10,
+   "max_doc_words": 1500,
+   "usage": {
+    "model": "deepseek/deepseek-v4.1-flash",
+    "calls": 350,
+    "prompt_tokens": 5403828,
+    "completion_tokens": 64631,
+    "budget": 12000000,
+    "budget_unenforceable": null,
+    "unconfirmed_tokens": 0,
+    "cost_usd": 0.162361,
+    "providers": {
+     "Relace": 350
+    }
+   }
+  }
+ },
+ "evaluate": {
+  "run": 49462965836,
+  "scored": 342,
+  "correct": 202,
+  "failed_by_cause": {
+   "retrieval": 113,
+   "model": 27
+  },
+  "t2": {
+   "overall": {
+    "retrieval": 113,
+    "failed_answerable": 140,
+    "share": 0.8071,
+    "ci95": [
+     0.7339,
+     0.8639
+    ],
+    "text": "113/140 (81%; 95% CI 73% to 86%)"
+   },
+   "by_type": {
+    "basic": {
+     "retrieval": 27,
+     "failed_answerable": 32,
+     "share": 0.8438,
+     "ci95": [
+      0.6825,
+      0.9314
+     ],
+     "text": "27/32 (84%; 95% CI 68% to 93%)"
+    },
+    "completeness": {
+     "retrieval": 12,
+     "failed_answerable": 14,
+     "share": 0.8571,
+     "ci95": [
+      0.6006,
+      0.9599
+     ],
+     "text": "12/14 (86%; 95% CI 60% to 96%)"
+    },
+    "conflicting_info": {
+     "retrieval": 1,
+     "failed_answerable": 1,
+     "share": 1.0,
+     "ci95": [
+      0.2065,
+      1.0
+     ],
+     "text": "1/1 (100%; 95% CI 21% to 100%)"
+    },
+    "constrained": {
+     "retrieval": 5,
+     "failed_answerable": 7,
+     "share": 0.7143,
+     "ci95": [
+      0.3589,
+      0.9178
+     ],
+     "text": "5/7 (71%; 95% CI 36% to 92%)"
+    },
+    "intra_document_reasoning": {
+     "retrieval": 3,
+     "failed_answerable": 6,
+     "share": 0.5,
+     "ci95": [
+      0.1876,
+      0.8124
+     ],
+     "text": "3/6 (50%; 95% CI 19% to 81%)"
+    },
+    "miscellaneous": {
+     "retrieval": 2,
+     "failed_answerable": 5,
+     "share": 0.4,
+     "ci95": [
+      0.1176,
+      0.7693
+     ],
+     "text": "2/5 (40%; 95% CI 12% to 77%)"
+    },
+    "project_related": {
+     "retrieval": 12,
+     "failed_answerable": 19,
+     "share": 0.6316,
+     "ci95": [
+      0.4104,
+      0.8085
+     ],
+     "text": "12/19 (63%; 95% CI 41% to 81%)"
+    },
+    "semantic": {
+     "retrieval": 51,
+     "failed_answerable": 56,
+     "share": 0.9107,
+     "ci95": [
+      0.8074,
+      0.9613
+     ],
+     "text": "51/56 (91%; 95% CI 81% to 96%)"
+    }
+   },
+   "prediction": "more than half",
+   "prediction_held": true
+  },
+  "judge_cost_usd": 0.287091,
+  "judge_calls": 2011
+ },
+ "detect": {
+  "run": 49466820793,
+  "settings": {
+   "deeper_search": {
+    "kind": "keyword+vector",
+    "pool": 50,
+    "reranker": null,
+    "vectors_run": "49050926700",
+    "corpus_sha256": "b6479f8b8068794552c225638c2fbd30acf5bb30eefa1bdc36f132bc4b6f09dd",
+    "embedding_model_sha256": "dcc52dedc73755de62156d8cce48d99856550891584e3a4a35d23f6f178fa9a8"
+   },
+   "deep_k": 100,
+   "retrieved_words": 1500,
+   "deeper_words": 800,
+   "batch": 10,
+   "carry": 5,
+   "rewrites": 2,
+   "rewrite_k": 10,
+   "complete_k": 30
+  },
+  "by_cause": {
+   "missing_knowledge": 19,
+   "model": 33,
+   "retrieval": 93
+  },
+  "usage": {
+   "model": "anthropic/claude-haiku-5.5",
+   "calls": 628,
+   "prompt_tokens": 15571711,
+   "completion_tokens": 71035,
+   "budget": 22000000,
+   "budget_unenforceable": null,
+   "unconfirmed_tokens": 0,
+   "cost_usd": 1.592689,
+   "providers": {
+    "Google": 587,
+    "Claude Platform on AWS": 41
+   }
+  },
+  "failed": 145,
+  "labelled": 145,
+  "complete": true
+ },
+ "t1": {
+  "split": "held_out",
+  "agreement": 81,
+  "failed": 140,
+  "share": 0.5786,
+  "ci95": [
+   0.4958,
+   0.6572
+  ],
+  "text": "81/140 (58%; 95% CI 50% to 66%)",
+  "pass": false,
+  "bar": "at least 70%, lower bound at least 60%, on held-out",
+  "confusion": {
+   "model -> missing_knowledge": 2,
+   "model -> model": 8,
+   "model -> retrieval": 17,
+   "retrieval -> missing_knowledge": 16,
+   "retrieval -> model": 24,
+   "retrieval -> retrieval": 73
+  }
+ },
+ "reported_beside_t1": {
+  "per_cause": {
+   "model": {
+    "agree": 8,
+    "of": 27,
+    "share": 0.2963,
+    "ci95": [
+     0.1585,
+     0.4848
+    ],
+    "text": "8/27 (30%; 95% CI 16% to 48%)"
+   },
+   "retrieval": {
+    "agree": 73,
+    "of": 113,
+    "share": 0.646,
+    "ci95": [
+     0.5544,
+     0.7281
+    ],
+    "text": "73/113 (65%; 95% CI 55% to 73%)"
+   }
+  },
+  "per_type": {
+   "basic": {
+    "agree": 22,
+    "of": 32,
+    "share": 0.6875,
+    "ci95": [
+     0.5143,
+     0.8205
+    ],
+    "text": "22/32 (69%; 95% CI 51% to 82%)"
+   },
+   "completeness": {
+    "agree": 7,
+    "of": 14,
+    "share": 0.5,
+    "ci95": [
+     0.268,
+     0.732
+    ],
+    "text": "7/14 (50%; 95% CI 27% to 73%)"
+   },
+   "conflicting_info": {
+    "agree": 1,
+    "of": 1,
+    "share": 1.0,
+    "ci95": [
+     0.2065,
+     1.0
+    ],
+    "text": "1/1 (100%; 95% CI 21% to 100%)"
+   },
+   "constrained": {
+    "agree": 4,
+    "of": 7,
+    "share": 0.5714,
+    "ci95": [
+     0.2505,
+     0.8418
+    ],
+    "text": "4/7 (57%; 95% CI 25% to 84%)"
+   },
+   "intra_document_reasoning": {
+    "agree": 3,
+    "of": 6,
+    "share": 0.5,
+    "ci95": [
+     0.1876,
+     0.8124
+    ],
+    "text": "3/6 (50%; 95% CI 19% to 81%)"
+   },
+   "miscellaneous": {
+    "agree": 4,
+    "of": 5,
+    "share": 0.8,
+    "ci95": [
+     0.3755,
+     0.9638
+    ],
+    "text": "4/5 (80%; 95% CI 38% to 96%)"
+   },
+   "project_related": {
+    "agree": 10,
+    "of": 19,
+    "share": 0.5263,
+    "ci95": [
+     0.3171,
+     0.7267
+    ],
+    "text": "10/19 (53%; 95% CI 32% to 73%)"
+   },
+   "semantic": {
+    "agree": 30,
+    "of": 56,
+    "share": 0.5357,
+    "ci95": [
+     0.407,
+     0.6598
+    ],
+    "text": "30/56 (54%; 95% CI 41% to 66%)"
+   }
+  },
+  "breakdown": {
+   "failed": 140,
+   "agree": 81,
+   "by_cause_and_gold": {
+    "model -> missing_knowledge, gold all cited": 1,
+    "model -> missing_knowledge, gold all shown, none cited": 1,
+    "model -> model, gold all cited": 5,
+    "model -> model, gold all shown, none cited": 3,
+    "model -> retrieval, gold all cited": 14,
+    "model -> retrieval, gold all shown, none cited": 3,
+    "retrieval -> missing_knowledge, gold all cited": 2,
+    "retrieval -> missing_knowledge, gold all shown, none cited": 2,
+    "retrieval -> missing_knowledge, gold never shown": 10,
+    "retrieval -> missing_knowledge, gold some cited": 2,
+    "retrieval -> model, gold all shown, none cited": 4,
+    "retrieval -> model, gold never shown": 15,
+    "retrieval -> model, gold some cited": 5,
+    "retrieval -> retrieval, gold all cited": 17,
+    "retrieval -> retrieval, gold all shown, none cited": 6,
+    "retrieval -> retrieval, gold never shown": 36,
+    "retrieval -> retrieval, gold some cited": 14
+   },
+   "answered_without_gold_evidence": 70,
+   "details_not_scored": 5,
+   "problems": {
+    "complete check named ids it wasn't shown as new, or not as a list": 47,
+    "complete check reply was not the requested JSON": 11,
+    "deeper check cited ids it wasn't shown, or not as a list": 1,
+    "deeper check reply was not the requested JSON": 23,
+    "retrieved check reply was not the requested JSON": 10
+   }
+  },
+  "evidence_check": {
+   "run": 49470947788,
+   "method": {
+    "fact_coverage": 0.6,
+    "min_terms": 3,
+    "window_words": 60,
+    "near_duplicate_share_of_evidence_words": 0.8,
+    "text": "every file of each cited ID, in full (not the excerpt the checker saw)"
+   },
+   "groups": {
+    "cites gold": {
+     "questions": 52,
+     "facts_too_short_to_score": 0,
+     "evidence_ids_with_more_than_one_file": 0,
+     "facts": 514,
+     "facts_found_in_evidence": 253,
+     "facts_found_in_gold": 297,
+     "evidence_finds_at_least_as_many": 37,
+     "evidence_finds_none_where_gold_finds_some": 0,
+     "a_near_duplicate_of_a_gold_document": 0
+    },
+    "cites no gold": {
+     "questions": 70,
+     "facts_too_short_to_score": 0,
+     "evidence_ids_with_more_than_one_file": 0,
+     "facts": 267,
+     "facts_found_in_evidence": 28,
+     "facts_found_in_gold": 123,
+     "evidence_finds_at_least_as_many": 23,
+     "evidence_finds_none_where_gold_finds_some": 39,
+     "a_near_duplicate_of_a_gold_document": 0
+    }
+   }
+  }
+ }
+}
