@@ -247,3 +247,16 @@ def test_problems_are_counted_by_kind():
         "deeper check cited ids it wasn't shown, or not as a list": 3,
         "rewrite call failed": 1,
     }
+
+
+def test_unknown_or_malformed_problem_notes_never_reach_the_log():
+    from bench.scorer.t1_rows import problem_kinds
+
+    assert problem_kinds(None) == []
+    assert problem_kinds(["rewrite call failed", "secret text from a reply", 7]) == [
+        "rewrite call failed",
+        "other",
+        "other",
+    ]
+    with pytest.raises(SystemExit, match="isn't a list"):
+        problem_kinds("rewrite call failed")

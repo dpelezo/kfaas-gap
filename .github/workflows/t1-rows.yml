@@ -114,7 +114,7 @@ jobs:
         if: inputs.evidence == 'true'
         run: |
           python3 -m bench.scorer.evidence answer-key/questions.jsonl t1/causes.jsonl detector/details.jsonl \
-            data/corpus.jsonl evidence.json > /dev/null
+            data/corpus.jsonl evidence.json --corpus-sha256 "$CORPUS_SHA256" > /dev/null
           echo "=== BEGIN evidence.json"
           cat evidence.json
           echo
