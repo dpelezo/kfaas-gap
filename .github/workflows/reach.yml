@@ -131,8 +131,12 @@ jobs:
           if [ "$HYDE" = "true" ]; then hyde=(--hyde); fi
           uv run python -m bench.scorer.reach answer-key vectors reach.json --split tuning --index data/keyword.sqlite \
             --rerankers "$RERANKERS" --pool "$POOL" "${hyde[@]}" \
-            --corpus-sha256 "$(python3 -c 'import json; print(json.load(open("data/corpus.jsonl.manifest.json"))["corpus_sha256"])')" > /dev/null
-          echo "=== BEGIN reach.json"
-          cat reach.json
-          echo  # the file may not end with a newline
-          echo "=== END"
+            --corpus-sha256 "$(python3 -c 'import json; print(json.load(open("data/corpus.jsonl.manifest.json"))["corpus_sha256"])')" > /dev/null \
+            || status=$?
+          if [ -f reach.json ]; then  # also when HyDE stopped partway: the usage so far, marked incomplete
+            echo "=== BEGIN reach.json"
+            cat reach.json
+            echo  # the file may not end with a newline
+            echo "=== END"
+          fi
+          exit "${status:-0}"

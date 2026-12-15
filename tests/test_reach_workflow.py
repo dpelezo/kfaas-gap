@@ -60,3 +60,10 @@ def test_the_model_key_is_given_only_to_a_hyde_run():
     assert "OPENROUTER_API_KEY: ${{ inputs.hyde == 'true' && secrets.OPENROUTER_API_KEY || '' }}" in step
     assert 'if [ "$HYDE" = "true" ]; then hyde=(--hyde); fi' in step
     assert "OPENROUTER_API_KEY" not in TEXT[: TEXT.index("- name: Where the gold documents rank")]
+
+
+def test_the_report_is_printed_even_when_the_measurement_fails():
+    step = TEXT[TEXT.index("- name: Where the gold documents rank") :]
+    assert "|| status=$?" in step
+    assert "if [ -f reach.json ]; then" in step
+    assert 'exit "${status:-0}"' in step

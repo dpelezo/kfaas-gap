@@ -144,6 +144,12 @@ def main(
             raise SystemExit(f"not a fastembed reranker: {', '.join(unknown)}")
         names = list(dict.fromkeys(known[m.lower()] for m in names))
         scorers = {m: (lambda m=m: fastembed_reranker(m)) for m in names}
+    if args.hyde and not (args.index or keyword_search):
+        raise SystemExit("--hyde needs --index: its pools add the keyword search")
+    if args.hyde and chat is None:
+        budget = os.environ.get("LLM_TOKEN_BUDGET", "")
+        if not (budget.isdigit() and int(budget) > 0):
+            raise SystemExit("--hyde makes paid calls: set LLM_TOKEN_BUDGET to a positive whole number")
     if scorers and not (args.index or (keyword_search and texts_of)):
         raise SystemExit("reranking needs --index, for the keyword pool and the documents' text")
     questions, without_gold = load_questions(args.answer_key_dir, args.split)
@@ -228,7 +234,11 @@ def main(
             ),
         }
     if args.hyde:
-        result.update(_hyde(args, texts, gold, questions, keyword, prefixed, index, embed, chat))
+        hyde_result = _hyde(args, texts, gold, questions, keyword, prefixed, index, embed, chat)
+        result.update(hyde_result)
+        if "hyde_incomplete" in hyde_result:
+            _write(args.out, result)  # the free measurements and the usage so far, marked incomplete
+            raise SystemExit(f"HyDE stopped: {hyde_result['hyde_incomplete']['error']}")
     result["pool_sizes"] = {}
     for n in POOL_SIZES:
         sized = [set(pool(k, v, n)) for k, v in zip(keyword, prefixed, strict=True)]
@@ -262,12 +272,37 @@ def _hyde(args, texts, gold, questions, keyword, prefixed, index, embed, chat) -
         from kfaas_gaps.llm import ChatClient
 
         chat = ChatClient.from_env()
-    passages, problems = [], 0
-    for t in texts:
-        passage, problem = hypothetical_passage(t, chat)  # type: ignore[arg-type]
-        passages.append(passage)
-        problems += problem is not None
-    hyde = ranks_of_found(index.search_many(embed(passages), DEPTH))
+    from kfaas_gaps.llm import LLMError
+
+    def usage() -> dict:
+        report = getattr(chat, "usage_report", lambda: {})()
+        keys = (
+            "model",
+            "calls",
+            "prompt_tokens",
+            "completion_tokens",
+            "unconfirmed_tokens",
+            "budget",
+            "cost_usd",
+        )
+        return {k: report.get(k) for k in keys}
+
+    passages: list[str | None] = []  # None: no passage (an empty reply); that question gets no HyDE ranks
+    for done, t in enumerate(texts):
+        try:
+            passage, problem = hypothetical_passage(t, chat)  # type: ignore[arg-type]
+        except LLMError as err:  # a failed call or a spent budget: report what was spent, score nothing
+            return {
+                "hyde_incomplete": {"questions_done": done, "of": len(texts), "error": str(err)[:300]},
+                "hyde_usage": usage(),
+            }
+        passages.append(None if problem else passage)
+    problems = sum(p is None for p in passages)
+    written = [i for i, p in enumerate(passages) if p is not None]
+    found = index.search_many(embed([passages[i] for i in written]), DEPTH) if written else []
+    hyde: list[dict[str, int]] = [{} for _ in texts]
+    for i, ranks in zip(written, ranks_of_found(found), strict=True):
+        hyde[i] = ranks
 
     def counts(pools: list[set[str]], golds: list[set[str]] = gold) -> dict:
         return {
@@ -282,7 +317,6 @@ def _hyde(args, texts, gold, questions, keyword, prefixed, index, embed, chat) -
         set(pool(k, v, n)) | set(pool({}, h, n)) for k, v, h in zip(keyword, prefixed, hyde, strict=True)
     ]
     semantic = [i for i, q in enumerate(questions) if q.get("question_type") == "semantic"]
-    usage = getattr(chat, "usage_report", lambda: {})()
     return {
         "vector_hyde": summarise([worst_rank(r, g) for r, g in zip(hyde, gold, strict=True)]),
         "hyde_pools": {
@@ -293,10 +327,9 @@ def _hyde(args, texts, gold, questions, keyword, prefixed, index, embed, chat) -
             )
             | {"questions": len(semantic)},
         },
+        # questions whose reply was empty get no HyDE ranks, so no pool credit goes to a fallback
         "hyde_empty_passages": problems,
-        "hyde_usage": {
-            k: usage.get(k) for k in ("model", "calls", "prompt_tokens", "completion_tokens", "cost_usd")
-        },
+        "hyde_usage": usage(),
     }
 
 
