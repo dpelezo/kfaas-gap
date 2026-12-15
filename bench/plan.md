@@ -116,7 +116,7 @@ Chosen on tuning (`bench/results/t1-tuning.md`) and frozen here; held-out runs o
 | T0 | baseline answers on ~50 tuning questions, owner's hand labels, four candidate judges | Done: all four over the floor and tied; judge is Claude Haiku 5.5 (46/50, 92%; 95% CI 81% to 97%), the cheapest of the tied. See `bench/results/t0.md` |
 | T6 | corpus, duplicate finder | Done: FAIL 0/20 |
 | T7 | every step's timing | Collecting (corpus, keyword index, duplicates, vectors so far) |
-| T1, T2 | baseline agent run, evaluator, detector | T2 on tuning: 60/67 failures were retrieval (90%; 95% CI 80% to 95%), prediction held (`bench/results/t2-tuning.md`). Held-out reading and T1 (needs the detector) not run |
+| T1, T2 | baseline agent run, evaluator, detector | Done on held-out. T1: FAIL, 81/140 (58%; 95% CI 50% to 66%); on tuning 52/67 (78%; 95% CI 66% to 86%). T2: held, 113/140 failures were retrieval (81%; 95% CI 73% to 86%); on tuning 60/67 (90%; 95% CI 80% to 95%). See `bench/results/t1-held-out.md` |
 | T3 | vectors (CI), detector | Not run |
 | T4 | baseline agent run, verifier | Not run |
 | T5 | baseline agent run, detector | Not run |
