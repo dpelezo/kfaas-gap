@@ -44,6 +44,9 @@ on:
       confirm:
         description: "For held_out only: type held-out once"
         default: ""
+      extra_fields:
+        description: "Title-and-path files added after the 10 keyword files, 0 to 10 (0 = off; tuning only)"
+        default: "0"
 
 permissions:
   contents: read
@@ -67,6 +70,7 @@ jobs:
       BUDGET: ${{ inputs.token_budget }}
       SPLIT: ${{ inputs.split }}
       CONFIRM: ${{ inputs.confirm }}
+      EXTRA_FIELDS: ${{ inputs.extra_fields }}
     steps:
       - name: Check inputs
         run: |
@@ -84,12 +88,24 @@ jobs:
               raise SystemExit(f"a held_out run answers all 350 questions: limit must be 350, got {limit!r}")
           if split == "held_out" and budget != "12000000":
               raise SystemExit("a held_out run uses the budget bench/plan.md fixes: 12000000")
+          extra = os.environ["EXTRA_FIELDS"]
+          if extra not in [str(n) for n in range(11)]:
+              raise SystemExit(f"extra_fields must be a whole number from 0 to 10, written plainly, got {extra!r}")
+          if split == "held_out" and extra != "0":
+              raise SystemExit("a held_out run uses the condition bench/plan.md fixes: extra_fields 0")
           if not (budget.isdigit() and 1 <= int(budget) <= 12_000_000):
               raise SystemExit(f"token_budget must be a whole number from 1 to 12,000,000, got {budget!r}")
           if int(budget) < 30_000 * int(limit):
               raise SystemExit(
                   f"token_budget {budget} is too small for {limit} questions: "
                   f"allow at least 30,000 per question ({30_000 * int(limit)})"
+              )
+          # an extra file is at most 1,500 words: about 9,000 characters, 4,500 tokens by the
+          # client's high estimate (characters / 2), so allow 5,000 more per file
+          if int(budget) < (30_000 + 5_000 * int(extra)) * int(limit):
+              raise SystemExit(
+                  f"token_budget {budget} is too small for {limit} questions with {extra} extra files: "
+                  f"allow at least {30_000 + 5_000 * int(extra):,} per question"
               )
           EOF
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -135,6 +151,7 @@ jobs:
       PYTHONPATH: src
       LIMIT: ${{ inputs.limit }}
       SPLIT: ${{ inputs.split }}
+      EXTRA_FIELDS: ${{ inputs.extra_fields }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -169,6 +186,11 @@ jobs:
         run: |
           uv run python -c "import sys; from kfaas_gaps.keyword_index import build; print(build(sys.argv[1], sys.argv[2]), 'documents indexed')" \
             data/corpus.jsonl data/keyword.sqlite
+      - name: Build the title-and-path index (only with extra_fields)
+        if: inputs.extra_fields != '0'
+        run: |
+          uv run python -c "import sys; from kfaas_gaps.field_index import build_field_index; print(build_field_index(sys.argv[1], sys.argv[2]), 'files indexed')" \
+            data/keyword.sqlite data/fields.sqlite
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: public-questions
@@ -181,8 +203,10 @@ jobs:
           LLM_EXTRA_BODY: ${{ vars.LLM_EXTRA_BODY }}
         run: |
           test -n "$LLM_MODEL" || { echo "set the LLM_MODEL repository variable"; exit 1; }
+          extra=()
+          if [ "$EXTRA_FIELDS" != "0" ]; then extra=(--extra-fields "$EXTRA_FIELDS" --field-index data/fields.sqlite); fi
           uv run python -m bench.system.baseline_agent system/public_questions.jsonl data/keyword.sqlite run \
-            --split "$SPLIT" --limit "$LIMIT"
+            --split "$SPLIT" --limit "$LIMIT" "${extra[@]}"
       - name: Print the run summary
         if: always()
         run: |

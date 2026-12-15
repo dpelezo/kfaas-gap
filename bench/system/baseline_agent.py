@@ -13,6 +13,10 @@ model to answer from them alone, and writes:
 - run.json: the settings the run started with; a resume with different settings is refused
 - summary.json: counts, token use, cost and whether the run is complete; written last
 
+Optional (`--extra-fields N --field-index FIELD_SQLITE`, off by default): after the top-k keyword
+files, add up to N files from a search over titles and path words (kfaas_gaps.field_index) whose
+documents aren't already shown. Each document in the trace says which search found it ("via").
+
 Resumable: on start, answers and traces are reconciled to the questions that have both (so
 each answered question has exactly one trace), and only the rest are asked. A spent token
 budget stops the run cleanly with complete: false.
@@ -20,7 +24,7 @@ budget stops the run cleanly with complete: false.
 From the repo root:
 
     PYTHONPATH=src uv run python -m bench.system.baseline_agent PUBLIC_QUESTIONS INDEX OUT_DIR \
-        [--split held_out] [--limit N]
+        [--split held_out] [--limit N] [--extra-fields N --field-index FIELD_SQLITE]
 """
 
 from __future__ import annotations
@@ -38,12 +42,15 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from kfaas_gaps.field_index import FieldIndex
 from kfaas_gaps.keyword_index import Hit, KeywordIndex
 from kfaas_gaps.llm import BudgetExceededError, BudgetUnenforceableError, ChatClient, LLMError, Reply
 
 TOP_K = 10
 MAX_DOC_WORDS = 1500
 MAX_ANSWER_TOKENS = 800
+MAX_EXTRA_FIELDS = 10
+EXTRA_DEPTH = 200  # title-and-path hits searched for up to N documents not already shown
 NOT_FOUND = "The information is not found in the company records."
 
 SYSTEM_PROMPT = f"""You answer questions about a company using only its internal documents, given below.
@@ -63,17 +70,40 @@ class Retrieved:
     hit: Hit
     text: str
     truncated: bool
+    via: str = "keyword"
 
 
 Search = Callable[[str, int], list[Hit]]
 Fetch = Callable[[str, str], str]
 
 
-def retrieve(question: str, search: Search, fetch: Fetch, k: int = TOP_K) -> list[Retrieved]:
+def retrieve(
+    question: str,
+    search: Search,
+    fetch: Fetch,
+    k: int = TOP_K,
+    extra_search: Search | None = None,
+    extra: int = 0,
+) -> list[Retrieved]:
+    """The top k keyword files, then the first title-and-path file of each of up to `extra`
+    documents that aren't among the keyword files."""
+    hits = [(h, "keyword") for h in search(question, k)]
+    if extra:
+        if extra_search is None:
+            raise ValueError("extra files need a title-and-path search")
+        shown = {h.doc_id for h, _ in hits}
+        added: list[Hit] = []
+        for h in extra_search(question, EXTRA_DEPTH):
+            if len(added) == extra:
+                break
+            if h.doc_id not in shown:
+                shown.add(h.doc_id)
+                added.append(h)
+        hits += [(h, "title_path") for h in added]
     docs = []
-    for hit in search(question, k):
+    for hit, via in hits:
         words = fetch(hit.doc_id, hit.path).split()
-        docs.append(Retrieved(hit, " ".join(words[:MAX_DOC_WORDS]), len(words) > MAX_DOC_WORDS))
+        docs.append(Retrieved(hit, " ".join(words[:MAX_DOC_WORDS]), len(words) > MAX_DOC_WORDS, via))
     return docs
 
 
@@ -145,14 +175,18 @@ def make_trace(
     cited: list[str],
     problems: list[str],
     error: str | None,
+    extra: int = 0,
 ) -> dict:
     trace_id = str(uuid.uuid4())
+    query: dict[str, Any] = {"query": item["question"], "k": TOP_K, "index": "keyword-bm25"}
+    if extra:
+        query["extra"] = {"k": extra, "index": "title-path-bm25"}
     retrieval = {
         "id": str(uuid.uuid4()),
         "traceId": trace_id,
         "type": "SPAN",
         "name": "retrieve",
-        "input": {"query": item["question"], "k": TOP_K, "index": "keyword-bm25"},
+        "input": query,
         "output": {
             "documents": [
                 {
@@ -163,6 +197,7 @@ def make_trace(
                     "title": d.hit.title,
                     "score": round(d.hit.score, 4),
                     "truncated": d.truncated,
+                    **({"via": d.via} if extra else {}),
                 }
                 for d in docs
             ]
@@ -278,7 +313,16 @@ def run(
     split: str = "all",
     limit: int = 0,
     index_id: str = "",
+    extra_search: Search | None = None,
+    extra_fields: int = 0,
+    field_index_id: str = "",
 ) -> dict:
+    if not 0 <= extra_fields <= MAX_EXTRA_FIELDS:
+        raise ValueError(f"extra_fields must be 0 to {MAX_EXTRA_FIELDS}, got {extra_fields}")
+    if extra_fields and (extra_search is None or not field_index_id):
+        raise ValueError("extra_fields needs a title-and-path search and its index id")
+    if extra_fields and split != "tuning":
+        raise ValueError("extra_fields is a tuning experiment: held_out keeps the frozen condition")
     if split not in ("all", "tuning", "held_out"):
         raise ValueError(f"split must be all, tuning or held_out, not {split!r}")
     if limit < 0:
@@ -298,6 +342,8 @@ def run(
             "system_prompt_sha256": hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest(),
             "index": index_id,
             "questions_sha256": _sha256(questions_path),
+            # recorded only when on, so a default run's settings are unchanged
+            **({"extra_fields": extra_fields, "field_index": field_index_id} if extra_fields else {}),
         },
     )
     if os.path.exists(summary_path):
@@ -324,7 +370,7 @@ def run(
         for item in selected:
             if item["id"] in done:
                 continue
-            docs = retrieve(item["question"], search, fetch)
+            docs = retrieve(item["question"], search, fetch, extra_search=extra_search, extra=extra_fields)
             messages = build_messages(item["question"], docs)
             reply: Reply | None = None
             error: str | None = None
@@ -337,7 +383,7 @@ def run(
             except BudgetUnenforceableError as err:
                 # the budget can't be kept: stop the run instead of sending the remaining questions
                 stopped_reason = str(err)
-                trace = make_trace(item, docs, messages, None, "", [], [], str(err))
+                trace = make_trace(item, docs, messages, None, "", [], [], str(err), extra_fields)
                 trace["observations"][1]["model"] = client.model
                 error_log.write(json.dumps(trace, ensure_ascii=False) + "\n")
                 error_log.flush()
@@ -351,7 +397,7 @@ def run(
                     problems.append("reply stopped at the token limit")
             else:
                 answer, cited, problems = "", [], []
-            trace = make_trace(item, docs, messages, reply, answer, cited, problems, error)
+            trace = make_trace(item, docs, messages, reply, answer, cited, problems, error, extra_fields)
             trace["observations"][1]["model"] = client.model
             if error:
                 error_log.write(json.dumps(trace, ensure_ascii=False) + "\n")
@@ -402,6 +448,7 @@ def run(
         "seconds": round(time.monotonic() - started, 1),
         "top_k": TOP_K,
         "max_doc_words": MAX_DOC_WORDS,
+        **({"extra_fields": extra_fields} if extra_fields else {}),
         "usage": client.usage_report(),
     }
     with open(summary_path + ".tmp", "w", encoding="utf-8") as fh:
@@ -417,9 +464,17 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("out_dir")
     parser.add_argument("--split", default="all", choices=["all", "tuning", "held_out"])
     parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--extra-fields", type=int, default=0, help="title-and-path files added (0 = off)")
+    parser.add_argument("--field-index", default="", help="the title-and-path index, for --extra-fields")
     args = parser.parse_args(argv)
+    if args.extra_fields and not args.field_index:
+        parser.error("--extra-fields needs --field-index")
     index = KeywordIndex(args.index)
     index_id = f"{os.path.basename(args.index)}:{os.path.getsize(args.index)}"
+    fields = FieldIndex(args.index, args.field_index) if args.extra_fields else None
+    field_index_id = (
+        f"{os.path.basename(args.field_index)}:{os.path.getsize(args.field_index)}" if fields else ""
+    )
     summary = run(
         args.questions,
         index.search,
@@ -429,6 +484,9 @@ def main(argv: list[str] | None = None) -> None:
         args.split,
         args.limit,
         index_id=index_id,
+        extra_search=fields.search if fields else None,
+        extra_fields=args.extra_fields,
+        field_index_id=field_index_id,
     )
     json.dump(summary, sys.stdout, indent=1)
     print()
