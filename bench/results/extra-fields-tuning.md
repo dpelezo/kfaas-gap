@@ -40,10 +40,28 @@ By type, gains came from project_related (3), basic, constrained and miscellaneo
 ## Explaining the movements
 
 - **Gains, mostly caused by the change:** 9 of the 10 were retrieval failures that became correct. Retrieval failure means a gold document was missing from what the agent saw, and 17 questions were shown more gold documents than before. The tenth gain (model → correct) was a question whose gold was already shown: run-to-run variation.
-- **Losses, not yet classified:** 5 of the 6 lost questions moved from correct to a model failure, and 8 questions became new model failures in all. Two explanations fit and this run can't separate them: the extra files distracting the model, or replies cut at the token limit (11, against 2 before). #57 adds the cut flag to the comparison to tell which.
+- **Losses, not caused by cut replies:** 5 of the 6 lost questions moved from correct to a model failure, and 8 questions became new model failures in all. When this file was first written (#58), two explanations fitted: the extra files distracting the model, or replies cut at the token limit (11, against 2 before). The comparison rerun with the cut flag (#57) rules out the second, see below. What's left is the extra context, or run-to-run variation, which one run per side can't separate.
 - **The one correct → retrieval loss** can't come from the change, since no question was shown fewer gold documents. It is run-to-run variation in the model or the judge.
+
+## Replies cut at the token limit
+
+*Added after the first version of this file (#58), which left this open.* Comparison run [50409731956](https://github.com/dpelezo/kfaas-gap/actions/runs/50409731956) on 02ac98c, with each agent run's traces (`compare_runs --traces`, #57). A reply counts as cut when its answer generation stopped with `finish_reason` "length".
+
+| Group | Cut replies |
+| --- | --- |
+| All compared questions, baseline | 2/147 |
+| All compared questions, 5 extra files | 11/147 |
+| Lost | 0/6 |
+| Gained | 2/10 |
+| Model failures after | 0/14 |
+| New model failures | 0/8 |
+| Model failures before (baseline) | 0/7 |
+
+- **No model failure, in either run, had a cut reply.** The cut replies don't explain the losses, so a higher answer-token limit isn't the next test.
+- Two cut replies were among the gains: a cut reply is still answered, and here the answer was judged correct.
+- Each run has 3 traces outside the comparison, the High Level questions the evaluation doesn't score. 11 cut matches the agent's own summary.
 
 ## Caveats
 
 - One agent run and one judge run per side. The judge agreed with the owner on 46 of 50 in T0.
-- The extra files lengthen every prompt (3,438,099 prompt tokens over 150 calls), so the context changed along with the documents shown. The next one-factor test depends on the cut-reply check.
+- The extra files lengthen every prompt (3,438,099 prompt tokens over 150 calls), so the context changed along with the documents shown.

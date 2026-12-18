@@ -229,5 +229,32 @@
     "q_dc9889ef40ad"
    ]
   }
+ },
+ "token_limit_compare_run": "50409731956",
+ "token_limit": {
+  "traces_not_compared": {
+   "before": 3,
+   "after": 3
+  },
+  "cut_before": "2/147",
+  "cut_after": "11/147",
+  "cut_after_among_lost": "0/6",
+  "cut_after_among_gained": "2/10",
+  "cut_after_among_model_failures": "0/14",
+  "cut_after_among_new_model_failures": "0/8",
+  "cut_before_among_model_failures_before": "0/7",
+  "ids_cut_after": [
+   "q_12eff55ac800",
+   "q_7e40293ce98f",
+   "q_7e4fe321ea9f",
+   "q_80ede746cdbf",
+   "q_a229bfd9ece0",
+   "q_a384f52cd1bf",
+   "q_c1463562ba8f",
+   "q_d425c7699856",
+   "q_d6b1ecafa060",
+   "q_e484e441a36c",
+   "q_e4e28a08d58d"
+  ]
  }
 }
