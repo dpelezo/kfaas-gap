@@ -1,0 +1,75 @@
+# Two evaluations of the same split, compared question by question: right in both, gained, lost,
+# moves between causes, and the opaque IDs of the gained, the lost and the new model failures.
+# Free: no model calls, and it reads no repository secret.
+#
+# Scorer side: it reads the evaluations' causes.jsonl. The log names questions by opaque ID only.
+
+name: compare
+
+on:
+  workflow_dispatch:
+    inputs:
+      before_evaluate_run_id:
+        description: "Run of the evaluate workflow to compare from"
+        required: true
+      after_evaluate_run_id:
+        description: "Run of the evaluate workflow to compare to (same split, another agent run)"
+        required: true
+
+permissions:
+  contents: read
+  actions: read # to check the evaluate runs and download their artifacts
+
+jobs:
+  compare:
+    name: compare two evaluations (scorer side)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check both runs are successful evaluate runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BEFORE: ${{ inputs.before_evaluate_run_id }}
+          AFTER: ${{ inputs.after_evaluate_run_id }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, urllib.request
+          ids = [os.environ["BEFORE"], os.environ["AFTER"]]
+          for run_id in ids:
+              if not run_id.isdigit():
+                  raise SystemExit(f"run IDs must be run numbers, got {run_id!r}")
+          if ids[0] == ids[1]:
+              raise SystemExit("compare two different evaluate runs")
+          for run_id in ids:
+              url = f"https://api.github.com/repos/{os.environ['REPO']}/actions/runs/{run_id}"
+              request = urllib.request.Request(url, headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}"})
+              with urllib.request.urlopen(request, timeout=60) as r:
+                  run = json.load(r)
+              # the API may add "@ref" to the path
+              if (run.get("path") or "").split("@")[0] != ".github/workflows/evaluate.yml" or run.get("conclusion") != "success":
+                  raise SystemExit(f"run {run_id} is {run.get('path')} ({run.get('conclusion')}), not a successful evaluate.yml run")
+              print("evaluate.yml", run_id, "on", run["head_sha"][:12])
+          EOF
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: evaluation
+          path: before
+          run-id: ${{ inputs.before_evaluate_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: evaluation
+          path: after
+          run-id: ${{ inputs.after_evaluate_run_id }}
+          github-token: ${{ github.token }}
+      - name: Compare question by question
+        run: |
+          python3 -m bench.scorer.compare_runs before after compare.json > /dev/null
+          echo "=== BEGIN compare.json"
+          cat compare.json
+          echo
+          echo "=== END"
