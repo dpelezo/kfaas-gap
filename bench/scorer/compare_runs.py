@@ -16,7 +16,8 @@ Reports, for the questions scored in both:
   document shown, and not a model failure before), for a hand review;
 - with --traces, which replies stopped at the answer-token limit: each directory then also holds
   its agent run's traces.jsonl in agent/ (the agent-run artifact), matched to the rows by the
-  opaque ID the agent saw. Every compared question needs exactly one trace.
+  opaque ID the agent saw. Every compared question needs exactly one trace; traces of questions the
+  evaluation didn't score are counted, not used.
 
 Refuses: runs of different splits or judges; the same agent run twice; a source without a split
 or a run number; rows that aren't one per question and per opaque ID, that contradict the source's
@@ -103,7 +104,11 @@ def _cut_replies(run_dir: str) -> dict[str, bool]:
             raise SystemExit(f"{where}: expected one answer generation, found {len(answers)}")
         if opaque in cut:
             raise SystemExit(f"{where}: a second trace for {opaque}")
-        cut[opaque] = (answers[0].get("metadata") or {}).get("finish_reason") == "length"
+        metadata = answers[0].get("metadata")
+        finish = metadata.get("finish_reason") if isinstance(metadata, dict) else None
+        if not isinstance(finish, str):
+            raise SystemExit(f"{where}: the answer generation for {opaque} has no finish_reason")
+        cut[opaque] = finish == "length"
     return cut
 
 
@@ -112,9 +117,14 @@ def token_limit(
 ) -> dict:
     """Replies cut at the answer-token limit, overall and among the lost and the model failures."""
     ids = sorted(r["id"] for r in after.values())
+    # an agent run also answers questions the evaluation doesn't score (excluded types), so traces
+    # may hold more IDs than the comparison: those are counted, and a missing one is refused
+    extra = {}
     for name, cut in (("before", cut_b), ("after", cut_a)):
-        if set(cut) < set(ids):
-            raise SystemExit(f"the {name} traces miss {len(set(ids) - set(cut))} compared questions")
+        missing = set(ids) - set(cut)
+        if missing:
+            raise SystemExit(f"the {name} traces miss {len(missing)} compared questions")
+        extra[name] = len(set(cut) - set(ids))
     by_id_b = {r["id"]: r for r in before.values()}
     by_id_a = {r["id"]: r for r in after.values()}
     lost = [i for i in ids if by_id_b[i]["correct"] and not by_id_a[i]["correct"]]
@@ -126,6 +136,7 @@ def token_limit(
         return f"{sum(c[i] for i in group)}/{len(group)}"
 
     return {
+        "traces_not_compared": extra,
         "cut_before": share(ids, cut_b),
         "cut_after": share(ids, cut_a),
         "cut_after_among_lost": share(lost, cut_a),
