@@ -1,0 +1,147 @@
+{
+ "split": "tuning",
+ "questions_with_gold": 141,
+ "questions_without_gold": 9,
+ "shards": 48,
+ "vector": {
+  "1-10": 51,
+  "11-40": 11,
+  "41-100": 18,
+  "101-200": 7,
+  "beyond 200 or not found": 54
+ },
+ "vector_with_prefix": {
+  "1-10": 58,
+  "11-40": 13,
+  "41-100": 12,
+  "101-200": 13,
+  "beyond 200 or not found": 45
+ },
+ "keyword": {
+  "1-10": 74,
+  "11-40": 15,
+  "41-100": 10,
+  "101-200": 10,
+  "beyond 200 or not found": 32
+ },
+ "best_of_keyword_and_vector_with_prefix": {
+  "1-10": 88,
+  "11-40": 19,
+  "41-100": 4,
+  "101-200": 8,
+  "beyond 200 or not found": 22
+ },
+ "pool": {
+  "size": "keyword top 50 + vector top 50",
+  "questions_with_every_gold_document_in_the_pool": 107
+ },
+ "by_type": {
+  "basic": {
+   "questions": 52,
+   "every": 46,
+   "any": 46
+  },
+  "completeness": {
+   "questions": 6,
+   "every": 2,
+   "any": 6
+  },
+  "conflicting_info": {
+   "questions": 6,
+   "every": 5,
+   "any": 6
+  },
+  "constrained": {
+   "questions": 9,
+   "every": 7,
+   "any": 9
+  },
+  "intra_document_reasoning": {
+   "questions": 12,
+   "every": 12,
+   "any": 12
+  },
+  "miscellaneous": {
+   "questions": 6,
+   "every": 6,
+   "any": 6
+  },
+  "project_related": {
+   "questions": 12,
+   "every": 7,
+   "any": 12
+  },
+  "semantic": {
+   "questions": 38,
+   "every": 22,
+   "any": 22
+  }
+ },
+ "gold_documents": {
+  "of_questions_with_none_in_the_pool": 22,
+  "not_in_the_keyword_index": 0,
+  "found_by_their_own_title_in_keyword_top_10": 16
+ },
+ "vector_hyde": {
+  "1-10": 46,
+  "11-40": 15,
+  "41-100": 12,
+  "101-200": 6,
+  "beyond 200 or not found": 62
+ },
+ "hyde_pools": {
+  "keyword 50 + HyDE 50": {
+   "every_gold_document": 108,
+   "at_least_one_gold_document": 120,
+   "mean_documents": 96.1
+  },
+  "keyword 50 + vector 50 + HyDE 50": {
+   "every_gold_document": 112,
+   "at_least_one_gold_document": 124,
+   "mean_documents": 132.7
+  },
+  "keyword 50 + vector 50 + HyDE 50, semantic questions only": {
+   "every_gold_document": 24,
+   "at_least_one_gold_document": 24,
+   "mean_documents": 139.8,
+   "questions": 38
+  }
+ },
+ "hyde_empty_passages": 0,
+ "hyde_usage": {
+  "model": "deepseek/deepseek-v4.1-flash",
+  "calls": 141,
+  "prompt_tokens": 17721,
+  "completion_tokens": 19726,
+  "unconfirmed_tokens": 0,
+  "budget": 300000,
+  "cost_usd": 0.010105
+ },
+ "pool_sizes": {
+  "25": {
+   "every_gold_document": 102,
+   "at_least_one_gold_document": 115,
+   "mean_documents": 47.2
+  },
+  "50": {
+   "every_gold_document": 107,
+   "at_least_one_gold_document": 119,
+   "mean_documents": 94.4
+  },
+  "100": {
+   "every_gold_document": 111,
+   "at_least_one_gold_document": 122,
+   "mean_documents": 187.9
+  },
+  "150": {
+   "every_gold_document": 115,
+   "at_least_one_gold_document": 126,
+   "mean_documents": 281.5
+  },
+  "200": {
+   "every_gold_document": 119,
+   "at_least_one_gold_document": 127,
+   "mean_documents": 375.1
+  }
+ }
+}

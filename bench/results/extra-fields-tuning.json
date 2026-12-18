@@ -1,0 +1,233 @@
+{
+ "agent_run": "49574540821",
+ "agent_commit": "cd58672",
+ "evaluate_run": "49577628476",
+ "compare_run": "50387159919",
+ "settings": {
+  "split": "tuning",
+  "limit": 150,
+  "top_k": 10,
+  "extra_fields": 5,
+  "max_doc_words": 1500,
+  "max_answer_tokens": 800,
+  "model": "deepseek/deepseek-v4.1-flash",
+  "judge": "anthropic/claude-haiku-5.5"
+ },
+ "agent": {
+  "answered": 150,
+  "complete": true,
+  "finish_reasons": {
+   "length": 11,
+   "stop": 139
+  },
+  "prompt_tokens": 3438099,
+  "completion_tokens": 33128,
+  "cost_usd": 0.096589
+ },
+ "judge": {
+  "calls": 925,
+  "ok": 925,
+  "input_tokens": 808497,
+  "output_tokens": 114880,
+  "cost_usd": 0.13829
+ },
+ "causes": {
+  "split": "tuning",
+  "scored": 147,
+  "correct": 84,
+  "failed_by_cause": {
+   "model": 14,
+   "retrieval": 49
+  },
+  "t2": {
+   "overall": {
+    "retrieval": 49,
+    "failed_answerable": 63,
+    "share": 0.7778,
+    "ci95": [
+     0.6609,
+     0.8627
+    ],
+    "text": "49/63 (78%; 95% CI 66% to 86%)"
+   },
+   "by_type": {
+    "basic": {
+     "retrieval": 15,
+     "failed_answerable": 24,
+     "share": 0.625,
+     "ci95": [
+      0.4271,
+      0.7884
+     ],
+     "text": "15/24 (62%; 95% CI 43% to 79%)"
+    },
+    "completeness": {
+     "retrieval": 2,
+     "failed_answerable": 2,
+     "share": 1.0,
+     "ci95": [
+      0.3424,
+      1.0
+     ],
+     "text": "2/2 (100%; 95% CI 34% to 100%)"
+    },
+    "conflicting_info": {
+     "retrieval": 1,
+     "failed_answerable": 1,
+     "share": 1.0,
+     "ci95": [
+      0.2065,
+      1.0
+     ],
+     "text": "1/1 (100%; 95% CI 21% to 100%)"
+    },
+    "constrained": {
+     "retrieval": 1,
+     "failed_answerable": 1,
+     "share": 1.0,
+     "ci95": [
+      0.2065,
+      1.0
+     ],
+     "text": "1/1 (100%; 95% CI 21% to 100%)"
+    },
+    "intra_document_reasoning": {
+     "retrieval": 0,
+     "failed_answerable": 0,
+     "share": null
+    },
+    "miscellaneous": {
+     "retrieval": 0,
+     "failed_answerable": 0,
+     "share": null
+    },
+    "project_related": {
+     "retrieval": 7,
+     "failed_answerable": 7,
+     "share": 1.0,
+     "ci95": [
+      0.6457,
+      1.0
+     ],
+     "text": "7/7 (100%; 95% CI 65% to 100%)"
+    },
+    "semantic": {
+     "retrieval": 23,
+     "failed_answerable": 28,
+     "share": 0.8214,
+     "ci95": [
+      0.6441,
+      0.9212
+     ],
+     "text": "23/28 (82%; 95% CI 64% to 92%)"
+    }
+   },
+   "prediction": "more than half",
+   "prediction_held": true
+  }
+ },
+ "compare_with_baseline": {
+  "split": "tuning",
+  "before_agent_run": "49186609528",
+  "after_agent_run": "49574540821",
+  "judge": [
+   "anthropic/claude-haiku-5.5"
+  ],
+  "questions": 147,
+  "before_correct": "80/147 (54%; 95% CI 46% to 62%)",
+  "after_correct": "84/147 (57%; 95% CI 49% to 65%)",
+  "right_in_both": 74,
+  "wrong_in_both": 57,
+  "gained": 10,
+  "lost": 6,
+  "mcnemar_exact_p": 0.454,
+  "moves": {
+   "correct -> model": 5,
+   "correct -> retrieval": 1,
+   "model -> correct": 1,
+   "retrieval -> correct": 9,
+   "retrieval -> model": 3
+  },
+  "by_type": {
+   "basic": {
+    "questions": 52,
+    "gained": 2,
+    "lost": 3
+   },
+   "completeness": {
+    "questions": 6,
+    "gained": 1,
+    "lost": 0
+   },
+   "conflicting_info": {
+    "questions": 6,
+    "gained": 0,
+    "lost": 1
+   },
+   "constrained": {
+    "questions": 9,
+    "gained": 2,
+    "lost": 0
+   },
+   "info_not_found": {
+    "questions": 6,
+    "gained": 0,
+    "lost": 0
+   },
+   "intra_document_reasoning": {
+    "questions": 12,
+    "gained": 0,
+    "lost": 0
+   },
+   "miscellaneous": {
+    "questions": 6,
+    "gained": 2,
+    "lost": 0
+   },
+   "project_related": {
+    "questions": 12,
+    "gained": 3,
+    "lost": 0
+   },
+   "semantic": {
+    "questions": 38,
+    "gained": 0,
+    "lost": 2
+   }
+  },
+  "shown_more_gold": 17,
+  "shown_fewer_gold": 0,
+  "ids": {
+   "gained": [
+    "q_00e634cb2833",
+    "q_4eafd5eba065",
+    "q_5bb75ebb4b50",
+    "q_6014700807c9",
+    "q_62d8ee14e9da",
+    "q_85d16240f985",
+    "q_9ca576c7e773",
+    "q_9ff6b4b1395b",
+    "q_d6b1ecafa060",
+    "q_e484e441a36c"
+   ],
+   "lost": [
+    "q_556712c877c7",
+    "q_55de19b9250e",
+    "q_576276d0bdb0",
+    "q_803dd26bdd30",
+    "q_8940921260e8",
+    "q_c5ba2f363b7b"
+   ],
+   "new_model_failures": [
+    "q_1117856b9520",
+    "q_55de19b9250e",
+    "q_576276d0bdb0",
+    "q_803dd26bdd30",
+    "q_8940921260e8",
+    "q_b6a09cd23b3a",
+    "q_c5ba2f363b7b",
+    "q_dc9889ef40ad"
+   ]
+  }
+ }
+}
