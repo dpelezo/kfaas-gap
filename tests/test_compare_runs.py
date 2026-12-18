@@ -1,4 +1,5 @@
 import json
+import pathlib
 from math import comb
 
 import pytest
@@ -141,3 +142,115 @@ def test_it_refuses_runs_it_cannot_compare(tmp_path):
 def test_it_refuses_a_directory_that_is_not_an_evaluation(tmp_path):
     with pytest.raises(SystemExit, match="is missing"):
         main([str(tmp_path), _run(tmp_path, "a", AFTER, "2"), str(tmp_path / "o.json")])
+
+
+def _traces(run_dir, cut_ids, ids, extra=None):
+    base = pathlib.Path(run_dir) / "agent"
+    base.mkdir()
+    rows = []
+    for i in ids:
+        gen = {
+            "type": "GENERATION",
+            "name": "answer",
+            "metadata": {"finish_reason": "length" if i in cut_ids else "stop"},
+        }
+        rows.append(
+            {"input": {"question_id": i}, "observations": [{"type": "SPAN", "name": "retrieve"}, gen]}
+        )
+    rows += extra or []
+    (base / "traces.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+IDS = [f"q_{n:012x}" for n in range(1, 6)]
+
+
+def _with_traces(tmp_path, cut_before=(), cut_after=(), after_ids=IDS, extra=None):
+    b, a = _run(tmp_path, "b", BEFORE, "1"), _run(tmp_path, "a", AFTER, "2")
+    _traces(b, set(cut_before), IDS)
+    _traces(a, set(cut_after), after_ids, extra)
+    return main([b, a, str(tmp_path / "compare.json"), "--traces"])
+
+
+def test_replies_cut_at_the_token_limit_are_counted_where_they_land(tmp_path):
+    # question 3 was lost to a new model failure and its reply was cut; question 5 was a model
+    # failure in both runs and cut only in the first
+    result = _with_traces(tmp_path, cut_before=[IDS[4]], cut_after=[IDS[2]])["token_limit"]
+    assert result == {
+        "traces_not_compared": {"before": 0, "after": 0},
+        "cut_before": "1/5",
+        "cut_after": "1/5",
+        "cut_after_among_lost": "1/1",
+        "cut_after_among_gained": "0/1",
+        "cut_after_among_model_failures": "1/3",
+        "cut_after_among_new_model_failures": "1/2",
+        "cut_before_among_model_failures_before": "1/1",
+        "ids_cut_after": [IDS[2]],
+    }
+
+
+def test_without_traces_there_is_no_token_limit_report(tmp_path):
+    assert "token_limit" not in _compare(tmp_path, BEFORE, AFTER)
+
+
+@pytest.mark.parametrize(
+    ("kw", "error"),
+    [
+        ({"after_ids": IDS[:4]}, "the after traces miss 1 compared questions"),
+        (
+            {
+                "extra": [
+                    {
+                        "input": {"question_id": IDS[0]},
+                        "observations": [{"type": "GENERATION", "name": "answer"}],
+                    }
+                ]
+            },
+            "a second trace",
+        ),
+        ({"extra": [{"input": {"question_id": "qst_1"}, "observations": []}]}, "not an opaque ID"),
+        (
+            {"extra": [{"input": {"question_id": "q_0000000000ff"}, "observations": []}]},
+            "one answer generation, found 0",
+        ),
+    ],
+)
+def test_traces_that_dont_match_one_to_one_are_refused(tmp_path, kw, error):
+    with pytest.raises(SystemExit, match=error):
+        _with_traces(tmp_path, **kw)
+
+
+def test_traces_requested_but_absent_are_refused(tmp_path):
+    b, a = _run(tmp_path, "b", BEFORE, "1"), _run(tmp_path, "a", AFTER, "2")
+    with pytest.raises(SystemExit, match="agent/traces.jsonl is missing"):
+        main([b, a, str(tmp_path / "compare.json"), "--traces"])
+
+
+def _trace(opaque, metadata):
+    return {
+        "input": {"question_id": opaque},
+        "observations": [{"type": "GENERATION", "name": "answer", "metadata": metadata}],
+    }
+
+
+def test_traces_of_questions_not_scored_are_counted_not_used(tmp_path):
+    # an agent run answers excluded questions too; their cut replies don't enter the counts
+    extra = [_trace("q_0000000000aa", {"finish_reason": "length"})]
+    result = _with_traces(tmp_path, extra=extra)["token_limit"]
+    assert result["traces_not_compared"] == {"before": 0, "after": 1}
+    assert result["cut_after"] == "0/5"
+    assert result["ids_cut_after"] == []
+
+
+def test_missing_and_extra_traces_together_are_refused_not_crashed(tmp_path):
+    extra = [_trace("q_0000000000aa", {"finish_reason": "stop"})]
+    with pytest.raises(SystemExit, match="the after traces miss 1 compared questions"):
+        _with_traces(tmp_path, after_ids=IDS[:4], extra=extra)
+
+
+@pytest.mark.parametrize("metadata", [{}, None, {"finish_reason": None}, {"finish_reason": 3}])
+def test_an_answer_without_a_finish_reason_is_refused_not_read_as_uncut(tmp_path, metadata):
+    b, a = _run(tmp_path, "b", BEFORE, "1"), _run(tmp_path, "a", AFTER, "2")
+    _traces(b, set(), IDS)
+    _traces(a, set(), IDS[1:], [_trace(IDS[0], metadata)])
+    with pytest.raises(SystemExit, match=f"answer generation for {IDS[0]} has no finish_reason"):
+        main([b, a, str(tmp_path / "compare.json"), "--traces"])

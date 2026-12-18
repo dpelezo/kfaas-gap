@@ -1,6 +1,6 @@
 """Scorer side: two evaluations of the same split compared question by question.
 
-    python -m bench.scorer.compare_runs BEFORE_DIR AFTER_DIR OUT_JSON
+    python -m bench.scorer.compare_runs BEFORE_DIR AFTER_DIR OUT_JSON [--traces]
 
 Each directory is an evaluate workflow's "evaluation" artifact: causes/causes.jsonl (one row per
 scored question: correct, cause, question type, gold documents not retrieved), eval/source.json
@@ -13,7 +13,11 @@ Reports, for the questions scored in both:
 - gained and lost per question type;
 - questions whose agent was shown more, or fewer, of their gold documents;
 - the opaque IDs of the gained, the lost, and the new model failures (wrong with every gold
-  document shown, and not a model failure before), for a hand review.
+  document shown, and not a model failure before), for a hand review;
+- with --traces, which replies stopped at the answer-token limit: each directory then also holds
+  its agent run's traces.jsonl in agent/ (the agent-run artifact), matched to the rows by the
+  opaque ID the agent saw. Every compared question needs exactly one trace; traces of questions the
+  evaluation didn't score are counted, not used.
 
 Refuses: runs of different splits or judges; the same agent run twice; a source without a split
 or a run number; rows that aren't one per question and per opaque ID, that contradict the source's
@@ -79,6 +83,73 @@ def _load(run_dir: str) -> tuple[dict, dict[str, dict]]:
     return source, rows
 
 
+def _cut_replies(run_dir: str) -> dict[str, bool]:
+    """Opaque ID -> whether the answer reply stopped at the token limit (finish_reason "length")."""
+    path = Path(run_dir) / "agent" / "traces.jsonl"
+    if not path.is_file():
+        raise SystemExit(f"{path} is missing: --traces needs the agent run's traces in agent/")
+    cut: dict[str, bool] = {}
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        trace = json.loads(line)
+        where = f"{path} line {n}"
+        opaque = (trace.get("input") or {}).get("question_id")
+        if not isinstance(opaque, str) or not OPAQUE_ID.fullmatch(opaque):
+            raise SystemExit(f"{where}: input.question_id is not an opaque ID")
+        answers = [
+            o
+            for o in trace.get("observations") or []
+            if o.get("type") == "GENERATION" and o.get("name") == "answer"
+        ]
+        if len(answers) != 1:
+            raise SystemExit(f"{where}: expected one answer generation, found {len(answers)}")
+        if opaque in cut:
+            raise SystemExit(f"{where}: a second trace for {opaque}")
+        metadata = answers[0].get("metadata")
+        finish = metadata.get("finish_reason") if isinstance(metadata, dict) else None
+        if not isinstance(finish, str):
+            raise SystemExit(f"{where}: the answer generation for {opaque} has no finish_reason")
+        cut[opaque] = finish == "length"
+    return cut
+
+
+def token_limit(
+    before: dict[str, dict], after: dict[str, dict], cut_b: dict[str, bool], cut_a: dict[str, bool]
+) -> dict:
+    """Replies cut at the answer-token limit, overall and among the lost and the model failures."""
+    ids = sorted(r["id"] for r in after.values())
+    # an agent run also answers questions the evaluation doesn't score (excluded types), so traces
+    # may hold more IDs than the comparison: those are counted, and a missing one is refused
+    extra = {}
+    for name, cut in (("before", cut_b), ("after", cut_a)):
+        missing = set(ids) - set(cut)
+        if missing:
+            raise SystemExit(f"the {name} traces miss {len(missing)} compared questions")
+        extra[name] = len(set(cut) - set(ids))
+    by_id_b = {r["id"]: r for r in before.values()}
+    by_id_a = {r["id"]: r for r in after.values()}
+    lost = [i for i in ids if by_id_b[i]["correct"] and not by_id_a[i]["correct"]]
+    model_after = [i for i in ids if outcome_of(by_id_a[i]) == "model"]
+    new_model = [i for i in model_after if outcome_of(by_id_b[i]) != "model"]
+    gained = [i for i in ids if not by_id_b[i]["correct"] and by_id_a[i]["correct"]]
+
+    def share(group: list[str], c: dict[str, bool]) -> str:
+        return f"{sum(c[i] for i in group)}/{len(group)}"
+
+    return {
+        "traces_not_compared": extra,
+        "cut_before": share(ids, cut_b),
+        "cut_after": share(ids, cut_a),
+        "cut_after_among_lost": share(lost, cut_a),
+        "cut_after_among_gained": share(gained, cut_a),
+        "cut_after_among_model_failures": share(model_after, cut_a),
+        "cut_after_among_new_model_failures": share(new_model, cut_a),
+        "cut_before_among_model_failures_before": share(
+            [i for i in ids if outcome_of(by_id_b[i]) == "model"], cut_b
+        ),
+        "ids_cut_after": [i for i in ids if cut_a[i]],
+    }
+
+
 def outcome_of(row: dict) -> str:
     return "correct" if row["correct"] else str(row.get("cause"))
 
@@ -138,6 +209,7 @@ def main(argv: list[str] | None = None) -> dict:
     parser.add_argument("before")
     parser.add_argument("after")
     parser.add_argument("out")
+    parser.add_argument("--traces", action="store_true", help="also report replies cut at the token limit")
     args = parser.parse_args(argv)
     (src_b, before), (src_a, after) = _load(args.before), _load(args.after)
     if src_b.get("split") != src_a.get("split"):
@@ -152,6 +224,10 @@ def main(argv: list[str] | None = None) -> dict:
         "after_agent_run": src_a.get("agent_run_id"),
         "judge": src_a["judges"],
     } | compare(before, after)
+    if args.traces:
+        result["token_limit"] = token_limit(
+            before, after, _cut_replies(args.before), _cut_replies(args.after)
+        )
     tmp = args.out + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(result, fh, indent=1)
