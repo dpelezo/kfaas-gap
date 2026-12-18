@@ -96,3 +96,11 @@ def test_a_missing_source_is_never_guessed(tmp_path, kw, error):
     assert error in result.stderr, result.stderr
     if "before_source" not in kw:
         assert not (tmp_path / "before" / "eval" / "source.json").exists()
+
+
+def test_job_logs_are_downloaded_with_curl_not_gh():
+    # gh refuses output containing terminal escape sequences, and every job log has them (run 50374759255)
+    fill = TEXT[TEXT.index(f"- name: {FILL}") :]
+    assert 'curl -fsSL -H "Authorization: Bearer $GH_TOKEN"' in fill
+    assert '/actions/jobs/$job/logs" -o "$side.log"' in fill
+    assert 'gh api "repos/$REPO/actions/jobs/$job/logs"' not in fill

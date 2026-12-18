@@ -85,7 +85,10 @@ jobs:
             eval_run=$([ "$side" = before ] && echo "$BEFORE_EVAL" || echo "$AFTER_EVAL")
             if [ ! -f "$side/eval/source.json" ]; then
               job=$(gh api "repos/$REPO/actions/runs/$eval_run/jobs" --jq '.jobs[0].id')
-              gh api "repos/$REPO/actions/jobs/$job/logs" > "$side.log"
+              # curl, not gh: gh refuses output with terminal escape sequences, which job logs contain;
+              # -L follows the redirect to the log's storage and drops the token for that other host
+              curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/$REPO/actions/jobs/$job/logs" -o "$side.log"
             fi
           done
           python3 - <<'EOF'
