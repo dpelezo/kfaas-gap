@@ -15,6 +15,12 @@ on:
       after_evaluate_run_id:
         description: "Run of the evaluate workflow to compare to (same split, another agent run)"
         required: true
+      before_agent_run_id:
+        description: "Only for an evaluation made before eval/source.json existed (#46): the agent run it judged, checked against its log"
+        default: ""
+      after_agent_run_id:
+        description: "The same, for the second evaluation"
+        default: ""
 
 permissions:
   contents: read
@@ -66,6 +72,56 @@ jobs:
           path: after
           run-id: ${{ inputs.after_evaluate_run_id }}
           github-token: ${{ github.token }}
+      - name: Fill in a missing source from the evaluation's own log (evaluations before #46)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BEFORE_EVAL: ${{ inputs.before_evaluate_run_id }}
+          AFTER_EVAL: ${{ inputs.after_evaluate_run_id }}
+          BEFORE_AGENT: ${{ inputs.before_agent_run_id }}
+          AFTER_AGENT: ${{ inputs.after_agent_run_id }}
+        run: |
+          for side in before after; do
+            eval_run=$([ "$side" = before ] && echo "$BEFORE_EVAL" || echo "$AFTER_EVAL")
+            if [ ! -f "$side/eval/source.json" ]; then
+              job=$(gh api "repos/$REPO/actions/runs/$eval_run/jobs" --jq '.jobs[0].id')
+              gh api "repos/$REPO/actions/jobs/$job/logs" > "$side.log"
+            fi
+          done
+          python3 - <<'EOF'
+          import json, os, re
+          for side in ("before", "after"):
+              source = os.path.join(side, "eval", "source.json")
+              given = os.environ[f"{side.upper()}_AGENT"]
+              if os.path.exists(source):
+                  if given:
+                      raise SystemExit(f"{side}: the evaluation records its own source; leave {side}_agent_run_id empty")
+                  continue
+              if not given.isdigit():
+                  raise SystemExit(f"{side}: the evaluation has no eval/source.json; give {side}_agent_run_id")
+              log = open(f"{side}.log", encoding="utf-8", errors="replace").read()
+              # the evaluation downloaded its answers with "name: agent-run", then "run-id: N"
+              # within the same step's inputs (a few lines on)
+              lines = log.splitlines()
+              runs = set()
+              for i, line in enumerate(lines):
+                  if line.rstrip().endswith(" name: agent-run"):
+                      for later in lines[i + 1 : i + 12]:
+                          found = re.search(r" run-id: (\d+)$", later.rstrip())
+                          if found:
+                              runs.add(found.group(1))
+                              break
+              splits = {m.group(1) for line in lines if (m := re.search(r"^\S*\s+SPLIT: (\S+)$", line.rstrip()))}
+              if runs != {given}:
+                  raise SystemExit(f"{side}: its log downloaded agent run {sorted(runs)}, not {given}")
+              if len(splits) != 1:
+                  raise SystemExit(f"{side}: its log names splits {sorted(splits)}, not exactly one")
+              json.dump(
+                  {"agent_run_id": given, "split": splits.pop(), "filled_in": "from the evaluate run's log (before #46)"},
+                  open(source, "w"),
+              )
+              print(side, "source filled in from its log: agent run", given)
+          EOF
       - name: Compare question by question
         run: |
           python3 -m bench.scorer.compare_runs before after compare.json > /dev/null
