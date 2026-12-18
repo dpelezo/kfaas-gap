@@ -13,7 +13,8 @@ TEXT = (ROOT / "compare.yml").read_text(encoding="utf-8")
 
 def _script(step_name):
     body = TEXT[TEXT.index(f"- name: {step_name}") :]
-    return textwrap.dedent(body.split("<<'EOF'\n", 1)[1].split("\n          EOF", 1)[0])
+    # the heredoc may be followed by a redirect on the same line ("<<'EOF' >> file")
+    return textwrap.dedent(body.split("<<'EOF'", 1)[1].split("\n", 1)[1].split("\n          EOF", 1)[0])
 
 
 @pytest.mark.parametrize(
@@ -104,3 +105,35 @@ def test_job_logs_are_downloaded_with_curl_not_gh():
     assert 'curl -fsSL -H "Authorization: Bearer $GH_TOKEN"' in fill
     assert '/actions/jobs/$job/logs" -o "$side.log"' in fill
     assert 'gh api "repos/$REPO/actions/jobs/$job/logs"' not in fill
+
+
+AGENTS = "Name the agent runs the evaluations judged"
+
+
+def _agents(tmp_path, before_run, after_run="2"):
+    for side, run in (("before", before_run), ("after", after_run)):
+        (tmp_path / side / "eval").mkdir(parents=True)
+        (tmp_path / side / "eval" / "source.json").write_text(
+            json.dumps({"agent_run_id": run, "split": "tuning"})
+        )
+    return subprocess.run(
+        [sys.executable, "-I", "-c", _script(AGENTS)], cwd=tmp_path, capture_output=True, text=True
+    )
+
+
+def test_the_agent_runs_come_from_the_sources_and_feed_the_trace_downloads(tmp_path):
+    done = _agents(tmp_path, "49186609528")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == "before=49186609528\nafter=2\n"
+    step = TEXT[TEXT.index(f"- name: {AGENTS}") : TEXT.index("- name: Compare question by question")]
+    for side in ("before", "after"):
+        assert f"path: {side}/agent\n          run-id: ${{{{ steps.agents.outputs.{side} }}}}" in step
+    assert step.count("name: agent-run") == 2
+    assert "compare_runs before after compare.json --traces" in TEXT
+
+
+def test_a_source_without_a_run_number_gives_no_download(tmp_path):
+    done = _agents(tmp_path, "12; rm -rf /")
+    assert done.returncode != 0
+    assert "not a run number" in done.stderr
+    assert done.stdout == ""

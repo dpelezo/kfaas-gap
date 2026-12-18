@@ -2,7 +2,8 @@
 # moves between causes, and the opaque IDs of the gained, the lost and the new model failures.
 # Free: no model calls, and it reads no repository secret.
 #
-# Scorer side: it reads the evaluations' causes.jsonl. The log names questions by opaque ID only.
+# Scorer side: it reads the evaluations' causes.jsonl and their agent runs' traces (for replies cut at
+# the answer-token limit). The log names questions by opaque ID only.
 
 name: compare
 
@@ -125,9 +126,33 @@ jobs:
               )
               print(side, "source filled in from its log: agent run", given)
           EOF
+      - name: Name the agent runs the evaluations judged
+        id: agents
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json
+          for side in ("before", "after"):
+              run = str(json.load(open(f"{side}/eval/source.json"))["agent_run_id"])
+              if not run.isdigit():
+                  raise SystemExit(f"{side}: the source's agent run {run!r} is not a run number")
+              print(f"{side}={run}")
+          EOF
+      # the agent runs' traces, for which replies stopped at the answer-token limit
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-run
+          path: before/agent
+          run-id: ${{ steps.agents.outputs.before }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-run
+          path: after/agent
+          run-id: ${{ steps.agents.outputs.after }}
+          github-token: ${{ github.token }}
       - name: Compare question by question
         run: |
-          python3 -m bench.scorer.compare_runs before after compare.json > /dev/null
+          python3 -m bench.scorer.compare_runs before after compare.json --traces > /dev/null
           echo "=== BEGIN compare.json"
           cat compare.json
           echo
