@@ -308,3 +308,202 @@ def test_deeper_files_use_the_deeper_fetch_and_retrieved_ones_the_agents():
     )
     assert seen["d0"] == "plain"
     assert seen["d305"] == "deep"
+
+
+# quotes=True: every citation comes with a quote that code finds in the cited document
+
+FACT = "the Nebula rate limit is {n} requests per minute"
+
+
+def fetch_facts(doc_id, path):
+    n = doc_id[1:]
+    return (
+        f"Report {doc_id}: " + FACT.format(n=n) + ". " + "filler " * 1600 + "late words beyond the cut here"
+    )
+
+
+def _real_quote(doc_id):
+    return FACT.format(n=doc_id[1:])
+
+
+class QuoteChat:
+    """Cites `needed` with quotes once every needed document is shown; `quote` overrides a
+    document's quote; on a completeness check, names `adds` with their real quotes."""
+
+    def __init__(self, needed=(), quote=None, adds=(), evidence=None, complete_quote=None):
+        self.needed, self.quote, self.adds = set(needed), dict(quote or {}), set(adds)
+        self.evidence, self.complete_quote, self.calls = evidence, complete_quote, []
+
+    def chat(self, messages, max_tokens=800):
+        self.calls.append((messages, max_tokens))
+        system = messages[0]["content"]
+        if "keyword queries" in system:
+            return _Reply(json.dumps({"queries": []}))
+        if "complete the facts" in system:
+            _, new = _sections(messages)
+            items = [
+                {"document_id": d, "quote": self.complete_quote or _real_quote(d)}
+                for d in sorted(self.adds & set(new))
+            ]
+            return _Reply(json.dumps({"adds_needed_facts": items}))
+        shown = set(_shown(messages))
+        found = bool(self.needed) and self.needed <= shown
+        evidence = (
+            self.evidence
+            if self.evidence is not None
+            else [{"document_id": d, "quote": self.quote.get(d, _real_quote(d))} for d in sorted(self.needed)]
+        )
+        return _Reply(
+            json.dumps(
+                {
+                    "contains_answer": found,
+                    "evidence": evidence if found else [],
+                    "partial_ids": [] if found else sorted(self.needed & shown),
+                }
+            )
+        )
+
+
+def _q(chat, **kw):
+    return diagnose("q?", RETRIEVED, search, fetch_facts, chat, complete_k=0, quotes=True, **kw)
+
+
+def test_a_verified_quote_keeps_the_citation():
+    from kfaas_gaps.detector import CHECK_QUOTES_PROMPT, QUOTE_CHECK_TOKENS
+
+    chat = QuoteChat(needed=["d3"])
+    d = _q(chat)
+    assert (d.cause, d.evidence, d.problems) == ("model", ["d3"], [])
+    assert d.checks[0].unverified == []
+    messages, max_tokens = chat.calls[0]
+    assert messages[0]["content"] == CHECK_QUOTES_PROMPT
+    assert max_tokens == QUOTE_CHECK_TOKENS
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "the Nebula rate limit is 9999 requests per minute",  # not what the document says
+        _real_quote("d4"),  # true of another document, not of d3
+        "rate limit is",  # under MIN_QUOTE_WORDS
+        "the Nebula rate limit ... per minute",  # an ellipsis joins two places
+        "late words beyond the cut",  # in the file, but past what the checker was shown
+    ],
+)
+def test_a_quote_not_in_the_shown_document_drops_the_citation_and_the_yes(quote):
+    chat = QuoteChat(needed=["d3"], quote={"d3": quote})
+    d = _q(chat)
+    first = d.checks[0]
+    assert (first.contains_answer, first.evidence, first.unverified) == (False, [], ["d3"])
+    assert "retrieved check quoted words not found in 1 cited documents" in d.problems
+    assert "retrieved check said yes without a verified quote" in d.problems
+    assert d.cause != "model"
+
+
+def test_case_whitespace_and_curly_quotes_dont_matter():
+    quote = "\u201cThe  NEBULA rate\nlimit is 3 requests per minute\u201d"
+    d = _q(QuoteChat(needed=["d3"], quote={"d3": quote}))
+    assert (d.cause, d.evidence) == ("model", ["d3"])
+
+
+def test_only_verified_citations_count_toward_the_evidence():
+    evidence = [
+        {"document_id": "d3", "quote": _real_quote("d3")},
+        {"document_id": "d5", "quote": "words that appear nowhere at all"},
+    ]
+    d = _q(QuoteChat(needed=["d3", "d5"], evidence=evidence))
+    assert (d.cause, d.evidence) == ("model", ["d3"])
+    assert d.checks[0].unverified == ["d5"]
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        "d3",
+        ["d3"],
+        [{"document_id": "d3"}],
+        [{"document_id": "d99", "quote": _real_quote("d3")}],
+        [{"document_id": "d3", "quote": 7}],
+    ],
+)
+def test_malformed_evidence_is_reported_and_proves_nothing(evidence):
+    d = _q(QuoteChat(needed=["d3"], evidence=evidence))
+    assert d.checks[0].contains_answer is False
+    assert "retrieved check cited ids it wasn't shown, or not as a list" in d.problems
+
+
+def test_the_completeness_check_needs_a_verified_quote_too():
+    from kfaas_gaps.detector import COMPLETE_QUOTES_PROMPT
+
+    chat = QuoteChat(needed=["d3"], adds=["d15"])
+    d = diagnose("q?", RETRIEVED, search, fetch_facts, chat, quotes=True)
+    assert (d.cause, d.evidence) == ("retrieval", ["d3", "d15"])
+    assert chat.calls[1][0][0]["content"] == COMPLETE_QUOTES_PROMPT
+    chat = QuoteChat(needed=["d3"], adds=["d15"], complete_quote="a sentence d15 never says at all")
+    d = diagnose("q?", RETRIEVED, search, fetch_facts, chat, quotes=True)
+    assert d.cause == "model"
+    assert [c.unverified for c in d.checks if c.stage == "complete"][0] == ["d15"]
+    assert "complete check quoted words not found in 1 named documents" in d.problems
+
+
+def test_without_quotes_the_prompts_and_replies_are_as_before():
+    from kfaas_gaps.detector import CHECK_PROMPT, CHECK_TOKENS
+
+    chat = FakeChat(needed=["d3"])
+    d = diagnose("q?", RETRIEVED, search, fetch, chat, complete_k=0)
+    assert chat.calls[0][0]["content"] == CHECK_PROMPT
+    assert d.checks[0].unverified == []
+    assert CHECK_TOKENS == 300
+
+
+def test_a_diagnosis_keeps_document_ids_never_quote_text():
+    import dataclasses
+
+    quote = "the Nebula rate limit is 9999 requests per minute"
+    d = _q(QuoteChat(needed=["d3"], quote={"d3": quote}))
+    record = json.dumps(dataclasses.asdict(d))
+    assert "9999" not in record
+    assert "Nebula" not in record
+
+
+def test_quote_found():
+    from kfaas_gaps.detector import quote_found
+
+    text = "Alpha beta gamma delta epsilon."
+    assert quote_found("beta gamma delta epsilon", text)
+    assert quote_found('"Beta  GAMMA delta epsilon."', text)
+    assert not quote_found("gamma delta epsilon", text)  # three words
+    assert not quote_found("beta delta gamma epsilon", text)  # reordered
+    assert not quote_found("", text)
+
+
+def test_literal_json_escapes_in_a_document_match_a_quote_without_them():
+    from kfaas_gaps.detector import quote_found
+
+    text = r"From: Alex <a@x.com>\nTo: Emily Jones\nSubject: \"Q3 plan\" and/or \/ notes"
+    assert quote_found('To: Emily Jones Subject: "Q3 plan"', text)
+    assert quote_found(r"To: Emily Jones\nSubject:", text)  # a quote that keeps them still matches
+    assert not quote_found("To: Emily Jones Subject: Q4 plan", text)
+
+
+def test_a_quote_must_start_and_end_on_whole_words():
+    from kfaas_gaps.detector import quote_found
+
+    text = "xalpha beta gamma deltax epsilon zeta eta theta."
+    assert not quote_found("alpha beta gamma deltax", text)  # starts inside "xalpha"
+    assert not quote_found("beta gamma delta", text + " iota")  # too short anyway
+    assert not quote_found("gamma deltax epsilon ze", text)  # ends inside "zeta"
+    assert quote_found("gamma deltax epsilon zeta", text)
+    assert quote_found("epsilon zeta eta theta.", text)  # punctuation at the end is fine
+    assert quote_found("epsilon zeta eta theta", text)
+
+
+def test_quotes_are_checked_against_the_text_shown_with_no_second_fetch():
+    fetched = []
+
+    def counting_fetch(doc_id, path):
+        fetched.append(doc_id)
+        return fetch_facts(doc_id, path)
+
+    diagnose("q?", RETRIEVED, search, counting_fetch, QuoteChat(needed=["d3"]), complete_k=0, quotes=True)
+    assert sorted(fetched) == sorted(h.doc_id for h in RETRIEVED)  # each shown file read once

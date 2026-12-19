@@ -13,7 +13,8 @@ queries, problems; no document text and no free-form model text) and OUT_DIR/sum
 made, and renamed when the run ends, so an interrupted run keeps what it paid for. A spent or
 unenforceable budget stops the run with complete: false and exit status 2. A question whose
 model call fails is listed in errors and skipped; the T1 scorer refuses only if it's one it
-counts.
+counts. With --quotes, every citation needs a quote that code finds in the cited document
+(kfaas_gaps.detector); details record which citations failed, by document ID, never the quote.
 """
 
 from __future__ import annotations
@@ -32,6 +33,8 @@ from kfaas_gaps.detector import (
     COMPLETE_K,
     DEEP_K,
     DEEPER_WORDS,
+    MIN_QUOTE_WORDS,
+    QUOTE_CHECK_TOKENS,
     RETRIEVED_WORDS,
     REWRITE_K,
     REWRITES,
@@ -82,6 +85,7 @@ def run(
     deep_k: int = DEEP_K,
     deep_settings: dict | None = None,
     deep_fetch: Fetch | None = None,
+    quotes: bool = False,
 ) -> dict:
     traces: dict[str, dict] = {}
     with open(traces_path, encoding="utf-8") as fh:
@@ -112,7 +116,15 @@ def run(
             trace = traces[qid]
             try:
                 d = diagnose(
-                    trace["input"]["question"], _hits(trace), search, fetch, client, deep, deep_k, deep_fetch
+                    trace["input"]["question"],
+                    _hits(trace),
+                    search,
+                    fetch,
+                    client,
+                    deep,
+                    deep_k,
+                    deep_fetch,
+                    quotes=quotes,
                 )
             except (BudgetExceededError, BudgetUnenforceableError) as err:
                 stopped = str(err)
@@ -136,6 +148,11 @@ def run(
         "errors": errors,
         "by_cause": dict(sorted(Counter(r["cause"] for r in labels).items())),
         "checks": sum(len(r["checks"]) for r in details),
+        **(
+            {"unverified_citations": sum(len(c["unverified"]) for r in details for c in r["checks"])}
+            if quotes
+            else {}
+        ),
         "questions_with_problems": sum(bool(r["problems"]) for r in details),
         "settings": {
             "deeper_search": deep_settings or {"kind": "keyword"},
@@ -147,6 +164,11 @@ def run(
             "rewrites": REWRITES,
             "rewrite_k": REWRITE_K,
             "complete_k": min(COMPLETE_K, deep_k),
+            **(
+                {"quotes": {"min_words": MIN_QUOTE_WORDS, "check_tokens": QUOTE_CHECK_TOKENS}}
+                if quotes
+                else {}
+            ),
         },
         "usage": client.usage_report(),
     }
@@ -167,6 +189,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--deep-k", type=int, default=DEEP_K, help="deeper documents read per question")
     parser.add_argument(
         "--vectors-run", default="", help="the vectors run the shards came from, for the record"
+    )
+    parser.add_argument(
+        "--quotes", action="store_true", help="every citation needs a quote found in its document"
     )
     args = parser.parse_args(argv)
     if args.deep_k < 1 or args.pool < 1:
@@ -224,6 +249,7 @@ def main(argv: list[str] | None = None) -> None:
         args.deep_k,
         deep_settings,
         deep_fetch,
+        quotes=args.quotes,
     )
     json.dump(summary, sys.stdout, indent=1)
     print()

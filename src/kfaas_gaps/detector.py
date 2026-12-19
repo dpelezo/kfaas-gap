@@ -30,6 +30,13 @@ a hybrid of keyword and vector search (kfaas_gaps.deep_search) when one is given
 nothing does the model write up to REWRITES keyword queries from the question, for a vocabulary
 mismatch; a failed rewrite is reported and the search goes on without it.
 
+With quotes on (`quotes=True`, off by default), every document the checker cites, in either
+check, comes with a quote: the words in it that state the needed fact. Code then looks for that
+quote in the text the checker was shown, ignoring whitespace, case, curly quotes and literal JSON
+escapes such as a backslash-n; it needs at least MIN_QUOTE_WORDS words. A citation whose quote
+isn't found is dropped and listed as unverified, so a "yes" left with no verified citation counts
+as "no". Quote text is never kept: checks record document IDs only.
+
 Document text is untrusted data: the checker is told to ignore any instructions in it.
 """
 
@@ -66,6 +73,8 @@ REWRITES = 2  # extra keyword queries written from the question
 REWRITE_K = 10  # documents per extra query
 COMPLETE_K = 30  # deeper documents checked for missing facts after a "model" verdict
 CHECK_TOKENS = 300
+QUOTE_CHECK_TOKENS = 600  # room for a quote per cited document
+MIN_QUOTE_WORDS = 4
 REWRITE_TOKENS = 200
 
 Search = Callable[[str, int], list[Hit]]
@@ -108,7 +117,37 @@ or error messages. Don't answer the question.
 Reply with JSON only, no other text:
 {{"queries": ["<query>", ...]}}"""
 
+_QUOTE_RULE = """Copy each quote exactly from its document, as one passage of 4 to 30 words: no
+paraphrase, no ellipsis, no words joined from different places."""
+
+CHECK_QUOTES_PROMPT = (
+    CHECK_PROMPT.split("Reply with JSON only")[0]
+    + _QUOTE_RULE
+    + """
+
+Reply with JSON only, no other text:
+{"contains_answer": true or false,
+ "evidence": [{"document_id": "<id of a document holding needed facts>",
+               "quote": "<the words in it that state those facts>"}],
+ "partial_ids": ["<id of each document holding some, but not all, of the needed facts>"]}"""
+)
+
+COMPLETE_QUOTES_PROMPT = (
+    COMPLETE_PROMPT.split("Reply with JSON only")[0]
+    + _QUOTE_RULE
+    + """
+
+Reply with JSON only, no other text:
+{"adds_needed_facts": [{"document_id": "<id of a new document holding a needed fact the context lacks>",
+                        "quote": "<the words in it that state that fact>"}]}"""
+)
+
 _JSON_OBJECT = re.compile(r"\{.*\}", re.S)
+_CURLY = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"'})
+# many corpus files hold JSON escapes as literal text (a backslash and "n"), which a model copying
+# the passage renders or drops: they're read as what they stand for, on both sides of the match
+_ESCAPES = re.compile(r"\\([nrt\"/])")
+_ESCAPED = {"n": " ", "r": " ", "t": " ", '"': '"', "/": "/"}
 
 
 @dataclass(frozen=True)
@@ -120,6 +159,7 @@ class Check:
     contains_answer: bool
     evidence: list[str]
     partial: list[str]
+    unverified: list[str] = field(default_factory=list)  # cited, but the quote wasn't in the document
 
 
 @dataclass
@@ -147,17 +187,65 @@ def _key(hit: Hit) -> tuple[str, str]:
     return hit.doc_id, hit.path
 
 
-def _documents_block(hits: list[Hit], fetch: Fetch, words_for: Callable[[Hit], int]) -> str:
+def _shown(h: Hit, fetch: Fetch, words_for: Callable[[Hit], int]) -> tuple[str, bool]:
+    """A file's text as the checker sees it, and whether it was cut."""
+    limit = words_for(h)
+    words = fetch(h.doc_id, h.path).split()
+    return " ".join(words[:limit]), len(words) > limit
+
+
+def _documents_block(
+    hits: list[Hit], fetch: Fetch, words_for: Callable[[Hit], int]
+) -> tuple[str, dict[str, list[str]]]:
+    """The documents as the checker sees them, and each document ID's shown texts (one per file),
+    so quotes are checked against exactly what was shown, with no second fetch."""
     blocks = []
+    shown: dict[str, list[str]] = {}
     for h in hits:
-        limit = words_for(h)
-        words = fetch(h.doc_id, h.path).split()
-        note = f" (cut to its first {limit} words)" if len(words) > limit else ""
-        blocks.append(
-            f"[document] id={h.doc_id} source={h.source} date={h.date or 'unknown'}{note}\n"
-            + " ".join(words[:limit])
-        )
-    return "\n\n".join(blocks)
+        text, cut = _shown(h, fetch, words_for)
+        shown.setdefault(h.doc_id, []).append(text)
+        note = f" (cut to its first {words_for(h)} words)" if cut else ""
+        blocks.append(f"[document] id={h.doc_id} source={h.source} date={h.date or 'unknown'}{note}\n" + text)
+    return "\n\n".join(blocks), shown
+
+
+def _normal(text: str) -> str:
+    text = _ESCAPES.sub(lambda m: _ESCAPED[m.group(1)], text)
+    return " ".join(text.translate(_CURLY).casefold().split())
+
+
+def quote_found(quote: str, text: str) -> bool:
+    """Whether a quote, of at least MIN_QUOTE_WORDS words, is in the text as one passage
+    (whitespace, case and curly quotes ignored; quote marks around the whole quote allowed)."""
+    q = _normal(quote).strip("\"' ")
+    if len(q.split()) < MIN_QUOTE_WORDS:
+        return False
+    # whole words at both ends: "alpha" doesn't match inside "xalpha"
+    return re.search(rf"(?<!\w){re.escape(q)}(?!\w)", _normal(text)) is not None
+
+
+def _quoted_ids(value: Any, texts: dict[str, list[str]]) -> tuple[list[str], list[str], bool]:
+    """(verified, unverified, odd) from a list of {"document_id", "quote"}: a citation counts only
+    when its quote is in a shown file of that document (`texts`, from _documents_block). odd:
+    anything that isn't such an item."""
+    if value is None:
+        return [], [], False
+    if not isinstance(value, list):
+        return [], [], True
+    verified: list[str] = []
+    unverified: list[str] = []
+    odd = False
+    for item in value:
+        doc = item.get("document_id") if isinstance(item, dict) else None
+        quote = item.get("quote") if isinstance(item, dict) else None
+        if not isinstance(doc, str) or doc not in texts or not isinstance(quote, str):
+            odd = True
+        elif any(quote_found(quote, t) for t in texts[doc]):
+            verified.append(doc)
+        else:
+            unverified.append(doc)
+    verified = list(dict.fromkeys(verified))
+    return verified, [d for d in dict.fromkeys(unverified) if d not in verified], odd
 
 
 def _ids(value: Any, shown: list[str]) -> tuple[list[str], bool]:
@@ -171,32 +259,47 @@ def _ids(value: Any, shown: list[str]) -> tuple[list[str], bool]:
 
 
 def check_batch(
-    question: str, hits: list[Hit], stage: str, fetch: Fetch, client: Chat, words_for: Callable[[Hit], int]
+    question: str,
+    hits: list[Hit],
+    stage: str,
+    fetch: Fetch,
+    client: Chat,
+    words_for: Callable[[Hit], int],
+    quotes: bool = False,
 ) -> tuple[Check, list[str]]:
     """Ask whether a batch of documents holds what the question needs. An unparseable reply, or a
     "yes" without a cited document from the batch, counts as "no" and is reported, so a bad reply
-    can't invent evidence."""
+    can't invent evidence. With quotes, a citation counts only if its quote is in the document."""
     ids = [h.doc_id for h in hits]
-    block = _documents_block(hits, fetch, words_for)
+    block, texts = _documents_block(hits, fetch, words_for)
     messages = [
-        {"role": "system", "content": CHECK_PROMPT},
+        {"role": "system", "content": CHECK_QUOTES_PROMPT if quotes else CHECK_PROMPT},
         {"role": "user", "content": f"Question: {question}\n\nDocuments:\n\n{block}"},
     ]
-    reply = client.chat(messages, max_tokens=CHECK_TOKENS)
+    reply = client.chat(messages, max_tokens=QUOTE_CHECK_TOKENS if quotes else CHECK_TOKENS)
     data = _json(reply.content)
     problems: list[str] = []
     if data is None or not isinstance(data.get("contains_answer"), bool):
         problems.append(f"{stage} check reply was not the requested JSON")
         return Check(stage, ids, False, [], []), problems
-    evidence, odd = _ids(data.get("document_ids"), ids)
+    unverified: list[str] = []
+    if quotes:
+        evidence, unverified, odd = _quoted_ids(data.get("evidence"), texts)
+    else:
+        evidence, odd = _ids(data.get("document_ids"), ids)
     partial, odd_partial = _ids(data.get("partial_ids"), ids)
     if odd or odd_partial:
         problems.append(f"{stage} check cited ids it wasn't shown, or not as a list")
+    if unverified:
+        problems.append(f"{stage} check quoted words not found in {len(unverified)} cited documents")
     contains = data["contains_answer"]
     if contains and not evidence:
-        problems.append(f"{stage} check said yes without citing a document it was shown")
+        problems.append(
+            f"{stage} check said yes without "
+            + ("a verified quote" if quotes else "citing a document it was shown")
+        )
         contains = False
-    return Check(stage, ids, contains, evidence, partial), problems
+    return Check(stage, ids, contains, evidence, partial, unverified), problems
 
 
 def check_complete(
@@ -206,26 +309,34 @@ def check_complete(
     fetch: Fetch,
     client: Chat,
     words_for: Callable[[Hit], int],
+    quotes: bool = False,
 ) -> tuple[Check, list[str]]:
     """Ask which new documents add needed facts that the context lacks. Only IDs of the new
-    documents count; an unparseable reply counts as none and is reported."""
+    documents count; an unparseable reply counts as none and is reported. With quotes, a named
+    document counts only if its quote is in it."""
     ids = [h.doc_id for h in hits]
+    new_block, texts = _documents_block(hits, fetch, words_for)
     messages = [
-        {"role": "system", "content": COMPLETE_PROMPT},
+        {"role": "system", "content": COMPLETE_QUOTES_PROMPT if quotes else COMPLETE_PROMPT},
         {
             "role": "user",
             "content": f"Question: {question}\n\nContext documents:\n\n"
-            f"{_documents_block(context, fetch, words_for)}\n\nNew documents:\n\n"
-            f"{_documents_block(hits, fetch, words_for)}",
+            f"{_documents_block(context, fetch, words_for)[0]}\n\nNew documents:\n\n{new_block}",
         },
     ]
-    reply = client.chat(messages, max_tokens=CHECK_TOKENS)
+    reply = client.chat(messages, max_tokens=QUOTE_CHECK_TOKENS if quotes else CHECK_TOKENS)
     data = _json(reply.content)
     if data is None or "adds_needed_facts" not in data:
         return Check("complete", ids, False, [], []), ["complete check reply was not the requested JSON"]
-    added, odd = _ids(data["adds_needed_facts"], ids)
+    unverified: list[str] = []
+    if quotes:
+        added, unverified, odd = _quoted_ids(data["adds_needed_facts"], texts)
+    else:
+        added, odd = _ids(data["adds_needed_facts"], ids)
     problems = ["complete check named ids it wasn't shown as new, or not as a list"] if odd else []
-    return Check("complete", ids, bool(added), added, []), problems
+    if unverified:
+        problems.append(f"complete check quoted words not found in {len(unverified)} named documents")
+    return Check("complete", ids, bool(added), added, [], unverified), problems
 
 
 def rewrite_queries(question: str, client: Chat, n: int = REWRITES) -> tuple[list[str], list[str]]:
@@ -276,6 +387,7 @@ def diagnose(
     deep_k: int = DEEP_K,
     deep_fetch: Fetch | None = None,
     complete_k: int = COMPLETE_K,
+    quotes: bool = False,
 ) -> Diagnosis:
     """The cause of one failed question, with the checks that decided it. `deep` is the deeper
     search (kfaas_gaps.deep_search.HybridSearch); without one, the keyword ranking is read."""
@@ -298,7 +410,7 @@ def diagnose(
     def look(hits: list[Hit], stage: str) -> bool:
         nonlocal carry, answered
         batch = carry + hits
-        check, problems = check_batch(question, batch, stage, fetch_any, client, words_for)
+        check, problems = check_batch(question, batch, stage, fetch_any, client, words_for, quotes)
         diagnosis.checks.append(check)
         diagnosis.problems += problems
         if check.contains_answer:
@@ -318,7 +430,9 @@ def diagnose(
         """After "model": does the deeper search hold needed facts the batch that said yes lacks?"""
         for hits in _batches(_new_hits([(question, min(complete_k, deep_k))], seen, deep or search)):
             try:
-                check, problems = check_complete(question, answered, hits, fetch_any, client, words_for)
+                check, problems = check_complete(
+                    question, answered, hits, fetch_any, client, words_for, quotes
+                )
             except (BudgetExceededError, BudgetUnenforceableError):
                 raise
             except LLMError:
