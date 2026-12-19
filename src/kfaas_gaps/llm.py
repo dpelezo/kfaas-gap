@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import time
 import urllib.error
@@ -119,8 +120,9 @@ class ChatClient:
     unconfirmed_tokens: int = field(default=0, init=False)
     calls: int = field(default=0, init=False)
     cost: float = field(default=0.0, init=False)
-    # the estimated cost of attempts that may have been billed but reported nothing (timeouts)
-    unconfirmed_cost: float = field(default=0.0, init=False)
+    # tokens of attempts that may have been billed but reported nothing (timeouts), priced at the
+    # run's rate when the cap is checked: a timeout before the first priced reply is priced later
+    unconfirmed_cap_tokens: int = field(default=0, init=False)
     providers: dict[str, int] = field(default_factory=dict, init=False)
     # per provider: calls, prompt and completion tokens, cost ("(none)" when the reply names none)
     by_provider: dict[str, dict[str, float]] = field(default_factory=dict, init=False)
@@ -137,8 +139,10 @@ class ChatClient:
         )
         if reserved:
             raise LLMError(f"LLM_EXTRA_BODY can't set {', '.join(reserved)}; those come from the client")
-        if self.cost_cap is not None and not self.cost_cap > 0:
-            raise LLMError(f"the cost cap must be a positive number of dollars, not {self.cost_cap!r}")
+        if self.cost_cap is not None and not (math.isfinite(self.cost_cap) and self.cost_cap > 0):
+            raise LLMError(
+                f"the cost cap must be a positive, finite number of dollars, not {self.cost_cap!r}"
+            )
         if self.recording not in ("off", "record", "replay"):
             raise LLMError(f"LLM_RECORDING must be off, record or replay, not {self.recording!r}")
         if self.recording != "off" and not self.recording_path:
@@ -190,6 +194,11 @@ class ChatClient:
     def estimate(messages: list[dict[str, str]], max_tokens: int) -> int:
         """A high estimate of a call's tokens: prompt characters / 2, plus the answer allowance."""
         return -(-sum(len(m.get("content") or "") for m in messages) // 2) + max_tokens
+
+    @property
+    def unconfirmed_cost(self) -> float:
+        """The estimated cost of attempts that reported nothing, at the run's rate so far."""
+        return self.unconfirmed_cap_tokens * self._rate()
 
     @property
     def spent(self) -> float:
@@ -284,7 +293,7 @@ class ChatClient:
                     # the provider may have processed and billed it: keep the estimate as spent
                     self.unconfirmed_tokens += estimate
                 if self.cost_cap is not None:
-                    self.unconfirmed_cost += estimate * self._rate()
+                    self.unconfirmed_cap_tokens += estimate
             if status == 200:
                 try:
                     return json.loads(raw)
@@ -315,14 +324,23 @@ class ChatClient:
             return self._read_checked(data, seconds)
         except BudgetUnenforceableError:
             raise
-        except LLMError:
-            # a rejected reply may still have been billed: count its usage when it reports any
-            counts = _usable_counts(data.get("usage")) if isinstance(data, dict) else None
-            if counts is not None:
+        except LLMError as err:
+            # a rejected reply may still have been billed: count its usage and cost when it reports any
+            usage = data.get("usage") if isinstance(data, dict) else None
+            counts = _usable_counts(usage)
+            cost = _usable_cost(usage)
+            if counts is not None or cost is not None:
+                prompt, completion = counts or (0, 0)
                 self.calls += 1
-                self.prompt_tokens += counts[0]
-                self.completion_tokens += counts[1]
-                self._count_provider(data, *counts)
+                self.prompt_tokens += prompt
+                self.completion_tokens += completion
+                self.cost += cost or 0.0
+                self._count_provider(data, prompt, completion, cost or 0.0)
+            if self.cost_cap is not None and cost is None:
+                self.unenforceable = (
+                    "a rejected reply reported no usable cost, so the cost cap can't be enforced"
+                )
+                raise BudgetUnenforceableError(self.unenforceable) from err
             raise
 
     def _read_checked(self, data: dict[str, Any], seconds: float) -> Reply:
@@ -364,17 +382,19 @@ class ChatClient:
                     problem = "the reply's token counts are negative"
                 elif "prompt_tokens" not in usage or "completion_tokens" not in usage:
                     problem = "the endpoint returned no token counts"
-        if problem is None and self.cost_cap is not None and usage.get("cost") is None:
-            problem = "the reply reported no cost"
-        if problem is not None:
-            if problem == "the reply reported no cost":
-                # tokens are counted, but dollars can't be: stop for good rather than keep spending
+        if self.cost_cap is not None:
+            usable_cost = _usable_cost(usage)
+            if usable_cost is None:
+                # tokens may be counted, but dollars can't be: stop for good rather than keep spending
+                tokens = (prompt, completion) if problem is None else (_usable_counts(usage) or (0, 0))
                 self.calls += 1
-                self.prompt_tokens += prompt
-                self.completion_tokens += completion
-                self._count_provider(data, prompt, completion)
-                self.unenforceable = "the reply reported no cost, so the cost cap can't be enforced"
+                self.prompt_tokens += tokens[0]
+                self.completion_tokens += tokens[1]
+                self._count_provider(data, *tokens)
+                self.unenforceable = "the reply reported no usable cost, so the cost cap can't be enforced"
                 raise BudgetUnenforceableError(self.unenforceable)
+            cost = usable_cost
+        if problem is not None:
             if self.budget is not None:
                 # tokens were spent and can't be counted: stop for good rather than keep spending
                 self.calls += 1
@@ -410,6 +430,18 @@ def _provider_report(row: dict[str, float]) -> dict[str, Any]:
         "cost_usd": round(row["cost"], 6),
         "usd_per_million_tokens": round(row["cost"] / tokens * 1_000_000, 4) if tokens else None,
     }
+
+
+def _usable_cost(usage: Any) -> float | None:
+    """The reply's reported cost in dollars, or None when it's missing, not a number, negative or
+    not finite: a cap can't be kept on such a value."""
+    if not isinstance(usage, dict):
+        return None
+    cost = usage.get("cost")
+    if isinstance(cost, bool) or not isinstance(cost, (int, float)):
+        return None
+    cost = float(cost)
+    return cost if math.isfinite(cost) and cost >= 0 else None
 
 
 def _usable_counts(usage: Any) -> tuple[int, int] | None:

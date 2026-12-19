@@ -15,6 +15,7 @@ without notice and routing picks among endpoints, so this is a guide, not a boun
 from __future__ import annotations
 
 import json
+import math
 import statistics
 import sys
 import urllib.request
@@ -31,30 +32,41 @@ def _fetch(url: str) -> dict:
         return json.load(r)
 
 
-def prices(data: dict) -> list[tuple[str, float, float]]:
-    """(provider, prompt, completion) in dollars per token, cheapest prompt first."""
-    out = []
+def prices(data: dict) -> tuple[list[tuple[str, float, float]], list[str]]:
+    """(provider, prompt, completion) in dollars per token, cheapest prompt first, and the
+    providers whose listed prices couldn't be read."""
+    out, unreadable = [], []
     for e in (data.get("data") or {}).get("endpoints") or []:
+        name = str(e.get("provider_name") or e.get("name") or "?")
         pricing = e.get("pricing") or {}
         try:
             prompt, completion = float(pricing["prompt"]), float(pricing["completion"])
         except (KeyError, TypeError, ValueError):
+            unreadable.append(name)
             continue
-        if prompt >= 0 and completion >= 0:
-            out.append((str(e.get("provider_name") or e.get("name") or "?"), prompt, completion))
-    return sorted(out, key=lambda row: (row[1], row[2]))
+        if math.isfinite(prompt) and math.isfinite(completion) and prompt >= 0 and completion >= 0:
+            out.append((name, prompt, completion))
+        else:
+            unreadable.append(name)
+    return sorted(out, key=lambda row: (row[1], row[2])), unreadable
 
 
 def report(
     model: str, tokens: int, max_usd: float, share: float, fetch: Callable[[str], dict] = _fetch
 ) -> str:
     try:
-        rows = prices(fetch(ENDPOINTS.format(model=model)))
+        rows, unreadable = prices(fetch(ENDPOINTS.format(model=model)))
     except Exception as err:  # noqa: BLE001 - a guide only: any failure is reported, never fatal
         return f"price check unavailable for {model}: {type(err).__name__}; {STILL}"
     if not rows:
         return f"price check unavailable for {model}: no endpoint prices listed; {STILL}"
     lines = [f"{model}: {len(rows)} endpoints, dollars per million tokens (prompt / completion)"]
+    if unreadable:
+        # a dropped endpoint may be the cheapest or the dearest: the range below leaves it out
+        lines.append(
+            f"  {len(unreadable)} more listed without readable prices, left out of the range below: "
+            + ", ".join(sorted(unreadable))
+        )
     lines += [f"  {name:<20} {p * 1e6:8.4f} / {c * 1e6:8.4f}" for name, p, c in rows]
     blended = sorted(p * (1 - share) + c * share for _, p, c in rows)
     cheap, mid, dear = (tokens * x for x in (blended[0], statistics.median(blended), blended[-1]))

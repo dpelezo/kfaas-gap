@@ -21,12 +21,29 @@ LIST = {
 }
 
 
-def test_prices_are_read_per_endpoint_cheapest_first_and_bad_rows_skipped():
-    assert prices(LIST) == [
-        ("Cheap", 1e-7, 4e-7),
-        ("Mid", 2e-7, 8e-7),
-        ("Dear", 3e-7, 1.2e-6),
-    ]
+def test_prices_are_read_per_endpoint_cheapest_first_and_unreadable_rows_named():
+    assert prices(LIST) == (
+        [("Cheap", 1e-7, 4e-7), ("Mid", 2e-7, 8e-7), ("Dear", 3e-7, 1.2e-6)],
+        ["Broken"],
+    )
+
+
+def test_non_finite_or_negative_prices_count_as_unreadable():
+    data = {
+        "data": {
+            "endpoints": [
+                {"provider_name": "Inf", "pricing": {"prompt": "inf", "completion": "0"}},
+                {"provider_name": "Neg", "pricing": {"prompt": "-1", "completion": "0"}},
+                {"provider_name": "Ok", "pricing": {"prompt": "0.0000001", "completion": "0.0000004"}},
+            ]
+        }
+    }
+    assert prices(data) == ([("Ok", 1e-7, 4e-7)], ["Inf", "Neg"])
+
+
+def test_the_report_says_which_endpoints_it_left_out():
+    text = report("m/x", 1_000_000, 1.0, 0.1, fetch=lambda url: LIST)
+    assert "1 more listed without readable prices, left out of the range below: Broken" in text
 
 
 def test_the_report_prices_the_whole_budget_at_the_cheapest_median_and_dearest():
