@@ -13,7 +13,9 @@ from kfaas_gaps.llm import (
 FAKE_KEY = "sk-test-not-a-real-key"
 
 
-def _reply(content="hi", prompt=10, completion=5, cost=0.001, provider="FakeHost", finish="stop"):
+def _reply(
+    content="hi", prompt=10, completion=5, cost=0.001, provider: str | None = "FakeHost", finish="stop"
+):
     return json.dumps(
         {
             "choices": [{"message": {"content": content}, "finish_reason": finish}],
@@ -55,6 +57,15 @@ def test_a_call_counts_tokens_cost_and_host():
         "unconfirmed_tokens": 0,
         "cost_usd": 0.001,
         "providers": {"FakeHost": 1},
+        "by_provider": {
+            "FakeHost": {
+                "calls": 1,
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                "cost_usd": 0.001,
+                "usd_per_million_tokens": 66.6667,
+            }
+        },
     }
     url, headers, body = t.requests[0]
     assert url.endswith("/chat/completions")
@@ -267,3 +278,64 @@ def test_extra_body_must_be_an_object(monkeypatch, value):
 def test_extra_body_cant_change_how_replies_are_counted(key):
     with pytest.raises(LLMError, match=key):
         _client(FakeTransport(), extra_body={key: True})
+
+
+def test_cost_and_tokens_are_split_by_provider_with_a_blended_price():
+    t = FakeTransport(
+        (200, _reply(prompt=900_000, completion=100_000, cost=0.03, provider="Cheap")),
+        (200, _reply(prompt=450_000, completion=50_000, cost=0.045, provider="Dear")),
+        (200, _reply(prompt=100_000, completion=0, cost=0.003, provider="Cheap")),
+        (200, _reply(prompt=0, completion=0, cost=0.0, provider=None)),
+    )
+    c = _client(t)
+    for _ in range(4):
+        c.chat([{"role": "user", "content": "q"}])
+    report = c.usage_report()
+    assert report["by_provider"] == {
+        "(none)": {
+            "calls": 1,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "cost_usd": 0.0,
+            "usd_per_million_tokens": None,
+        },
+        "Cheap": {
+            "calls": 2,
+            "prompt_tokens": 1_000_000,
+            "completion_tokens": 100_000,
+            "cost_usd": 0.033,
+            "usd_per_million_tokens": 0.03,
+        },
+        "Dear": {
+            "calls": 1,
+            "prompt_tokens": 450_000,
+            "completion_tokens": 50_000,
+            "cost_usd": 0.045,
+            "usd_per_million_tokens": 0.09,
+        },
+    }
+    # the split adds up to the totals
+    rows = report["by_provider"].values()
+    assert sum(r["calls"] for r in rows) == report["calls"]
+    assert sum(r["prompt_tokens"] for r in rows) == report["prompt_tokens"]
+    assert round(sum(r["cost_usd"] for r in rows), 6) == report["cost_usd"]
+    assert report["providers"] == {"Cheap": 2, "Dear": 1}  # unchanged: named providers only
+
+
+def test_a_refused_reply_is_not_counted_for_its_provider():
+    t = FakeTransport(
+        (
+            200,
+            json.dumps(
+                {
+                    "choices": [{"message": {"content": "x"}}],
+                    "usage": {"prompt_tokens": "lots"},
+                    "provider": "Odd",
+                }
+            ).encode(),
+        )
+    )
+    c = _client(t)
+    with pytest.raises(LLMError):
+        c.chat([{"role": "user", "content": "q"}])
+    assert c.usage_report()["by_provider"] == {}

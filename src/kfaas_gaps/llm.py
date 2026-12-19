@@ -114,6 +114,8 @@ class ChatClient:
     calls: int = field(default=0, init=False)
     cost: float = field(default=0.0, init=False)
     providers: dict[str, int] = field(default_factory=dict, init=False)
+    # per provider: calls, prompt and completion tokens, cost ("(none)" when the reply names none)
+    by_provider: dict[str, dict[str, float]] = field(default_factory=dict, init=False)
     _recorded: dict[str, dict[str, Any]] = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -195,6 +197,7 @@ class ChatClient:
             "unconfirmed_tokens": self.unconfirmed_tokens,
             "cost_usd": round(self.cost, 6),
             "providers": dict(self.providers),
+            "by_provider": {name: _provider_report(row) for name, row in sorted(self.by_provider.items())},
         }
 
     def chat(self, messages: list[dict[str, str]], max_tokens: int = 800, temperature: float = 0.0) -> Reply:
@@ -319,6 +322,14 @@ class ChatClient:
         provider = data.get("provider")
         if isinstance(provider, str) and provider:
             self.providers[provider] = self.providers.get(provider, 0) + 1
+        row = self.by_provider.setdefault(
+            provider if isinstance(provider, str) and provider else "(none)",
+            {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "cost": 0.0},
+        )
+        row["calls"] += 1
+        row["prompt_tokens"] += prompt
+        row["completion_tokens"] += completion
+        row["cost"] += cost
         return Reply(
             content,
             usage,
@@ -326,6 +337,18 @@ class ChatClient:
             provider if isinstance(provider, str) else None,
             round(seconds, 3),
         )
+
+
+def _provider_report(row: dict[str, float]) -> dict[str, Any]:
+    """One provider's totals, with its blended price: cost per million tokens, prompt and completion."""
+    tokens = int(row["prompt_tokens"] + row["completion_tokens"])
+    return {
+        "calls": int(row["calls"]),
+        "prompt_tokens": int(row["prompt_tokens"]),
+        "completion_tokens": int(row["completion_tokens"]),
+        "cost_usd": round(row["cost"], 6),
+        "usd_per_million_tokens": round(row["cost"] / tokens * 1_000_000, 4) if tokens else None,
+    }
 
 
 def _usable_counts(usage: Any) -> tuple[int, int] | None:
