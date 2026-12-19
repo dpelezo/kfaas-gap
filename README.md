@@ -23,6 +23,7 @@ Work in progress: the first milestone proves the method on EnterpriseRAG-Bench.
 - [T1 on tuning](bench/results/t1-tuning.md): the detector named the true cause for 52 of 67 (78%; 95% CI 66% to 86%) with Claude Haiku 5.5 as its checker, though many of its right verdicts rest on evidence that doesn't hold the answer; rerankers measured.
 - [5 extra title-and-path files on tuning](bench/results/extra-fields-tuning.md): 84/147 correct (57%; 95% CI 49% to 65%) against the baseline's 80/147 (54%; 46% to 62%); 10 gained, 6 lost, McNemar p = 0.454, so within run-to-run variation. 17 questions were shown more gold and none fewer, but model failures rose from 7 to 14, none of them with a reply cut at the token limit.
 - [HyDE on tuning](bench/results/hyde-tuning.md): PASS at its bar, every gold document in the pool for 112 of 141 (79%; 95% CI 72% to 85%) against 107 (76%; 68% to 82%); a deeper keyword + vector pool without HyDE reaches 111. Retrieval only.
+- [Reflection step on tuning](bench/results/reflect-tuning.md): MISS, 87/147 correct (59%; 95% CI 51% to 67%) against a bar of 88 set before the run (#60). Against the baseline, 8 gained and 1 lost (McNemar p = 0.039, not the preregistered measure). It wrote a query for only 61 of 150 questions and showed more gold for 4.
 
 ## Benchmark data
 
