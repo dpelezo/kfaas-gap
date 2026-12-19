@@ -114,6 +114,8 @@ class ChatClient:
     calls: int = field(default=0, init=False)
     cost: float = field(default=0.0, init=False)
     providers: dict[str, int] = field(default_factory=dict, init=False)
+    # per provider: calls, prompt and completion tokens, cost ("(none)" when the reply names none)
+    by_provider: dict[str, dict[str, float]] = field(default_factory=dict, init=False)
     _recorded: dict[str, dict[str, Any]] = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -195,6 +197,7 @@ class ChatClient:
             "unconfirmed_tokens": self.unconfirmed_tokens,
             "cost_usd": round(self.cost, 6),
             "providers": dict(self.providers),
+            "by_provider": {name: _provider_report(row) for name, row in sorted(self.by_provider.items())},
         }
 
     def chat(self, messages: list[dict[str, str]], max_tokens: int = 800, temperature: float = 0.0) -> Reply:
@@ -251,6 +254,19 @@ class ChatClient:
             raise LLMError(f"model call failed with HTTP {status}: {_error_text(raw, self.api_key)}")
         raise AssertionError("unreachable")
 
+    def _count_provider(self, data: Any, prompt: int, completion: int, cost: float = 0.0) -> None:
+        """Add a counted call to its provider's row, wherever the totals count it, so the rows
+        always add up to the totals."""
+        provider = data.get("provider") if isinstance(data, dict) else None
+        row = self.by_provider.setdefault(
+            provider if isinstance(provider, str) and provider else "(none)",
+            {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "cost": 0.0},
+        )
+        row["calls"] += 1
+        row["prompt_tokens"] += prompt
+        row["completion_tokens"] += completion
+        row["cost"] += cost
+
     def _read(self, data: dict[str, Any], seconds: float) -> Reply:
         try:
             return self._read_checked(data, seconds)
@@ -263,6 +279,7 @@ class ChatClient:
                 self.calls += 1
                 self.prompt_tokens += counts[0]
                 self.completion_tokens += counts[1]
+                self._count_provider(data, *counts)
             raise
 
     def _read_checked(self, data: dict[str, Any], seconds: float) -> Reply:
@@ -308,6 +325,7 @@ class ChatClient:
             if self.budget is not None:
                 # tokens were spent and can't be counted: stop for good rather than keep spending
                 self.calls += 1
+                self._count_provider(data, 0, 0)  # a call, with no tokens it could count
                 self.unenforceable = f"{problem}, so the token budget can't be enforced"
                 raise BudgetUnenforceableError(self.unenforceable)
             if problem != "the endpoint returned no token counts":
@@ -319,6 +337,7 @@ class ChatClient:
         provider = data.get("provider")
         if isinstance(provider, str) and provider:
             self.providers[provider] = self.providers.get(provider, 0) + 1
+        self._count_provider(data, prompt, completion, cost)
         return Reply(
             content,
             usage,
@@ -326,6 +345,18 @@ class ChatClient:
             provider if isinstance(provider, str) else None,
             round(seconds, 3),
         )
+
+
+def _provider_report(row: dict[str, float]) -> dict[str, Any]:
+    """One provider's totals, with its blended price: cost per million tokens, prompt and completion."""
+    tokens = int(row["prompt_tokens"] + row["completion_tokens"])
+    return {
+        "calls": int(row["calls"]),
+        "prompt_tokens": int(row["prompt_tokens"]),
+        "completion_tokens": int(row["completion_tokens"]),
+        "cost_usd": round(row["cost"], 6),
+        "usd_per_million_tokens": round(row["cost"] / tokens * 1_000_000, 4) if tokens else None,
+    }
 
 
 def _usable_counts(usage: Any) -> tuple[int, int] | None:
