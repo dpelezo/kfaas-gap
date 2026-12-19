@@ -1,0 +1,406 @@
+{
+ "issue": 60,
+ "result": "MISS (bar: at least 88/147 correct)",
+ "agent_run": "50425854668",
+ "agent_commit": "b68dc5d",
+ "evaluate_run": "50427666306",
+ "compare_runs": {
+  "vs_baseline": "50428977550",
+  "vs_extra_fields": "50429099811"
+ },
+ "settings": {
+  "split": "tuning",
+  "limit": 150,
+  "top_k": 10,
+  "reflect": true,
+  "reflect_extra": 5,
+  "max_doc_words": 1500,
+  "max_answer_tokens": 800,
+  "model": "deepseek/deepseek-v4.1-flash",
+  "judge": "anthropic/claude-haiku-5.5",
+  "token_budget": 12000000
+ },
+ "agent": {
+  "answered_this_run": 150,
+  "errors_this_run": 0,
+  "complete": true,
+  "replies_this_run": {
+   "finish_reasons": {
+    "length": 6,
+    "stop": 144
+   },
+   "problems": {
+    "reply stopped at the token limit": 6,
+    "reply was not the requested JSON": 6
+   },
+   "empty_answers": 0,
+   "empty_answers_by_finish_reason": {},
+   "reasoning_tokens": 0,
+   "reasoning_tokens_in_empty_answers": 0
+  },
+  "reflect_this_run": {
+   "queries": 61,
+   "empty_queries": 89,
+   "not_json": 0,
+   "documents_added": 305,
+   "queries_adding_nothing": 0
+  },
+  "usage": {
+   "model": "deepseek/deepseek-v4.1-flash",
+   "calls": 361,
+   "prompt_tokens": 6114758,
+   "completion_tokens": 45645,
+   "budget": 12000000,
+   "budget_unenforceable": null,
+   "unconfirmed_tokens": 0,
+   "cost_usd": 0.547802,
+   "providers": {
+    "River": 112,
+    "CoreWeave": 56,
+    "Cohere": 12,
+    "Relace": 117,
+    "Wafer": 13,
+    "DeepInfra": 18,
+    "InferenceNet": 8,
+    "Alibaba": 6,
+    "Makora": 2,
+    "DigitalOcean": 16,
+    "Fireworks": 1
+   }
+  }
+ },
+ "judge": {
+  "calls": 925,
+  "ok": 925,
+  "input_tokens": 764658,
+  "output_tokens": 115170,
+  "cost_usd": 0.134051
+ },
+ "causes": {
+  "split": "tuning",
+  "scored": 147,
+  "correct": 87,
+  "failed_by_cause": {
+   "retrieval": 55,
+   "model": 5
+  },
+  "t2": {
+   "overall": {
+    "retrieval": 55,
+    "failed_answerable": 60,
+    "share": 0.9167,
+    "ci95": [
+     0.8193,
+     0.9639
+    ],
+    "text": "55/60 (92%; 95% CI 82% to 96%)"
+   },
+   "by_type": {
+    "basic": {
+     "retrieval": 20,
+     "failed_answerable": 22,
+     "share": 0.9091,
+     "ci95": [
+      0.7219,
+      0.9747
+     ],
+     "text": "20/22 (91%; 95% CI 72% to 97%)"
+    },
+    "completeness": {
+     "retrieval": 2,
+     "failed_answerable": 2,
+     "share": 1.0,
+     "ci95": [
+      0.3424,
+      1.0
+     ],
+     "text": "2/2 (100%; 95% CI 34% to 100%)"
+    },
+    "conflicting_info": {
+     "retrieval": 1,
+     "failed_answerable": 1,
+     "share": 1.0,
+     "ci95": [
+      0.2065,
+      1.0
+     ],
+     "text": "1/1 (100%; 95% CI 21% to 100%)"
+    },
+    "constrained": {
+     "retrieval": 2,
+     "failed_answerable": 2,
+     "share": 1.0,
+     "ci95": [
+      0.3424,
+      1.0
+     ],
+     "text": "2/2 (100%; 95% CI 34% to 100%)"
+    },
+    "intra_document_reasoning": {
+     "retrieval": 0,
+     "failed_answerable": 0,
+     "share": null
+    },
+    "miscellaneous": {
+     "retrieval": 1,
+     "failed_answerable": 1,
+     "share": 1.0,
+     "ci95": [
+      0.2065,
+      1.0
+     ],
+     "text": "1/1 (100%; 95% CI 21% to 100%)"
+    },
+    "project_related": {
+     "retrieval": 7,
+     "failed_answerable": 7,
+     "share": 1.0,
+     "ci95": [
+      0.6457,
+      1.0
+     ],
+     "text": "7/7 (100%; 95% CI 65% to 100%)"
+    },
+    "semantic": {
+     "retrieval": 22,
+     "failed_answerable": 25,
+     "share": 0.88,
+     "ci95": [
+      0.7004,
+      0.9583
+     ],
+     "text": "22/25 (88%; 95% CI 70% to 96%)"
+    }
+   },
+   "prediction": "more than half",
+   "prediction_held": true
+  }
+ },
+ "compare_with_baseline": {
+  "split": "tuning",
+  "before_agent_run": "49186609528",
+  "after_agent_run": "50425854668",
+  "judge": [
+   "anthropic/claude-haiku-5.5"
+  ],
+  "questions": 147,
+  "before_correct": "80/147 (54%; 95% CI 46% to 62%)",
+  "after_correct": "87/147 (59%; 95% CI 51% to 67%)",
+  "right_in_both": 79,
+  "wrong_in_both": 59,
+  "gained": 8,
+  "lost": 1,
+  "mcnemar_exact_p": 0.0391,
+  "moves": {
+   "correct -> retrieval": 1,
+   "model -> correct": 3,
+   "retrieval -> correct": 5,
+   "retrieval -> model": 1
+  },
+  "by_type": {
+   "basic": {
+    "questions": 52,
+    "gained": 1,
+    "lost": 0
+   },
+   "completeness": {
+    "questions": 6,
+    "gained": 1,
+    "lost": 0
+   },
+   "conflicting_info": {
+    "questions": 6,
+    "gained": 0,
+    "lost": 1
+   },
+   "constrained": {
+    "questions": 9,
+    "gained": 1,
+    "lost": 0
+   },
+   "info_not_found": {
+    "questions": 6,
+    "gained": 0,
+    "lost": 0
+   },
+   "intra_document_reasoning": {
+    "questions": 12,
+    "gained": 0,
+    "lost": 0
+   },
+   "miscellaneous": {
+    "questions": 6,
+    "gained": 1,
+    "lost": 0
+   },
+   "project_related": {
+    "questions": 12,
+    "gained": 3,
+    "lost": 0
+   },
+   "semantic": {
+    "questions": 38,
+    "gained": 1,
+    "lost": 0
+   }
+  },
+  "shown_more_gold": 4,
+  "shown_fewer_gold": 0,
+  "ids": {
+   "gained": [
+    "q_00e634cb2833",
+    "q_48f66090ab72",
+    "q_5bb75ebb4b50",
+    "q_6014700807c9",
+    "q_a7aebf992880",
+    "q_cbcd68c055da",
+    "q_d6b1ecafa060",
+    "q_e484e441a36c"
+   ],
+   "lost": [
+    "q_217006013b06"
+   ],
+   "new_model_failures": [
+    "q_ddf1151c118b"
+   ]
+  },
+  "token_limit": {
+   "traces_not_compared": {
+    "before": 3,
+    "after": 3
+   },
+   "cut_before": "2/147",
+   "cut_after": "6/147",
+   "cut_after_among_lost": "0/1",
+   "cut_after_among_gained": "0/8",
+   "cut_after_among_model_failures": "0/5",
+   "cut_after_among_new_model_failures": "0/1",
+   "cut_before_among_model_failures_before": "0/7",
+   "ids_cut_after": [
+    "q_62d8ee14e9da",
+    "q_7e40293ce98f",
+    "q_80ede746cdbf",
+    "q_a384f52cd1bf",
+    "q_b4aa1aada60e",
+    "q_d425c7699856"
+   ]
+  }
+ },
+ "compare_with_extra_fields": {
+  "split": "tuning",
+  "before_agent_run": "49574540821",
+  "after_agent_run": "50425854668",
+  "judge": [
+   "anthropic/claude-haiku-5.5"
+  ],
+  "questions": 147,
+  "before_correct": "84/147 (57%; 95% CI 49% to 65%)",
+  "after_correct": "87/147 (59%; 95% CI 51% to 67%)",
+  "right_in_both": 78,
+  "wrong_in_both": 54,
+  "gained": 9,
+  "lost": 6,
+  "mcnemar_exact_p": 0.607,
+  "moves": {
+   "correct -> retrieval": 6,
+   "model -> correct": 7,
+   "model -> retrieval": 3,
+   "retrieval -> correct": 2,
+   "retrieval -> model": 1
+  },
+  "by_type": {
+   "basic": {
+    "questions": 52,
+    "gained": 4,
+    "lost": 2
+   },
+   "completeness": {
+    "questions": 6,
+    "gained": 0,
+    "lost": 0
+   },
+   "conflicting_info": {
+    "questions": 6,
+    "gained": 1,
+    "lost": 1
+   },
+   "constrained": {
+    "questions": 9,
+    "gained": 0,
+    "lost": 1
+   },
+   "info_not_found": {
+    "questions": 6,
+    "gained": 0,
+    "lost": 0
+   },
+   "intra_document_reasoning": {
+    "questions": 12,
+    "gained": 0,
+    "lost": 0
+   },
+   "miscellaneous": {
+    "questions": 6,
+    "gained": 0,
+    "lost": 1
+   },
+   "project_related": {
+    "questions": 12,
+    "gained": 1,
+    "lost": 1
+   },
+   "semantic": {
+    "questions": 38,
+    "gained": 3,
+    "lost": 0
+   }
+  },
+  "shown_more_gold": 3,
+  "shown_fewer_gold": 16,
+  "ids": {
+   "gained": [
+    "q_48f66090ab72",
+    "q_556712c877c7",
+    "q_55de19b9250e",
+    "q_576276d0bdb0",
+    "q_803dd26bdd30",
+    "q_8940921260e8",
+    "q_a7aebf992880",
+    "q_c5ba2f363b7b",
+    "q_cbcd68c055da"
+   ],
+   "lost": [
+    "q_217006013b06",
+    "q_4eafd5eba065",
+    "q_62d8ee14e9da",
+    "q_85d16240f985",
+    "q_9ca576c7e773",
+    "q_9ff6b4b1395b"
+   ],
+   "new_model_failures": [
+    "q_ddf1151c118b"
+   ]
+  },
+  "token_limit": {
+   "traces_not_compared": {
+    "before": 3,
+    "after": 3
+   },
+   "cut_before": "11/147",
+   "cut_after": "6/147",
+   "cut_after_among_lost": "1/6",
+   "cut_after_among_gained": "0/9",
+   "cut_after_among_model_failures": "0/5",
+   "cut_after_among_new_model_failures": "0/1",
+   "cut_before_among_model_failures_before": "0/14",
+   "ids_cut_after": [
+    "q_62d8ee14e9da",
+    "q_7e40293ce98f",
+    "q_80ede746cdbf",
+    "q_a384f52cd1bf",
+    "q_b4aa1aada60e",
+    "q_d425c7699856"
+   ]
+  }
+ }
+}
