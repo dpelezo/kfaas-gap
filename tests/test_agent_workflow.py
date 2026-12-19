@@ -252,3 +252,89 @@ def test_reflect_is_off_by_default_and_reaches_the_agent_only_when_true():
     run_step = agent[agent.index("- name: Run the agent on the split's questions") :]
     assert 'if [ "$REFLECT" = "true" ]; then extra+=(--reflect); fi' in run_step
     assert '"${extra[@]}"' in run_step
+
+
+# ---- Knowledge Units (fix condition 1, kfaas #10) ----
+
+
+@pytest.mark.parametrize(
+    ("split", "confirm", "limit", "budget", "extra", "reflect", "units", "error"),
+    [
+        ("tuning", "", "150", "4950000", "0", "false", "123", None),
+        ("tuning", "", "150", "4949999", "0", "false", "123", "too small for 150 questions with units"),
+        ("tuning", "", "150", "4950000", "0", "false", "", None),
+        ("tuning", "", "150", "4950000", "0", "false", "12a", "must be a run number"),
+        ("tuning", "", "150", "12000000", "2", "false", "123", "separate conditions"),
+        ("tuning", "", "150", "12000000", "0", "true", "123", "separate conditions"),
+        ("held_out", "held-out once", "350", "12000000", "0", "false", "123", "tuning only"),
+    ],
+)
+def test_units_are_checked_tuning_only_and_a_condition_of_their_own(
+    split, confirm, limit, budget, extra, reflect, units, error
+):
+    env = {
+        "LIMIT": limit,
+        "BUDGET": budget,
+        "SPLIT": split,
+        "CONFIRM": confirm,
+        "EXTRA_FIELDS": extra,
+        "REFLECT": reflect,
+        "UNITS_RUN": units,
+    }
+    result = _run(_script("questions", "Check inputs"), env)
+    assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr
+
+
+def test_units_reach_the_agent_only_from_a_fix_units_run_and_never_in_the_clear():
+    agent = jobs()["agent"]
+    assert "UNITS_RUN: ${{ inputs.units_run_id }}" in agent
+    assert 'run.get("path") != ".github/workflows/fix-units.yml"' in agent
+    run_step = agent[agent.index("- name: Run the agent on the split's questions") :]
+    assert 'if [ -n "$UNITS_RUN" ]; then extra+=(--units units/serve.jsonl); fi' in run_step
+    # the prompts are withheld from the public traces, and the detail is encrypted before upload
+    withhold = agent[agent.index("- name: Withhold the prompts and encrypt the detail") :]
+    assert withhold.index("bench.system.redact_traces") < withhold.index("openssl enc -aes-256-cbc")
+    assert "rm -rf detail units fix" in withhold
+    assert withhold.index("rm -rf detail units fix") < withhold.index("name: agent-run")
+    # the secret is only in the steps that use it
+    assert agent.count("RESULTS_PASSPHRASE: ${{ secrets.RESULTS_PASSPHRASE }}") == 2
+    # redaction runs with the project importable, and fails closed
+    assert "uv run python -m bench.system.redact_traces" in withhold
+    assert "python3 -I -m bench.system.redact_traces" not in agent
+    assert "trap 'withhold' ERR" in withhold
+    guard = agent[agent.index("- name: Keep unredacted traces out of the public artifact") :]
+    assert "test -f run/REDACTED || { rm -f run/traces.jsonl run/errors.jsonl" in guard
+    assert guard.index("rm -f run/traces.jsonl") < guard.index("name: agent-run")
+
+
+def test_a_failed_redaction_leaves_no_trace_file_for_the_public_upload(tmp_path):
+    agent = jobs()["agent"]
+    step = agent[agent.index("- name: Withhold the prompts and encrypt the detail") :]
+    script = textwrap.dedent(step.split("run: |\n", 1)[1].split("\n      - ", 1)[0])
+    script = script.split("touch run/REDACTED", 1)[0] + "touch run/REDACTED\n"
+    guard = agent[agent.index("- name: Keep unredacted traces out of the public artifact") :]
+    guard_script = textwrap.dedent(guard.split("run: |\n", 1)[1].split("\n      - ", 1)[0])
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "traces.jsonl").write_text('{"secret": "unit text"}\n')
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "uv").write_text("#!/bin/sh\nexit 1\n")  # the redactor fails
+    (fake / "uv").chmod(0o755)
+    env = {"PATH": f"{fake}:/usr/bin:/bin"}
+    first = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert first.returncode != 0
+    assert not (run / "traces.jsonl").exists()
+    subprocess.run(["bash", "-c", guard_script], cwd=tmp_path, env=env, check=True, capture_output=True)
+    assert not (run / "traces.jsonl").exists()
+
+
+def test_the_guard_withholds_traces_when_the_redaction_step_never_ran(tmp_path):
+    agent = jobs()["agent"]
+    guard = agent[agent.index("- name: Keep unredacted traces out of the public artifact") :]
+    guard_script = textwrap.dedent(guard.split("run: |\n", 1)[1].split("\n      - ", 1)[0])
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "traces.jsonl").write_text('{"secret": "unit text"}\n')
+    subprocess.run(["bash", "-c", guard_script], cwd=tmp_path, check=True, capture_output=True)
+    assert not (run / "traces.jsonl").exists()

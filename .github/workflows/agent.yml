@@ -26,6 +26,15 @@ name: agent
 # under 2 characters per token (English runs about 4).
 #
 # Anyone with write access can dispatch this workflow; in this repo that is the owner only.
+#
+# With units_run_id (fix condition 1, kfaas #10; tuning only), the agent also serves Knowledge Units
+# from that fix-units run, decrypted with RESULTS_PASSPHRASE. Its prompts then show unit text, so
+# the public agent-run artifact gets the traces with every prompt withheld
+# (bench/system/redact_traces.py), and the full traces with the units go encrypted into fix-detail.
+# If redaction fails, the traces are left out of the public artifact altogether. Answers stay
+# public: the scorer side needs them, as for every run. The encryption keeps the units and the
+# prompts that show them private, not the agent's answers, which can repeat words of a unit as
+# they can of any document.
 
 on:
   workflow_dispatch:
@@ -50,6 +59,9 @@ on:
       reflect:
         description: "true: reflect on the draft and search once more (issue #60; tuning only, extra_fields 0). Default false"
         default: "false"
+      units_run_id:
+        description: "Run of the fix-units workflow whose units the agent serves (kfaas #10; tuning only, extra_fields 0, reflect false). Empty: none"
+        default: ""
 
 permissions:
   contents: read
@@ -75,6 +87,7 @@ jobs:
       CONFIRM: ${{ inputs.confirm }}
       EXTRA_FIELDS: ${{ inputs.extra_fields }}
       REFLECT: ${{ inputs.reflect }}
+      UNITS_RUN: ${{ inputs.units_run_id }}
     steps:
       - name: Check inputs
         run: |
@@ -118,6 +131,16 @@ jobs:
               raise SystemExit("a held_out run uses the condition bench/plan.md fixes: reflect false")
           if reflect == "true" and extra != "0":
               raise SystemExit("reflect and extra_fields are separate conditions: set extra_fields 0")
+          units = os.environ.get("UNITS_RUN", "")
+          if units and not units.isdigit():
+              raise SystemExit(f"units_run_id must be a run number or empty, got {units!r}")
+          if units and split != "tuning":
+              raise SystemExit("units are unreviewed drafts: tuning only")
+          if units and (extra != "0" or reflect == "true"):
+              raise SystemExit("units, reflect and extra_fields are separate conditions: use one")
+          # five units of at most 400 characters of statement and 40 words of quote: allow 3,000 more
+          if units and int(budget) < 33_000 * int(limit):
+              raise SystemExit(f"token_budget {budget} is too small for {limit} questions with units: allow at least 33,000 per question")
           # a draft, a reflection over the same documents, and a final answer over up to 5 more files
           if reflect == "true" and int(budget) < 70_000 * int(limit):
               raise SystemExit(
@@ -170,6 +193,7 @@ jobs:
       SPLIT: ${{ inputs.split }}
       EXTRA_FIELDS: ${{ inputs.extra_fields }}
       REFLECT: ${{ inputs.reflect }}
+      UNITS_RUN: ${{ inputs.units_run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -213,6 +237,40 @@ jobs:
         with:
           name: public-questions
           path: system
+      - name: Check the units run is a successful fix-units run (only with units_run_id)
+        if: inputs.units_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, urllib.request
+          url = f"https://api.github.com/repos/{os.environ['REPO']}/actions/runs/{os.environ['UNITS_RUN']}"
+          request = urllib.request.Request(url, headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}"})
+          with urllib.request.urlopen(request, timeout=60) as r:
+              run = json.load(r)
+          if run.get("path") != ".github/workflows/fix-units.yml" or run.get("conclusion") != "success":
+              raise SystemExit(f"run {os.environ['UNITS_RUN']} is {run.get('path')} ({run.get('conclusion')}), not a successful fix-units.yml run")
+          print("fix-units.yml", os.environ["UNITS_RUN"], "on", run["head_sha"][:12])
+          EOF
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.units_run_id != ''
+        with:
+          name: fix-units
+          path: fix
+          run-id: ${{ inputs.units_run_id }}
+          github-token: ${{ github.token }}
+      - name: Decrypt the units (only with units_run_id)
+        if: inputs.units_run_id != ''
+        env:
+          RESULTS_PASSPHRASE: ${{ secrets.RESULTS_PASSPHRASE }}
+        run: |
+          test "${#RESULTS_PASSPHRASE}" -ge 20 || { echo "set the RESULTS_PASSPHRASE secret (at least 20 characters)"; exit 1; }
+          mkdir -p units
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:RESULTS_PASSPHRASE -in fix/fix-units.enc \
+            | tar -xzf - -C units
+          test -s units/serve.jsonl || { echo "the fix-units run has no serve.jsonl"; exit 1; }
+          echo "$(wc -l < units/serve.jsonl) units to serve"
       - name: Run the agent on the split's questions
         env:
           LLM_MODEL: ${{ vars.LLM_MODEL }}
@@ -224,6 +282,7 @@ jobs:
           extra=()
           if [ "$EXTRA_FIELDS" != "0" ]; then extra=(--extra-fields "$EXTRA_FIELDS" --field-index data/fields.sqlite); fi
           if [ "$REFLECT" = "true" ]; then extra+=(--reflect); fi
+          if [ -n "$UNITS_RUN" ]; then extra+=(--units units/serve.jsonl); fi
           uv run python -m bench.system.baseline_agent system/public_questions.jsonl data/keyword.sqlite run \
             --split "$SPLIT" --limit "$LIMIT" "${extra[@]}"
       - name: Print the run summary
@@ -237,6 +296,42 @@ jobs:
           cat run/run.json || true
           echo  # the file may not end with a newline
           echo "=== END"
+      - name: Withhold the prompts and encrypt the detail (only with units_run_id)
+        if: always() && inputs.units_run_id != ''
+        env:
+          RESULTS_PASSPHRASE: ${{ secrets.RESULTS_PASSPHRASE }}
+        run: |
+          # fail closed: if any redaction fails, neither trace file stays for the public upload
+          withhold() { rm -f run/traces.jsonl run/errors.jsonl run/*.redacted; }
+          trap 'withhold' ERR
+          set -e
+          mkdir -p detail/run
+          for f in traces.jsonl errors.jsonl; do
+            if [ -f "run/$f" ]; then
+              cp "run/$f" "detail/run/$f"
+              uv run python -m bench.system.redact_traces "run/$f" "run/$f.redacted"
+              mv "run/$f.redacted" "run/$f"
+            fi
+          done
+          touch run/REDACTED
+          cp -r units detail/units 2>/dev/null || true
+          tar -C detail -czf - . | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt \
+            -pass env:RESULTS_PASSPHRASE -out fix-detail.enc
+          rm -rf detail units fix
+          sha256sum fix-detail.enc
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && inputs.units_run_id != ''
+        with:
+          name: fix-detail
+          path: fix-detail.enc
+          retention-days: 90
+          if-no-files-found: warn
+      - name: Keep unredacted traces out of the public artifact (only with units_run_id)
+        if: always() && inputs.units_run_id != ''
+        run: |
+          # the redaction step leaves a marker only when every trace file was redacted
+          test -f run/REDACTED || { rm -f run/traces.jsonl run/errors.jsonl; echo "traces withheld: not redacted"; }
+          rm -f run/REDACTED
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
