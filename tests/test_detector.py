@@ -484,3 +484,26 @@ def test_literal_json_escapes_in_a_document_match_a_quote_without_them():
     assert quote_found('To: Emily Jones Subject: "Q3 plan"', text)
     assert quote_found(r"To: Emily Jones\nSubject:", text)  # a quote that keeps them still matches
     assert not quote_found("To: Emily Jones Subject: Q4 plan", text)
+
+
+def test_a_quote_must_start_and_end_on_whole_words():
+    from kfaas_gaps.detector import quote_found
+
+    text = "xalpha beta gamma deltax epsilon zeta eta theta."
+    assert not quote_found("alpha beta gamma deltax", text)  # starts inside "xalpha"
+    assert not quote_found("beta gamma delta", text + " iota")  # too short anyway
+    assert not quote_found("gamma deltax epsilon ze", text)  # ends inside "zeta"
+    assert quote_found("gamma deltax epsilon zeta", text)
+    assert quote_found("epsilon zeta eta theta.", text)  # punctuation at the end is fine
+    assert quote_found("epsilon zeta eta theta", text)
+
+
+def test_quotes_are_checked_against_the_text_shown_with_no_second_fetch():
+    fetched = []
+
+    def counting_fetch(doc_id, path):
+        fetched.append(doc_id)
+        return fetch_facts(doc_id, path)
+
+    diagnose("q?", RETRIEVED, search, counting_fetch, QuoteChat(needed=["d3"]), complete_k=0, quotes=True)
+    assert sorted(fetched) == sorted(h.doc_id for h in RETRIEVED)  # each shown file read once

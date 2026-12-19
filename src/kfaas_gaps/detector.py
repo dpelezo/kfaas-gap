@@ -194,13 +194,19 @@ def _shown(h: Hit, fetch: Fetch, words_for: Callable[[Hit], int]) -> tuple[str, 
     return " ".join(words[:limit]), len(words) > limit
 
 
-def _documents_block(hits: list[Hit], fetch: Fetch, words_for: Callable[[Hit], int]) -> str:
+def _documents_block(
+    hits: list[Hit], fetch: Fetch, words_for: Callable[[Hit], int]
+) -> tuple[str, dict[str, list[str]]]:
+    """The documents as the checker sees them, and each document ID's shown texts (one per file),
+    so quotes are checked against exactly what was shown, with no second fetch."""
     blocks = []
+    shown: dict[str, list[str]] = {}
     for h in hits:
         text, cut = _shown(h, fetch, words_for)
+        shown.setdefault(h.doc_id, []).append(text)
         note = f" (cut to its first {words_for(h)} words)" if cut else ""
         blocks.append(f"[document] id={h.doc_id} source={h.source} date={h.date or 'unknown'}{note}\n" + text)
-    return "\n\n".join(blocks)
+    return "\n\n".join(blocks), shown
 
 
 def _normal(text: str) -> str:
@@ -212,21 +218,20 @@ def quote_found(quote: str, text: str) -> bool:
     """Whether a quote, of at least MIN_QUOTE_WORDS words, is in the text as one passage
     (whitespace, case and curly quotes ignored; quote marks around the whole quote allowed)."""
     q = _normal(quote).strip("\"' ")
-    return len(q.split()) >= MIN_QUOTE_WORDS and q in _normal(text)
+    if len(q.split()) < MIN_QUOTE_WORDS:
+        return False
+    # whole words at both ends: "alpha" doesn't match inside "xalpha"
+    return re.search(rf"(?<!\w){re.escape(q)}(?!\w)", _normal(text)) is not None
 
 
-def _quoted_ids(
-    value: Any, hits: list[Hit], fetch: Fetch, words_for: Callable[[Hit], int]
-) -> tuple[list[str], list[str], bool]:
+def _quoted_ids(value: Any, texts: dict[str, list[str]]) -> tuple[list[str], list[str], bool]:
     """(verified, unverified, odd) from a list of {"document_id", "quote"}: a citation counts only
-    when its quote is in a shown file of that document. odd: anything that isn't such an item."""
+    when its quote is in a shown file of that document (`texts`, from _documents_block). odd:
+    anything that isn't such an item."""
     if value is None:
         return [], [], False
     if not isinstance(value, list):
         return [], [], True
-    texts: dict[str, list[str]] = {}
-    for h in hits:
-        texts.setdefault(h.doc_id, []).append(_shown(h, fetch, words_for)[0])
     verified: list[str] = []
     unverified: list[str] = []
     odd = False
@@ -266,7 +271,7 @@ def check_batch(
     "yes" without a cited document from the batch, counts as "no" and is reported, so a bad reply
     can't invent evidence. With quotes, a citation counts only if its quote is in the document."""
     ids = [h.doc_id for h in hits]
-    block = _documents_block(hits, fetch, words_for)
+    block, texts = _documents_block(hits, fetch, words_for)
     messages = [
         {"role": "system", "content": CHECK_QUOTES_PROMPT if quotes else CHECK_PROMPT},
         {"role": "user", "content": f"Question: {question}\n\nDocuments:\n\n{block}"},
@@ -279,7 +284,7 @@ def check_batch(
         return Check(stage, ids, False, [], []), problems
     unverified: list[str] = []
     if quotes:
-        evidence, unverified, odd = _quoted_ids(data.get("evidence"), hits, fetch, words_for)
+        evidence, unverified, odd = _quoted_ids(data.get("evidence"), texts)
     else:
         evidence, odd = _ids(data.get("document_ids"), ids)
     partial, odd_partial = _ids(data.get("partial_ids"), ids)
@@ -310,13 +315,13 @@ def check_complete(
     documents count; an unparseable reply counts as none and is reported. With quotes, a named
     document counts only if its quote is in it."""
     ids = [h.doc_id for h in hits]
+    new_block, texts = _documents_block(hits, fetch, words_for)
     messages = [
         {"role": "system", "content": COMPLETE_QUOTES_PROMPT if quotes else COMPLETE_PROMPT},
         {
             "role": "user",
             "content": f"Question: {question}\n\nContext documents:\n\n"
-            f"{_documents_block(context, fetch, words_for)}\n\nNew documents:\n\n"
-            f"{_documents_block(hits, fetch, words_for)}",
+            f"{_documents_block(context, fetch, words_for)[0]}\n\nNew documents:\n\n{new_block}",
         },
     ]
     reply = client.chat(messages, max_tokens=QUOTE_CHECK_TOKENS if quotes else CHECK_TOKENS)
@@ -325,7 +330,7 @@ def check_complete(
         return Check("complete", ids, False, [], []), ["complete check reply was not the requested JSON"]
     unverified: list[str] = []
     if quotes:
-        added, unverified, odd = _quoted_ids(data["adds_needed_facts"], hits, fetch, words_for)
+        added, unverified, odd = _quoted_ids(data["adds_needed_facts"], texts)
     else:
         added, odd = _ids(data["adds_needed_facts"], ids)
     problems = ["complete check named ids it wasn't shown as new, or not as a list"] if odd else []
