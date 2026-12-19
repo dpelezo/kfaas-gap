@@ -254,6 +254,19 @@ class ChatClient:
             raise LLMError(f"model call failed with HTTP {status}: {_error_text(raw, self.api_key)}")
         raise AssertionError("unreachable")
 
+    def _count_provider(self, data: Any, prompt: int, completion: int, cost: float = 0.0) -> None:
+        """Add a counted call to its provider's row, wherever the totals count it, so the rows
+        always add up to the totals."""
+        provider = data.get("provider") if isinstance(data, dict) else None
+        row = self.by_provider.setdefault(
+            provider if isinstance(provider, str) and provider else "(none)",
+            {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "cost": 0.0},
+        )
+        row["calls"] += 1
+        row["prompt_tokens"] += prompt
+        row["completion_tokens"] += completion
+        row["cost"] += cost
+
     def _read(self, data: dict[str, Any], seconds: float) -> Reply:
         try:
             return self._read_checked(data, seconds)
@@ -266,6 +279,7 @@ class ChatClient:
                 self.calls += 1
                 self.prompt_tokens += counts[0]
                 self.completion_tokens += counts[1]
+                self._count_provider(data, *counts)
             raise
 
     def _read_checked(self, data: dict[str, Any], seconds: float) -> Reply:
@@ -311,6 +325,7 @@ class ChatClient:
             if self.budget is not None:
                 # tokens were spent and can't be counted: stop for good rather than keep spending
                 self.calls += 1
+                self._count_provider(data, 0, 0)  # a call, with no tokens it could count
                 self.unenforceable = f"{problem}, so the token budget can't be enforced"
                 raise BudgetUnenforceableError(self.unenforceable)
             if problem != "the endpoint returned no token counts":
@@ -322,14 +337,7 @@ class ChatClient:
         provider = data.get("provider")
         if isinstance(provider, str) and provider:
             self.providers[provider] = self.providers.get(provider, 0) + 1
-        row = self.by_provider.setdefault(
-            provider if isinstance(provider, str) and provider else "(none)",
-            {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "cost": 0.0},
-        )
-        row["calls"] += 1
-        row["prompt_tokens"] += prompt
-        row["completion_tokens"] += completion
-        row["cost"] += cost
+        self._count_provider(data, prompt, completion, cost)
         return Reply(
             content,
             usage,

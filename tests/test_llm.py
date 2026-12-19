@@ -322,6 +322,52 @@ def test_cost_and_tokens_are_split_by_provider_with_a_blended_price():
     assert report["providers"] == {"Cheap": 2, "Dear": 1}  # unchanged: named providers only
 
 
+def _reconciles(report):
+    rows = report["by_provider"].values()
+    assert sum(r["calls"] for r in rows) == report["calls"]
+    assert sum(r["prompt_tokens"] for r in rows) == report["prompt_tokens"]
+    assert sum(r["completion_tokens"] for r in rows) == report["completion_tokens"]
+    assert round(sum(r["cost_usd"] for r in rows), 6) == report["cost_usd"]
+
+
+def test_a_rejected_reply_with_usage_is_counted_for_its_provider_like_the_totals():
+    bad = json.dumps(
+        {
+            "choices": [{"message": {"content": "x"}, "finish_reason": "error"}],
+            "usage": {"prompt_tokens": 40, "completion_tokens": 2},
+            "provider": "Flaky",
+        }
+    ).encode()
+    c = _client(FakeTransport((200, bad), (200, _reply(provider="Flaky"))), retries=0)
+    with pytest.raises(LLMError):
+        c.chat([{"role": "user", "content": "q"}])
+    c.chat([{"role": "user", "content": "q"}])
+    report = c.usage_report()
+    assert report["by_provider"]["Flaky"]["calls"] == 2
+    assert report["by_provider"]["Flaky"]["prompt_tokens"] == 50
+    _reconciles(report)
+
+
+def test_a_call_whose_tokens_cant_be_counted_is_still_a_call_for_its_provider():
+    no_counts = json.dumps(
+        {"choices": [{"message": {"content": "x"}}], "usage": {}, "provider": "Quiet"}
+    ).encode()
+    c = _client(FakeTransport((200, no_counts)), budget=10_000)
+    with pytest.raises(BudgetUnenforceableError):
+        c.chat([{"role": "user", "content": "q"}])
+    report = c.usage_report()
+    assert report["by_provider"] == {
+        "Quiet": {
+            "calls": 1,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "cost_usd": 0.0,
+            "usd_per_million_tokens": None,
+        }
+    }
+    _reconciles(report)
+
+
 def test_a_refused_reply_is_not_counted_for_its_provider():
     t = FakeTransport(
         (
