@@ -47,6 +47,9 @@ on:
       extra_fields:
         description: "Title-and-path files added after the 10 keyword files, 0 to 10 (0 = off; tuning only)"
         default: "0"
+      reflect:
+        description: "true: reflect on the draft and search once more (issue #60; tuning only, extra_fields 0). Default false"
+        default: "false"
 
 permissions:
   contents: read
@@ -71,6 +74,7 @@ jobs:
       SPLIT: ${{ inputs.split }}
       CONFIRM: ${{ inputs.confirm }}
       EXTRA_FIELDS: ${{ inputs.extra_fields }}
+      REFLECT: ${{ inputs.reflect }}
     steps:
       - name: Check inputs
         run: |
@@ -106,6 +110,19 @@ jobs:
               raise SystemExit(
                   f"token_budget {budget} is too small for {limit} questions with {extra} extra files: "
                   f"allow at least {30_000 + 5_000 * int(extra):,} per question"
+              )
+          reflect = os.environ["REFLECT"]
+          if reflect not in ("false", "true"):
+              raise SystemExit(f"reflect must be true or false, written plainly, got {reflect!r}")
+          if reflect == "true" and split == "held_out":
+              raise SystemExit("a held_out run uses the condition bench/plan.md fixes: reflect false")
+          if reflect == "true" and extra != "0":
+              raise SystemExit("reflect and extra_fields are separate conditions: set extra_fields 0")
+          # a draft, a reflection over the same documents, and a final answer over up to 5 more files
+          if reflect == "true" and int(budget) < 70_000 * int(limit):
+              raise SystemExit(
+                  f"token_budget {budget} is too small for {limit} questions with reflect: "
+                  f"allow at least 70,000 per question ({70_000 * int(limit):,})"
               )
           EOF
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -152,6 +169,7 @@ jobs:
       LIMIT: ${{ inputs.limit }}
       SPLIT: ${{ inputs.split }}
       EXTRA_FIELDS: ${{ inputs.extra_fields }}
+      REFLECT: ${{ inputs.reflect }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -205,6 +223,7 @@ jobs:
           test -n "$LLM_MODEL" || { echo "set the LLM_MODEL repository variable"; exit 1; }
           extra=()
           if [ "$EXTRA_FIELDS" != "0" ]; then extra=(--extra-fields "$EXTRA_FIELDS" --field-index data/fields.sqlite); fi
+          if [ "$REFLECT" = "true" ]; then extra+=(--reflect); fi
           uv run python -m bench.system.baseline_agent system/public_questions.jsonl data/keyword.sqlite run \
             --split "$SPLIT" --limit "$LIMIT" "${extra[@]}"
       - name: Print the run summary

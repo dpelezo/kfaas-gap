@@ -93,7 +93,14 @@ def _run(script: str, env: dict[str, str], cwd: pathlib.Path | None = None) -> s
     ],
 )
 def test_the_dispatch_inputs_are_checked(limit, budget, error):
-    env = {"LIMIT": limit, "BUDGET": budget, "SPLIT": "tuning", "CONFIRM": "", "EXTRA_FIELDS": "0"}
+    env = {
+        "LIMIT": limit,
+        "BUDGET": budget,
+        "SPLIT": "tuning",
+        "CONFIRM": "",
+        "EXTRA_FIELDS": "0",
+        "REFLECT": "false",
+    }
     result = _run(_script("questions", "Check inputs"), env)
     if error is None:
         assert result.returncode == 0, result.stderr
@@ -159,7 +166,14 @@ def test_every_printed_file_ends_its_line_before_the_end_marker():
     ],
 )
 def test_a_held_out_run_is_confirmed_and_complete(split, confirm, limit, budget, error):
-    env = {"LIMIT": limit, "BUDGET": budget, "SPLIT": split, "CONFIRM": confirm, "EXTRA_FIELDS": "0"}
+    env = {
+        "LIMIT": limit,
+        "BUDGET": budget,
+        "SPLIT": split,
+        "CONFIRM": confirm,
+        "EXTRA_FIELDS": "0",
+        "REFLECT": "false",
+    }
     result = _run(_script("questions", "Check inputs"), env)
     assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr
 
@@ -180,7 +194,14 @@ def test_a_held_out_run_is_confirmed_and_complete(split, confirm, limit, budget,
     ],
 )
 def test_extra_fields_is_checked_and_never_on_for_held_out(split, confirm, limit, budget, extra, error):
-    env = {"LIMIT": limit, "BUDGET": budget, "SPLIT": split, "CONFIRM": confirm, "EXTRA_FIELDS": extra}
+    env = {
+        "LIMIT": limit,
+        "BUDGET": budget,
+        "SPLIT": split,
+        "CONFIRM": confirm,
+        "EXTRA_FIELDS": extra,
+        "REFLECT": "false",
+    }
     result = _run(_script("questions", "Check inputs"), env)
     assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr
 
@@ -194,3 +215,40 @@ def test_extra_fields_is_off_by_default_and_builds_its_index_only_when_on():
     run_step = agent[agent.index("- name: Run the agent on the split's questions") :]
     assert 'if [ "$EXTRA_FIELDS" != "0" ]' in run_step
     assert '--extra-fields "$EXTRA_FIELDS" --field-index data/fields.sqlite' in run_step
+
+
+@pytest.mark.parametrize(
+    ("split", "confirm", "limit", "budget", "extra", "reflect", "error"),
+    [
+        ("tuning", "", "150", "12000000", "0", "true", None),
+        ("tuning", "", "150", "10500000", "0", "true", None),
+        ("tuning", "", "150", "10499999", "0", "true", "too small for 150 questions with reflect"),
+        ("tuning", "", "150", "12000000", "5", "true", "separate conditions"),
+        ("tuning", "", "150", "12000000", "0", "True", "written plainly"),
+        ("tuning", "", "150", "12000000", "0", "yes", "written plainly"),
+        ("tuning", "", "150", "12000000", "0", "", "written plainly"),
+        ("held_out", "held-out once", "350", "12000000", "0", "true", "reflect false"),
+        ("held_out", "held-out once", "350", "12000000", "0", "false", None),
+    ],
+)
+def test_reflect_is_checked_and_never_on_for_held_out(split, confirm, limit, budget, extra, reflect, error):
+    env = {
+        "LIMIT": limit,
+        "BUDGET": budget,
+        "SPLIT": split,
+        "CONFIRM": confirm,
+        "EXTRA_FIELDS": extra,
+        "REFLECT": reflect,
+    }
+    result = _run(_script("questions", "Check inputs"), env)
+    assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr
+
+
+def test_reflect_is_off_by_default_and_reaches_the_agent_only_when_true():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert re.search(r'reflect:\n\s+description: "[^"]*"\n\s+default: "false"', text)
+    agent = jobs()["agent"]
+    assert "REFLECT: ${{ inputs.reflect }}" in agent
+    run_step = agent[agent.index("- name: Run the agent on the split's questions") :]
+    assert 'if [ "$REFLECT" = "true" ]; then extra+=(--reflect); fi' in run_step
+    assert '"${extra[@]}"' in run_step

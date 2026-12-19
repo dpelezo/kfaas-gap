@@ -17,6 +17,13 @@ Optional (`--extra-fields N --field-index FIELD_SQLITE`, off by default): after 
 files, add up to N files from a search over titles and path words (kfaas_gaps.field_index) whose
 documents aren't already shown. Each document in the trace says which search found it ("via").
 
+Optional (`--reflect`, off by default, tuning only; issue #60): after the answer above (the
+draft), one more call names the first fact the question needs that the documents don't state, as
+a keyword query. When the query isn't empty, the first file of each of up to 5 documents it finds
+that aren't already shown is added, and the question is answered again over all of them. The
+trace's one retrieval span lists every document the final answer saw ("via": keyword or reflect);
+its generations are "draft" (only when it was replaced), "reflect" and "answer".
+
 Resumable: on start, answers and traces are reconciled to the questions that have both (so
 each answered question has exactly one trace), and only the rest are asked. A spent token
 budget stops the run cleanly with complete: false.
@@ -24,7 +31,7 @@ budget stops the run cleanly with complete: false.
 From the repo root:
 
     PYTHONPATH=src uv run python -m bench.system.baseline_agent PUBLIC_QUESTIONS INDEX OUT_DIR \
-        [--split held_out] [--limit N] [--extra-fields N --field-index FIELD_SQLITE]
+        [--split held_out] [--limit N] [--extra-fields N --field-index FIELD_SQLITE | --reflect]
 """
 
 from __future__ import annotations
@@ -52,6 +59,11 @@ MAX_ANSWER_TOKENS = 800
 MAX_EXTRA_FIELDS = 10
 EXTRA_DEPTH = 200  # title-and-path hits searched for up to N documents not already shown
 NOT_FOUND = "The information is not found in the company records."
+REFLECT_EXTRA = 5  # documents a reflection query may add
+REFLECT_DEPTH = 200  # keyword hits searched for them
+MAX_REFLECT_TOKENS = 200
+MAX_QUERY_CHARS = 200
+_JSON_OBJECT = re.compile(r"\{.*\}", re.S)
 
 SYSTEM_PROMPT = f"""You answer questions about a company using only its internal documents, given below.
 
@@ -64,6 +76,16 @@ Rules:
 Reply with JSON only, no other text:
 {{"answer": "<your answer>", "document_ids": ["<id of each document your answer relies on>"]}}"""
 
+# fixed in issue #60 before the run; changing it is a new condition
+REFLECT_PROMPT = """You check a draft answer to a question about a company against the internal documents it was written from, given below.
+
+Find the first fact the question needs that the documents don't state: a claim in the draft that no document supports, or, if the draft says the information is not found, the information that is missing. Write a short keyword search query, at most 12 words, that would find a document stating that fact.
+
+If the documents state every fact the question needs, the query is empty.
+
+Reply with JSON only, no other text:
+{"missing": "<the fact, or empty>", "query": "<the search query, or empty>"}"""  # noqa: E501
+
 
 @dataclass(frozen=True)
 class Retrieved:
@@ -74,6 +96,7 @@ class Retrieved:
 
 
 Search = Callable[[str, int], list[Hit]]
+Step = tuple[str, list[dict[str, str]], "Reply | None", list[str]]  # name, messages, reply, problems
 Fetch = Callable[[str, str], str]
 
 
@@ -92,22 +115,37 @@ def retrieve(
         if extra_search is None:
             raise ValueError("extra files need a title-and-path search")
         shown = {h.doc_id for h, _ in hits}
-        added: list[Hit] = []
-        for h in extra_search(question, EXTRA_DEPTH):
-            if len(added) == extra:
-                break
-            if h.doc_id not in shown:
-                shown.add(h.doc_id)
-                added.append(h)
-        hits += [(h, "title_path") for h in added]
-    docs = []
-    for hit, via in hits:
-        words = fetch(hit.doc_id, hit.path).split()
-        docs.append(Retrieved(hit, " ".join(words[:MAX_DOC_WORDS]), len(words) > MAX_DOC_WORDS, via))
-    return docs
+        hits += [(h, "title_path") for h in _new_documents(extra_search(question, EXTRA_DEPTH), shown, extra)]
+    return [_fetched(hit, via, fetch) for hit, via in hits]
 
 
-def build_messages(question: str, docs: list[Retrieved]) -> list[dict[str, str]]:
+def _new_documents(hits: list[Hit], shown: set[str], n: int) -> list[Hit]:
+    """The first file of each of up to n documents not in `shown` (which it updates), in rank order."""
+    added: list[Hit] = []
+    for h in hits:
+        if len(added) == n:
+            break
+        if h.doc_id not in shown:
+            shown.add(h.doc_id)
+            added.append(h)
+    return added
+
+
+def _fetched(hit: Hit, via: str, fetch: Fetch) -> Retrieved:
+    words = fetch(hit.doc_id, hit.path).split()
+    return Retrieved(hit, " ".join(words[:MAX_DOC_WORDS]), len(words) > MAX_DOC_WORDS, via)
+
+
+def reflect_more(query: str, search: Search, fetch: Fetch, docs: list[Retrieved]) -> list[Retrieved]:
+    """Up to REFLECT_EXTRA documents the reflection query finds that aren't among `docs`."""
+    shown = {d.hit.doc_id for d in docs}
+    return [
+        _fetched(h, "reflect", fetch)
+        for h in _new_documents(search(query, REFLECT_DEPTH), shown, REFLECT_EXTRA)
+    ]
+
+
+def _context(docs: list[Retrieved]) -> str:
     blocks = []
     for n, d in enumerate(docs, 1):
         h = d.hit
@@ -115,14 +153,32 @@ def build_messages(question: str, docs: list[Retrieved]) -> list[dict[str, str]]
         blocks.append(
             f"[document {n}] id={h.doc_id} source={h.source} date={h.date or 'unknown'}{note}\n{d.text}"
         )
-    context = "\n\n".join(blocks) if blocks else "(no documents were found)"
+    return "\n\n".join(blocks) if blocks else "(no documents were found)"
+
+
+def build_messages(question: str, docs: list[Retrieved]) -> list[dict[str, str]]:
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": f"Documents:\n\n{context}\n\nQuestion: {question}"},
+        {"role": "user", "content": f"Documents:\n\n{_context(docs)}\n\nQuestion: {question}"},
     ]
 
 
-_JSON_OBJECT = re.compile(r"\{.*\}", re.S)
+def build_reflect_messages(question: str, docs: list[Retrieved], draft: str) -> list[dict[str, str]]:
+    user = f"Documents:\n\n{_context(docs)}\n\nQuestion: {question}\n\nDraft answer: {draft}"
+    return [{"role": "system", "content": REFLECT_PROMPT}, {"role": "user", "content": user}]
+
+
+def parse_reflection(content: str) -> tuple[str, list[str]]:
+    """(query, problems): the reflection's query, whitespace collapsed and capped, or "" for none.
+    A reply that isn't the requested JSON gives no query. Never raises."""
+    match = _JSON_OBJECT.search(content)
+    try:
+        data: Any = json.loads(match.group(0)) if match else None
+    except json.JSONDecodeError:
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get("query"), str):
+        return "", ["reflection was not the requested JSON"]
+    return " ".join(data["query"].split())[:MAX_QUERY_CHARS].rstrip(), []
 
 
 _FINISH = re.compile(r"[a-z_]{1,32}")
@@ -176,11 +232,20 @@ def make_trace(
     problems: list[str],
     error: str | None,
     extra: int = 0,
+    steps: tuple[Step, ...] = (),
+    reflect_query: str | None = None,
+    last: str = "answer",
 ) -> dict:
+    """`steps` are the generations before the last one (the draft, the reflection); `reflect_query`
+    is the reflection's query when reflection is on ("" for none). `last` names the last generation:
+    "answer", or the call that failed (an error trace for a failed reflection says "reflect")."""
     trace_id = str(uuid.uuid4())
     query: dict[str, Any] = {"query": item["question"], "k": TOP_K, "index": "keyword-bm25"}
     if extra:
         query["extra"] = {"k": extra, "index": "title-path-bm25"}
+    if reflect_query is not None:
+        query["reflect"] = {"query": reflect_query, "k": REFLECT_EXTRA, "index": "keyword-bm25"}
+    tagged = bool(extra) or reflect_query is not None
     retrieval = {
         "id": str(uuid.uuid4()),
         "traceId": trace_id,
@@ -197,17 +262,37 @@ def make_trace(
                     "title": d.hit.title,
                     "score": round(d.hit.score, 4),
                     "truncated": d.truncated,
-                    **({"via": d.via} if extra else {}),
+                    **({"via": d.via} if tagged else {}),
                 }
                 for d in docs
             ]
         },
     }
-    generation = {
+    generations = [_generation(trace_id, *step, None) for step in steps]
+    generations.append(_generation(trace_id, last, messages, reply, problems, error))
+    return {
+        "id": trace_id,
+        "name": "baseline-agent",
+        "input": {"question_id": item["id"], "question": item["question"]},
+        "output": {"answer": answer, "document_ids": cited} if not error else None,
+        "metadata": {"split": item["split"]},
+        "observations": [retrieval, *generations],
+    }
+
+
+def _generation(
+    trace_id: str,
+    name: str,
+    messages: list[dict[str, str]],
+    reply: Reply | None,
+    problems: list[str],
+    error: str | None,
+) -> dict:
+    return {
         "id": str(uuid.uuid4()),
         "traceId": trace_id,
         "type": "GENERATION",
-        "name": "answer",
+        "name": name,
         "model": None,
         "input": messages,
         "output": reply.content if reply else None,
@@ -220,14 +305,6 @@ def make_trace(
         },
         "level": "ERROR" if error else "DEFAULT",
         "statusMessage": error,
-    }
-    return {
-        "id": trace_id,
-        "name": "baseline-agent",
-        "input": {"question_id": item["id"], "question": item["question"]},
-        "output": {"answer": answer, "document_ids": cited} if not error else None,
-        "metadata": {"split": item["split"]},
-        "observations": [retrieval, generation],
     }
 
 
@@ -287,6 +364,12 @@ def _sha256(path: str) -> str:
     return digest.hexdigest()
 
 
+def _set_model(trace: dict, model: str) -> None:
+    for obs in trace["observations"]:
+        if obs["type"] == "GENERATION":
+            obs["model"] = model
+
+
 def check_settings(path: str, settings: dict) -> None:
     """Record a new run's settings, or refuse to resume one that started with different settings."""
     if os.path.exists(path):
@@ -316,7 +399,12 @@ def run(
     extra_search: Search | None = None,
     extra_fields: int = 0,
     field_index_id: str = "",
+    reflect: bool = False,
 ) -> dict:
+    if reflect and extra_fields:
+        raise ValueError("reflect and extra_fields are separate conditions: use one")
+    if reflect and split != "tuning":
+        raise ValueError("reflect is a tuning experiment: held_out keeps the frozen condition")
     if not 0 <= extra_fields <= MAX_EXTRA_FIELDS:
         raise ValueError(f"extra_fields must be 0 to {MAX_EXTRA_FIELDS}, got {extra_fields}")
     if extra_fields and (extra_search is None or not field_index_id):
@@ -344,6 +432,18 @@ def run(
             "questions_sha256": _sha256(questions_path),
             # recorded only when on, so a default run's settings are unchanged
             **({"extra_fields": extra_fields, "field_index": field_index_id} if extra_fields else {}),
+            **(
+                {
+                    "reflect": {
+                        "extra": REFLECT_EXTRA,
+                        "depth": REFLECT_DEPTH,
+                        "max_tokens": MAX_REFLECT_TOKENS,
+                        "prompt_sha256": hashlib.sha256(REFLECT_PROMPT.encode()).hexdigest(),
+                    }
+                }
+                if reflect
+                else {}
+            ),
         },
     )
     if os.path.exists(summary_path):
@@ -360,6 +460,7 @@ def run(
     empty_by_finish: Counter[str] = Counter()
     reasoning_in_empty = 0
     problem_kinds: Counter[str] = Counter()
+    reflections: Counter[str] = Counter()
     stopped_by_budget = False
     stopped_reason: str | None = None
     with (
@@ -374,8 +475,31 @@ def run(
             messages = build_messages(item["question"], docs)
             reply: Reply | None = None
             error: str | None = None
+            steps: list[Step] = []
+            reflect_query: str | None = None
+            added: list[Retrieved] = []
+            last = "answer"  # the call in flight: an error is logged against it, with its messages
             try:
                 reply = client.chat(messages, max_tokens=MAX_ANSWER_TOKENS)
+                if reflect:
+                    draft = reply
+                    draft_answer, _, draft_problems = parse_reply(draft.content, {d.hit.doc_id for d in docs})
+                    reply = None  # until the reflection is done, the draft isn't the answer
+                    steps = [("draft", messages, draft, draft_problems)]
+                    rmessages = build_reflect_messages(item["question"], docs, draft_answer)
+                    last, draft_messages, messages = "reflect", messages, rmessages
+                    rreply = client.chat(rmessages, max_tokens=MAX_REFLECT_TOKENS)
+                    last, messages = "answer", draft_messages
+                    reflect_query, rproblems = parse_reflection(rreply.content)
+                    steps.append(("reflect", rmessages, rreply, rproblems))
+                    added = reflect_more(reflect_query, search, fetch, docs) if reflect_query else []
+                    if added:
+                        docs = docs + added
+                        messages = build_messages(item["question"], docs)
+                        reply = client.chat(messages, max_tokens=MAX_ANSWER_TOKENS)
+                    else:
+                        # the draft is final: it is the answer, not a step before it
+                        steps, reply = steps[1:], draft
             except BudgetExceededError:
                 stopped_by_budget = True
                 stopped_reason = "token budget spent"
@@ -383,8 +507,21 @@ def run(
             except BudgetUnenforceableError as err:
                 # the budget can't be kept: stop the run instead of sending the remaining questions
                 stopped_reason = str(err)
-                trace = make_trace(item, docs, messages, None, "", [], [], str(err), extra_fields)
-                trace["observations"][1]["model"] = client.model
+                trace = make_trace(
+                    item,
+                    docs,
+                    messages,
+                    None,
+                    "",
+                    [],
+                    [],
+                    str(err),
+                    extra_fields,
+                    tuple(steps),
+                    reflect_query,
+                    last,
+                )
+                _set_model(trace, client.model)
                 error_log.write(json.dumps(trace, ensure_ascii=False) + "\n")
                 error_log.flush()
                 errors += 1
@@ -397,8 +534,21 @@ def run(
                     problems.append("reply stopped at the token limit")
             else:
                 answer, cited, problems = "", [], []
-            trace = make_trace(item, docs, messages, reply, answer, cited, problems, error, extra_fields)
-            trace["observations"][1]["model"] = client.model
+            trace = make_trace(
+                item,
+                docs,
+                messages,
+                reply,
+                answer,
+                cited,
+                problems,
+                error,
+                extra_fields,
+                tuple(steps),
+                reflect_query,
+                last if error else "answer",
+            )
+            _set_model(trace, client.model)
             if error:
                 error_log.write(json.dumps(trace, ensure_ascii=False) + "\n")
                 error_log.flush()
@@ -411,6 +561,12 @@ def run(
             finish = _finish_label(reply.finish_reason)
             finish_reasons[finish] += 1
             problem_kinds.update(p.split(":", 1)[0] for p in problems)
+            if reflect:
+                # answered questions only, like the counters above: queries + empty_queries = answered
+                reflections["queries" if reflect_query else "empty_queries"] += 1
+                reflections["not_json"] += any(s[0] == "reflect" and s[3] for s in steps)
+                reflections["documents_added"] += len(added)
+                reflections["queries_adding_nothing"] += bool(reflect_query) and not added
             reasoning = _reasoning_tokens(reply.usage)
             reasoning_tokens += reasoning
             if not answer:
@@ -449,6 +605,22 @@ def run(
         "top_k": TOP_K,
         "max_doc_words": MAX_DOC_WORDS,
         **({"extra_fields": extra_fields} if extra_fields else {}),
+        **(
+            {
+                "reflect_this_run": {
+                    k: reflections[k]
+                    for k in (
+                        "queries",
+                        "empty_queries",
+                        "not_json",
+                        "documents_added",
+                        "queries_adding_nothing",
+                    )
+                }
+            }
+            if reflect
+            else {}
+        ),
         "usage": client.usage_report(),
     }
     with open(summary_path + ".tmp", "w", encoding="utf-8") as fh:
@@ -466,6 +638,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--extra-fields", type=int, default=0, help="title-and-path files added (0 = off)")
     parser.add_argument("--field-index", default="", help="the title-and-path index, for --extra-fields")
+    parser.add_argument(
+        "--reflect", action="store_true", help="reflect on the draft and search once more (issue #60)"
+    )
     args = parser.parse_args(argv)
     if args.extra_fields and not args.field_index:
         parser.error("--extra-fields needs --field-index")
@@ -487,6 +662,7 @@ def main(argv: list[str] | None = None) -> None:
         extra_search=fields.search if fields else None,
         extra_fields=args.extra_fields,
         field_index_id=field_index_id,
+        reflect=args.reflect,
     )
     json.dump(summary, sys.stdout, indent=1)
     print()
