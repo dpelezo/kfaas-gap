@@ -49,6 +49,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from bench.system.units import Unit, UnitIndex
+from bench.system.units import file_id as units_file_id
+from bench.system.units import load as load_units
 from kfaas_gaps.field_index import FieldIndex
 from kfaas_gaps.keyword_index import Hit, KeywordIndex
 from kfaas_gaps.llm import BudgetExceededError, BudgetUnenforceableError, ChatClient, LLMError, Reply
@@ -63,6 +66,7 @@ REFLECT_EXTRA = 5  # documents a reflection query may add
 REFLECT_DEPTH = 200  # keyword hits searched for them
 MAX_REFLECT_TOKENS = 200
 MAX_QUERY_CHARS = 200
+UNITS_K = 5  # Knowledge Units shown beside the documents (fix condition 1, kfaas #10)
 _JSON_OBJECT = re.compile(r"\{.*\}", re.S)
 
 SYSTEM_PROMPT = f"""You answer questions about a company using only its internal documents, given below.
@@ -75,6 +79,12 @@ Rules:
 
 Reply with JSON only, no other text:
 {{"answer": "<your answer>", "document_ids": ["<id of each document your answer relies on>"]}}"""
+
+# fixed in kfaas #10 before the run; added to the system prompt only when units are served
+UNITS_PROMPT = """
+Some questions also come with facts drafted from the company's documents, each with the document it
+comes from and that document's exact words. Use a fact only when its quote supports it. When you
+use one, list its document's id among the document ids your answer relies on."""
 
 # fixed in issue #60 before the run; changing it is a new condition
 REFLECT_PROMPT = """You check a draft answer to a question about a company against the internal documents it was written from, given below.
@@ -145,6 +155,13 @@ def reflect_more(query: str, search: Search, fetch: Fetch, docs: list[Retrieved]
     ]
 
 
+def _facts(units: list[Unit]) -> str:
+    return "\n\n".join(
+        f'[fact {n}] from document id={u.doc_id}\n{u.statement}\nQuote: "{u.quote}"'
+        for n, u in enumerate(units, 1)
+    )
+
+
 def _context(docs: list[Retrieved]) -> str:
     blocks = []
     for n, d in enumerate(docs, 1):
@@ -156,10 +173,20 @@ def _context(docs: list[Retrieved]) -> str:
     return "\n\n".join(blocks) if blocks else "(no documents were found)"
 
 
-def build_messages(question: str, docs: list[Retrieved]) -> list[dict[str, str]]:
+def build_messages(
+    question: str, docs: list[Retrieved], units: list[Unit] | None = None
+) -> list[dict[str, str]]:
+    """With `units` (even none found), the system prompt gains UNITS_PROMPT; found units are listed
+    before the documents."""
+    if units is None:
+        return [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": f"Documents:\n\n{_context(docs)}\n\nQuestion: {question}"},
+        ]
+    facts = f"Facts:\n\n{_facts(units)}\n\n" if units else ""
     return [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": f"Documents:\n\n{_context(docs)}\n\nQuestion: {question}"},
+        {"role": "system", "content": SYSTEM_PROMPT + "\n" + UNITS_PROMPT},
+        {"role": "user", "content": f"{facts}Documents:\n\n{_context(docs)}\n\nQuestion: {question}"},
     ]
 
 
@@ -400,7 +427,15 @@ def run(
     extra_fields: int = 0,
     field_index_id: str = "",
     reflect: bool = False,
+    units: UnitIndex | None = None,
+    units_id: str = "",
 ) -> dict:
+    if units is not None and (reflect or extra_fields):
+        raise ValueError("units, reflect and extra_fields are separate conditions: use one")
+    if units is not None and split != "tuning":
+        raise ValueError("units are unreviewed drafts: a tuning experiment only (kfaas #10)")
+    if units is not None and not units_id:
+        raise ValueError("units need the serve file's id")
     if reflect and extra_fields:
         raise ValueError("reflect and extra_fields are separate conditions: use one")
     if reflect and split != "tuning":
@@ -444,6 +479,17 @@ def run(
                 if reflect
                 else {}
             ),
+            **(
+                {
+                    "units": {
+                        "k": UNITS_K,
+                        "file": units_id,
+                        "prompt_sha256": hashlib.sha256(UNITS_PROMPT.encode()).hexdigest(),
+                    }
+                }
+                if units is not None
+                else {}
+            ),
         },
     )
     if os.path.exists(summary_path):
@@ -461,6 +507,7 @@ def run(
     reasoning_in_empty = 0
     problem_kinds: Counter[str] = Counter()
     reflections: Counter[str] = Counter()
+    unit_counts: Counter[str] = Counter()
     stopped_by_budget = False
     stopped_reason: str | None = None
     with (
@@ -472,7 +519,8 @@ def run(
             if item["id"] in done:
                 continue
             docs = retrieve(item["question"], search, fetch, extra_search=extra_search, extra=extra_fields)
-            messages = build_messages(item["question"], docs)
+            served = units.search(item["question"], UNITS_K) if units is not None else None
+            messages = build_messages(item["question"], docs, served)
             reply: Reply | None = None
             error: str | None = None
             steps: list[Step] = []
@@ -529,7 +577,8 @@ def run(
             except LLMError as err:
                 error = str(err)
             if reply is not None:
-                answer, cited, problems = parse_reply(reply.content, {d.hit.doc_id for d in docs})
+                allowed = {d.hit.doc_id for d in docs} | {u.doc_id for u in served or []}
+                answer, cited, problems = parse_reply(reply.content, allowed)
                 if reply.truncated:
                     problems.append("reply stopped at the token limit")
             else:
@@ -549,6 +598,8 @@ def run(
                 last if error else "answer",
             )
             _set_model(trace, client.model)
+            if served is not None:
+                trace["observations"][0]["output"]["units"] = [u.id for u in served]
             if error:
                 error_log.write(json.dumps(trace, ensure_ascii=False) + "\n")
                 error_log.flush()
@@ -567,6 +618,12 @@ def run(
                 reflections["not_json"] += any(s[0] == "reflect" and s[3] for s in steps)
                 reflections["documents_added"] += len(added)
                 reflections["queries_adding_nothing"] += bool(reflect_query) and not added
+            if served is not None:
+                # answered questions only: with_units + without_units = answered
+                unit_counts["with_units" if served else "without_units"] += 1
+                unit_counts["units_served"] += len(served)
+                unit_doc_ids = {u.doc_id for u in served} - {d.hit.doc_id for d in docs}
+                unit_counts["answers_citing_a_unit_only_document"] += bool(unit_doc_ids & set(cited))
             reasoning = _reasoning_tokens(reply.usage)
             reasoning_tokens += reasoning
             if not answer:
@@ -621,6 +678,22 @@ def run(
             if reflect
             else {}
         ),
+        **(
+            {
+                "units_this_run": {
+                    k: unit_counts[k]
+                    for k in (
+                        "with_units",
+                        "without_units",
+                        "units_served",
+                        "answers_citing_a_unit_only_document",
+                    )
+                },
+                "units_k": UNITS_K,
+            }
+            if units is not None
+            else {}
+        ),
         "usage": client.usage_report(),
     }
     with open(summary_path + ".tmp", "w", encoding="utf-8") as fh:
@@ -640,6 +713,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--field-index", default="", help="the title-and-path index, for --extra-fields")
     parser.add_argument(
         "--reflect", action="store_true", help="reflect on the draft and search once more (issue #60)"
+    )
+    parser.add_argument(
+        "--units", default="", help="a serve file of Knowledge Units (kfaas #10, tuning only)"
     )
     args = parser.parse_args(argv)
     if args.extra_fields and not args.field_index:
@@ -663,6 +739,8 @@ def main(argv: list[str] | None = None) -> None:
         extra_fields=args.extra_fields,
         field_index_id=field_index_id,
         reflect=args.reflect,
+        units=UnitIndex(load_units(args.units)) if args.units else None,
+        units_id=units_file_id(args.units) if args.units else "",
     )
     json.dump(summary, sys.stdout, indent=1)
     print()

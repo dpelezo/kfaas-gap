@@ -252,3 +252,49 @@ def test_reflect_is_off_by_default_and_reaches_the_agent_only_when_true():
     run_step = agent[agent.index("- name: Run the agent on the split's questions") :]
     assert 'if [ "$REFLECT" = "true" ]; then extra+=(--reflect); fi' in run_step
     assert '"${extra[@]}"' in run_step
+
+
+# ---- Knowledge Units (fix condition 1, kfaas #10) ----
+
+
+@pytest.mark.parametrize(
+    ("split", "confirm", "limit", "budget", "extra", "reflect", "units", "error"),
+    [
+        ("tuning", "", "150", "4950000", "0", "false", "123", None),
+        ("tuning", "", "150", "4949999", "0", "false", "123", "too small for 150 questions with units"),
+        ("tuning", "", "150", "4950000", "0", "false", "", None),
+        ("tuning", "", "150", "4950000", "0", "false", "12a", "must be a run number"),
+        ("tuning", "", "150", "12000000", "2", "false", "123", "separate conditions"),
+        ("tuning", "", "150", "12000000", "0", "true", "123", "separate conditions"),
+        ("held_out", "held-out once", "350", "12000000", "0", "false", "123", "tuning only"),
+    ],
+)
+def test_units_are_checked_tuning_only_and_a_condition_of_their_own(
+    split, confirm, limit, budget, extra, reflect, units, error
+):
+    env = {
+        "LIMIT": limit,
+        "BUDGET": budget,
+        "SPLIT": split,
+        "CONFIRM": confirm,
+        "EXTRA_FIELDS": extra,
+        "REFLECT": reflect,
+        "UNITS_RUN": units,
+    }
+    result = _run(_script("questions", "Check inputs"), env)
+    assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr
+
+
+def test_units_reach_the_agent_only_from_a_fix_units_run_and_never_in_the_clear():
+    agent = jobs()["agent"]
+    assert "UNITS_RUN: ${{ inputs.units_run_id }}" in agent
+    assert 'run.get("path") != ".github/workflows/fix-units.yml"' in agent
+    run_step = agent[agent.index("- name: Run the agent on the split's questions") :]
+    assert 'if [ -n "$UNITS_RUN" ]; then extra+=(--units units/serve.jsonl); fi' in run_step
+    # the prompts are withheld from the public traces, and the detail is encrypted before upload
+    withhold = agent[agent.index("- name: Withhold the prompts and encrypt the detail") :]
+    assert withhold.index("bench.system.redact_traces") < withhold.index("openssl enc -aes-256-cbc")
+    assert "rm -rf detail units fix" in withhold
+    assert withhold.index("rm -rf detail units fix") < withhold.index("name: agent-run")
+    # the secret is only in the steps that use it
+    assert agent.count("RESULTS_PASSPHRASE: ${{ secrets.RESULTS_PASSPHRASE }}") == 2

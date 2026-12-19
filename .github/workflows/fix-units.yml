@@ -1,0 +1,178 @@
+name: fix-units
+
+# Fix condition 1 (kfaas #10), step 3: Knowledge Units drafted from the documents a tuning detect
+# run cited, for the agent to serve beside its documents. On demand only, with a token budget.
+#
+# - System side only: no SPLIT_KEY and no answer key. It rebuilds the sealed corpus, takes the
+#   detector's details (which cite document IDs, never gold), and runs the private kfaas compiler
+#   (`kfaas.from_evidence`), checked out read-only at a pinned commit with KFAAS_READ_TOKEN. The
+#   compiler's code is never committed here.
+# - Units are drafts, served only on the tuning split: every failure in the details must be a
+#   tuning question of the agent run the detector diagnosed.
+# - The public log shows counts only. Everything with unit or document text is encrypted with
+#   RESULTS_PASSPHRASE (openssl, AES-256-CBC, PBKDF2) before upload; the agent workflow decrypts it.
+#
+# Cost, from a free dry run of 200 cited documents with a stand-in model: 317 calls. At the
+# Zulip compile's rate (1,184 calls for $0.116) that is about $0.03.
+
+on:
+  workflow_dispatch:
+    inputs:
+      detect_run_id:
+        description: "Run of the detect workflow (tuning) whose diagnoses cite the documents"
+        required: true
+      agent_run_id:
+        description: "Run of the agent workflow that detect run diagnosed"
+        required: true
+      kfaas_ref:
+        description: "Commit of dpelezo/kfaas to compile with (40 hex characters)"
+        required: true
+      token_budget:
+        description: "Token budget for the compiler (100,000 to 4,000,000)"
+        default: "1500000"
+
+permissions:
+  contents: read
+  actions: read # to check the source runs and download their artifacts
+
+concurrency:
+  group: fix-units
+  cancel-in-progress: false
+
+env:
+  BENCHMARK_REPO: https://github.com/onyx-dot-app/EnterpriseRAG-Bench
+  BENCHMARK_COMMIT: d36685e273713975ee20299bbf1ab64165575b3c
+  CORPUS_SHA256: b6479f8b8068794552c225638c2fbd30acf5bb30eefa1bdc36f132bc4b6f09dd
+
+jobs:
+  units:
+    name: draft fix units from the cited documents (system side)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      DETECT_RUN: ${{ inputs.detect_run_id }}
+      AGENT_RUN: ${{ inputs.agent_run_id }}
+      KFAAS_REF: ${{ inputs.kfaas_ref }}
+      BUDGET: ${{ inputs.token_budget }}
+    steps:
+      - name: Check inputs
+        run: |
+          python3 - <<'EOF'
+          import os, re
+          for name in ("DETECT_RUN", "AGENT_RUN"):
+              if not os.environ[name].isdigit():
+                  raise SystemExit(f"{name.lower()} must be a run number, got {os.environ[name]!r}")
+          if not re.fullmatch(r"[0-9a-f]{40}", os.environ["KFAAS_REF"]):
+              raise SystemExit("kfaas_ref must be a full 40-character commit SHA")
+          budget = os.environ["BUDGET"]
+          if not (budget.isdigit() and 100_000 <= int(budget) <= 4_000_000):
+              raise SystemExit(f"token_budget must be a whole number from 100,000 to 4,000,000, got {budget!r}")
+          EOF
+      - name: Check the runs are successful runs of the right workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, urllib.request
+          for run_id, path in ((os.environ["DETECT_RUN"], "detect.yml"), (os.environ["AGENT_RUN"], "agent.yml")):
+              url = f"https://api.github.com/repos/{os.environ['REPO']}/actions/runs/{run_id}"
+              request = urllib.request.Request(url, headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}"})
+              with urllib.request.urlopen(request, timeout=60) as r:
+                  run = json.load(r)
+              if run.get("path") != f".github/workflows/{path}" or run.get("conclusion") != "success":
+                  raise SystemExit(f"run {run_id} is {run.get('path')} ({run.get('conclusion')}), not a successful {path} run")
+              print(path, run_id, "on", run["head_sha"][:12])
+          EOF
+      - name: Check the secrets are set
+        env:
+          KFAAS_READ_TOKEN: ${{ secrets.KFAAS_READ_TOKEN }}
+          RESULTS_PASSPHRASE: ${{ secrets.RESULTS_PASSPHRASE }}
+        run: |
+          test -n "$KFAAS_READ_TOKEN" || { echo "set the KFAAS_READ_TOKEN secret (read-only Contents on dpelezo/kfaas)"; exit 1; }
+          test "${#RESULTS_PASSPHRASE}" -ge 20 || { echo "set the RESULTS_PASSPHRASE secret (at least 20 characters)"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Fetch the benchmark at the pinned commit (no checkout of its files)
+        run: |
+          git init -q bench-src
+          git -C bench-src fetch -q --depth 1 "$BENCHMARK_REPO" "$BENCHMARK_COMMIT"
+          git -C bench-src update-ref --no-deref HEAD FETCH_HEAD
+          test "$(git -C bench-src rev-parse HEAD)" = "$BENCHMARK_COMMIT"
+      - name: Export in two parts, then merge and seal the corpus
+        run: |
+          mkdir -p data
+          python3 -I tools/export_corpus.py bench-src data/corpus.jsonl 0 2 & p0=$!
+          python3 -I tools/export_corpus.py bench-src data/corpus.jsonl 1 2 & p1=$!
+          wait "$p0"
+          wait "$p1"
+          python3 -I tools/export_corpus.py --merge bench-src data/corpus.jsonl 2
+          echo "$CORPUS_SHA256  data/corpus.jsonl" | sha256sum -c -
+      - name: Delete the benchmark checkout (the compiler sees only the corpus)
+        run: rm -rf bench-src
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: detector
+          path: detector
+          run-id: ${{ inputs.detect_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: public-questions
+          path: system
+          run-id: ${{ inputs.agent_run_id }}
+          github-token: ${{ github.token }}
+      - name: Check every diagnosed failure is a tuning question
+        run: |
+          python3 - <<'EOF'
+          import json
+          tuning = {json.loads(l)["id"] for l in open("system/public_questions.jsonl") if json.loads(l)["split"] == "tuning"}
+          failed = [json.loads(l)["id"] for l in open("detector/details.jsonl") if l.strip()]
+          outside = [q for q in failed if q not in tuning]
+          if not failed or outside:
+              raise SystemExit(f"{len(outside)} of {len(failed)} diagnosed failures aren't tuning questions: units are tuning only")
+          print(f"{len(failed)} diagnosed failures, all tuning")
+          EOF
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: dpelezo/kfaas
+          ref: ${{ inputs.kfaas_ref }}
+          token: ${{ secrets.KFAAS_READ_TOKEN }}
+          path: kfaas-src
+          persist-credentials: false
+      - name: Check the compiler is at the pinned commit
+        run: test "$(git -C kfaas-src rev-parse HEAD)" = "$KFAAS_REF"
+      - name: Install the compiler (fails if its uv.lock is out of date)
+        run: uv sync --locked --project kfaas-src --python 3.12
+      - name: Draft units from the cited documents (prints counts only)
+        env:
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          LLM_TOKEN_BUDGET: ${{ inputs.token_budget }}
+          LLM_EXTRA_BODY: ${{ vars.LLM_EXTRA_BODY }}
+        run: |
+          test -n "$LLM_MODEL" || { echo "set the LLM_MODEL repository variable"; exit 1; }
+          uv run --project kfaas-src --frozen python -m kfaas.from_evidence \
+            data/corpus.jsonl detector/details.jsonl out --access public --on "$(date -u +%F)"
+      - name: Encrypt the units (nothing with unit or document text is uploaded in the clear)
+        if: always()
+        env:
+          RESULTS_PASSPHRASE: ${{ secrets.RESULTS_PASSPHRASE }}
+        run: |
+          test -d out || exit 0
+          tar -C out -czf - . | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt \
+            -pass env:RESULTS_PASSPHRASE -out fix-units.enc
+          rm -rf out kfaas-src
+          sha256sum fix-units.enc
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: fix-units
+          path: fix-units.enc
+          retention-days: 90
+          if-no-files-found: warn

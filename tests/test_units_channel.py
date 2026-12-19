@@ -1,0 +1,180 @@
+"""Knowledge Units served beside the documents (fix condition 1, kfaas #10)."""
+
+import json
+
+import pytest
+from bench.system.baseline_agent import SYSTEM_PROMPT, UNITS_K, UNITS_PROMPT, build_messages, run
+from bench.system.units import Unit, UnitIndex, file_id, load
+from tests.test_baseline_agent import _client, _questions, _transport, fetch, search
+
+U1 = Unit("u1", "d9", "wiki/limits.json", "The Nebula limit is 6000 requests per minute.", "Nebula: 6000 rpm")
+U2 = Unit(
+    "u2", "d8", "wiki/other.json", "Billing runs on the first day of the month.", "billing runs on day 1"
+)
+
+
+def _serve(tmp_path, units=(U1, U2)):
+    p = tmp_path / "serve.jsonl"
+    p.write_text("".join(json.dumps(u.__dict__) + "\n" for u in units))
+    return str(p)
+
+
+def test_units_are_found_by_keyword_over_statement_and_quote():
+    index = UnitIndex([U1, U2])
+    assert index.search("What is the Nebula limit?", 5) == [U1]
+    assert index.search("billing day", 5) == [U2]
+    assert index.search("the of and", 5) == []  # stop words only: no query
+    with pytest.raises(ValueError, match="at least 1"):
+        index.search("Nebula", 0)
+
+
+def test_a_serve_file_must_hold_exactly_the_serving_fields(tmp_path):
+    assert load(_serve(tmp_path)) == [U1, U2]
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text(json.dumps({**U1.__dict__, "evidence": "x"}) + "\n")
+    with pytest.raises(ValueError, match="exactly the fields"):
+        load(str(bad))
+    bad.write_text(json.dumps({**U1.__dict__, "quote": " "}) + "\n")
+    with pytest.raises(ValueError, match="non-empty text"):
+        load(str(bad))
+    bad.write_text(json.dumps(U1.__dict__) + "\n" + json.dumps(U1.__dict__) + "\n")
+    with pytest.raises(ValueError, match="repeats"):
+        load(str(bad))
+
+
+def test_without_units_the_messages_are_exactly_as_before():
+    messages = build_messages("q?", [])
+    assert messages[0]["content"] == SYSTEM_PROMPT
+    assert messages[1]["content"].startswith("Documents:")
+
+
+def test_served_units_come_before_the_documents_with_their_source_and_quote():
+    messages = build_messages("q?", [], [U1])
+    assert messages[0]["content"] == SYSTEM_PROMPT + "\n" + UNITS_PROMPT
+    user = messages[1]["content"]
+    assert user.startswith("Facts:\n\n[fact 1] from document id=d9\n")
+    assert 'Quote: "Nebula: 6000 rpm"' in user
+    assert user.index("Facts:") < user.index("Documents:")
+    # no unit found: the prompt still says facts may come, and no Facts block is shown
+    none = build_messages("q?", [], [])
+    assert none[0]["content"].endswith(UNITS_PROMPT)
+    assert "Facts:" not in none[1]["content"]
+
+
+def _units_run(tmp_path, reply):
+    transport, seen = _transport([reply])
+    serve = _serve(tmp_path)
+    out = tmp_path / "run"
+    summary = run(
+        _questions(tmp_path),
+        search,
+        fetch,
+        _client(transport),
+        str(out),
+        split="tuning",
+        units=UnitIndex(load(serve)),
+        units_id=file_id(serve),
+    )
+    return summary, seen, out, serve
+
+
+def test_a_run_with_units_records_them_and_accepts_a_units_document_as_a_citation(tmp_path):
+    reply = json.dumps({"answer": "6000 requests per minute.", "document_ids": ["d9"]})
+    summary, seen, out, serve = _units_run(tmp_path, reply)
+    assert "[fact 1] from document id=d9" in seen[0]["messages"][1]["content"]
+    (answer,) = [json.loads(line) for line in (out / "answers.jsonl").read_text().splitlines()]
+    assert answer["document_ids"] == ["d9"]  # d9 came only through its unit, and is kept
+    span = json.loads((out / "traces.jsonl").read_text().splitlines()[0])["observations"][0]
+    assert span["output"]["units"] == ["u1", "u2"]  # u2 matches the question's "1", ranked second
+    settings = json.loads((out / "run.json").read_text())
+    assert settings["units"]["k"] == UNITS_K
+    assert settings["units"]["file"] == file_id(serve)
+    assert summary["units_this_run"] == {
+        "with_units": 1,
+        "without_units": 0,
+        "units_served": 2,
+        "answers_citing_a_unit_only_document": 1,
+    }
+
+
+def test_units_are_a_tuning_experiment_and_a_condition_of_their_own(tmp_path):
+    transport, _ = _transport([])
+    index = UnitIndex([U1])
+    with pytest.raises(ValueError, match="tuning experiment only"):
+        run(
+            _questions(tmp_path),
+            search,
+            fetch,
+            _client(transport),
+            str(tmp_path / "a"),
+            split="held_out",
+            units=index,
+            units_id="x",
+        )
+    with pytest.raises(ValueError, match="separate conditions"):
+        run(
+            _questions(tmp_path),
+            search,
+            fetch,
+            _client(transport),
+            str(tmp_path / "b"),
+            split="tuning",
+            units=index,
+            units_id="x",
+            reflect=True,
+        )
+    with pytest.raises(ValueError, match="serve file's id"):
+        run(
+            _questions(tmp_path),
+            search,
+            fetch,
+            _client(transport),
+            str(tmp_path / "c"),
+            split="tuning",
+            units=index,
+        )
+
+
+def test_resuming_with_other_units_is_refused(tmp_path):
+    reply = json.dumps({"answer": "6000.", "document_ids": ["d9"]})
+    _units_run(tmp_path, reply)
+    transport, _ = _transport([])
+    with pytest.raises(SystemExit):
+        run(
+            _questions(tmp_path),
+            search,
+            fetch,
+            _client(transport),
+            str(tmp_path / "run"),
+            split="tuning",
+            units=UnitIndex([U2]),
+            units_id="sha256:other",
+        )
+
+
+def test_a_default_run_records_no_units(tmp_path):
+    transport, _ = _transport([json.dumps({"answer": "5000.", "document_ids": ["d1"]})] * 3)
+    summary = run(_questions(tmp_path), search, fetch, _client(transport), str(tmp_path / "run"))
+    assert "units" not in json.loads((tmp_path / "run" / "run.json").read_text())
+    assert "units_this_run" not in summary
+
+
+def test_redacted_traces_keep_what_the_comparison_reads_and_no_unit_text(tmp_path):
+    from bench.system.redact_traces import WITHHELD
+    from bench.system.redact_traces import main as redact_main
+
+    reply = json.dumps({"answer": "6000 requests per minute.", "document_ids": ["d9"]})
+    _, _, out, _ = _units_run(tmp_path, reply)
+    agent = tmp_path / "compare" / "agent"
+    agent.mkdir(parents=True)
+    redact_main([str(out / "traces.jsonl"), str(agent / "traces.jsonl")])
+    text = (agent / "traces.jsonl").read_text()
+    assert "6000 rpm" not in text  # the unit's quote
+    assert "Nebula limit is 6000" not in text  # the unit's statement
+    assert WITHHELD in text
+    (trace,) = [json.loads(line) for line in text.splitlines()]
+    assert trace["observations"][0]["output"]["units"] == ["u1", "u2"]
+    assert trace["output"]["answer"] == "6000 requests per minute."
+    (answer,) = [o for o in trace["observations"] if o.get("name") == "answer"]
+    assert answer["metadata"]["finish_reason"] == "stop"  # what compare_runs --traces reads
+    assert [m["role"] for m in answer["input"]] == ["system", "user"]
