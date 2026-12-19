@@ -84,6 +84,20 @@ jobs:
                   raise SystemExit(f"run {run_id} is {run.get('path')} ({run.get('conclusion')}), not a successful {path} run")
               print(path, run_id, "on", run["head_sha"][:12])
           EOF
+      - name: Check the detect run diagnosed this agent run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          # detect.yml's first job prints "agent.yml <run> on <sha>" after checking its source runs
+          job=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$REPO/actions/runs/$DETECT_RUN/jobs" \
+            | python3 -c "import json,sys; print(next(j['id'] for j in json.load(sys.stdin)['jobs'] if j['name'].startswith('list the failed questions')))")
+          curl -sSfL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$REPO/actions/jobs/$job/logs" > detect-failures.log
+          grep -Eq " agent\.yml $AGENT_RUN on [0-9a-f]{12}$" detect-failures.log \
+            || { echo "detect run $DETECT_RUN didn't diagnose agent run $AGENT_RUN"; exit 1; }
+          rm detect-failures.log
+          echo "detect run $DETECT_RUN diagnosed agent run $AGENT_RUN"
       - name: Check the secrets are set
         env:
           KFAAS_READ_TOKEN: ${{ secrets.KFAAS_READ_TOKEN }}
@@ -158,7 +172,8 @@ jobs:
         run: |
           test -n "$LLM_MODEL" || { echo "set the LLM_MODEL repository variable"; exit 1; }
           uv run --project kfaas-src --frozen python -m kfaas.from_evidence \
-            data/corpus.jsonl detector/details.jsonl out --access public --on "$(date -u +%F)"
+            data/corpus.jsonl detector/details.jsonl out --access public --on "$(date -u +%F)" \
+            --serve-unreviewed-for-tuning
       - name: Encrypt the units (nothing with unit or document text is uploaded in the clear)
         if: always()
         env:

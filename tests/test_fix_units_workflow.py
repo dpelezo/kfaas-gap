@@ -90,3 +90,23 @@ def test_units_come_only_from_tuning_failures(tmp_path):
         (tmp_path / "detector" / "details.jsonl").write_text(rows)
         result = _run(script, {}, cwd=tmp_path)
         assert (result.returncode == 0) is ok, result.stderr
+
+
+def test_the_detect_run_must_have_diagnosed_the_chosen_agent_run():
+    step = TEXT[TEXT.index("- name: Check the detect run diagnosed this agent run") :]
+    step = step[: step.index("\n      - ", 10)]
+    assert "/actions/runs/$DETECT_RUN/jobs" in step
+    assert "list the failed questions" in step
+    assert 'grep -Eq " agent\\.yml $AGENT_RUN on [0-9a-f]{12}$"' in step
+    # it runs before anything is fetched or compiled
+    assert TEXT.index("Check the detect run diagnosed this agent run") < TEXT.index("Fetch the benchmark")
+
+
+def test_the_check_matches_what_the_detect_workflow_prints():
+    detect = (WORKFLOW.parent / "detect.yml").read_text(encoding="utf-8")
+    assert 'print(path, run_id, "on", run["head_sha"][:12])' in detect
+    assert "name: list the failed questions (scorer side)" in detect
+
+
+def test_the_serve_file_is_asked_for_by_name():
+    assert "--serve-unreviewed-for-tuning" in TEXT[TEXT.index("python -m kfaas.from_evidence") :]
