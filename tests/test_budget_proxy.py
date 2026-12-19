@@ -366,3 +366,104 @@ def test_each_attempt_ends_before_the_client_gives_up(tmp_path):
     )
     assert _call(proxy)[0] == 200
     assert fake.timeouts == [300, 150.0]  # the retry may run only until 590 s after the call began
+
+
+# ---- the dollar cap ----
+
+
+def _capped(tmp_path, *replies, max_usd):
+    fake = Fake(*replies)
+    log = tmp_path / "calls.jsonl"
+    proxy = Proxy(
+        Budget(1_000_000, max_usd=max_usd),
+        FAKE_KEY,
+        str(log),
+        "https://up.example",
+        fake,
+        sleep=SLEEPS.append,
+    )
+    return proxy, fake, log
+
+
+def test_no_call_is_forwarded_once_the_reported_cost_reaches_the_cap(tmp_path):
+    reply = (200, "text/event-stream", _sse(usage=USAGE))  # $0.01 a call
+    proxy, fake, _ = _capped(tmp_path, reply, reply, max_usd=0.01)
+    assert _call(proxy)[0] == 200
+    status, _, body = _call(proxy)
+    assert status == 402
+    assert b"cost cap of $0.01 is reached" in body
+    assert len(fake.seen) == 1
+
+
+def test_a_reply_without_cost_stops_a_capped_proxy_for_good(tmp_path):
+    usage = {"input_tokens": 10, "output_tokens": 2}
+    reply = (200, "text/event-stream", _sse(usage=usage))
+    proxy, fake, _ = _capped(tmp_path, reply, reply, max_usd=1.0)
+    assert _call(proxy)[0] == 200
+    status, _, body = _call(proxy)
+    assert status == 402
+    assert b"no cost" in body
+    assert len(fake.seen) == 1
+
+
+def test_without_a_cap_a_reply_without_cost_doesnt_stop_the_proxy(tmp_path):
+    usage = {"input_tokens": 10, "output_tokens": 2}
+    reply = (200, "text/event-stream", _sse(usage=usage))
+    proxy, fake, _ = _proxy(tmp_path, reply, reply)
+    assert _call(proxy)[0] == 200
+    assert _call(proxy)[0] == 200
+
+
+def test_the_cap_must_be_positive(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_KEY)
+    with pytest.raises(SystemExit, match="positive, finite number of dollars"):
+        main(["--budget", "1000", "--log", str(tmp_path / "c.jsonl"), "--max-usd", "0"])
+
+
+# ---- after Qodo's review of #70 ----
+
+
+def test_calls_in_flight_hold_their_price_against_the_cap(tmp_path):
+    budget = Budget(1_000_000, max_usd=0.02)
+    budget.reserve(1000)
+    budget.settle(1000, 1000, cost=0.01)  # $0.01 for 1,000 tokens
+    assert budget.reserve(500) is None  # about $0.005 held
+    refusal = budget.reserve(800)  # about $0.008 more: 0.01 + 0.005 + 0.008 > 0.02
+    assert refusal is not None
+    assert "doesn't fit what is left of the cost cap" in refusal
+    budget.settle(500, 500, cost=0.005)
+    assert budget.in_flight_cost == pytest.approx(0.0, abs=1e-12)
+
+
+def test_a_failed_stream_with_no_cost_stops_a_capped_proxy(tmp_path):
+    failed = (
+        200,
+        "text/event-stream",
+        _sse(usage={"input_tokens": 10, "output_tokens": 0}).replace(
+            b"response.completed", b"response.failed"
+        ),
+    )
+    proxy, fake, _ = _capped(tmp_path, failed, (200, "text/event-stream", _sse(usage=USAGE)), max_usd=1.0)
+    status, _, _ = _call(proxy)
+    assert status != 200
+    assert len(fake.seen) == 1  # no retry once the cap can't be kept
+
+
+def test_an_error_reply_with_tokens_but_no_cost_stops_a_capped_proxy(tmp_path):
+    body = json.dumps(
+        {"error": {"message": "bad"}, "usage": {"input_tokens": 10, "output_tokens": 0}}
+    ).encode()
+    proxy, fake, _ = _capped(
+        tmp_path, (400, "application/json", body), (200, "text/event-stream", _sse(usage=USAGE)), max_usd=1.0
+    )
+    assert _call(proxy)[0] == 400
+    status, _, body = _call(proxy)
+    assert status == 402
+    assert b"no cost" in body
+
+
+@pytest.mark.parametrize("value", ["inf", "nan"])
+def test_the_cap_must_be_finite(tmp_path, monkeypatch, value):
+    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_KEY)
+    with pytest.raises(SystemExit, match="finite"):
+        main(["--budget", "1000", "--log", str(tmp_path / "c.jsonl"), "--max-usd", value])

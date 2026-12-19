@@ -30,6 +30,9 @@ on:
       token_budget:
         description: "Token budget for the compiler (100,000 to 4,000,000)"
         default: "1500000"
+      max_usd:
+        description: "Dollar cap on the cost the replies report: no call once it is reached (0.01 to 20)"
+        default: "0.20"
 
 permissions:
   contents: read
@@ -50,6 +53,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
+      MAX_USD: ${{ inputs.max_usd }}
       DETECT_RUN: ${{ inputs.detect_run_id }}
       AGENT_RUN: ${{ inputs.agent_run_id }}
       KFAAS_REF: ${{ inputs.kfaas_ref }}
@@ -67,6 +71,13 @@ jobs:
           budget = os.environ["BUDGET"]
           if not (budget.isdigit() and 100_000 <= int(budget) <= 4_000_000):
               raise SystemExit(f"token_budget must be a whole number from 100,000 to 4,000,000, got {budget!r}")
+          max_usd = os.environ.get("MAX_USD", "")
+          try:
+              cap = float(max_usd)
+          except ValueError:
+              cap = 0.0
+          if not 0.01 <= cap <= 20:
+              raise SystemExit(f"max_usd must be a number of dollars from 0.01 to 20, got {max_usd!r}")
           EOF
       - name: Check the runs are successful runs of the right workflows
         env:
@@ -163,8 +174,13 @@ jobs:
         run: test "$(git -C kfaas-src rev-parse HEAD)" = "$KFAAS_REF"
       - name: Install the compiler (fails if its uv.lock is out of date)
         run: uv sync --locked --project kfaas-src --python 3.12
+      - name: Print current prices (a guide; the cost cap stops the run)
+        env:
+          PRICE_MODEL: ${{ vars.LLM_MODEL }}
+        run: python3 -I tools/price_check.py "$PRICE_MODEL" "$BUDGET" "$MAX_USD" 0.3
       - name: Draft units from the cited documents (prints counts only)
         env:
+          LLM_COST_CAP_USD: ${{ inputs.max_usd }}
           LLM_MODEL: ${{ vars.LLM_MODEL }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           LLM_TOKEN_BUDGET: ${{ inputs.token_budget }}

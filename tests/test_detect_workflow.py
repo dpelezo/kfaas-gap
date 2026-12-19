@@ -53,7 +53,7 @@ def _script(step_name: str) -> str:
 def _run(script, env, cwd=None):
     return subprocess.run(
         [sys.executable, "-c", script],
-        env={**env, "PATH": "", "PYTHONPATH": str(ROOT)},
+        env={"MAX_USD": "0.50", **env, "PATH": "", "PYTHONPATH": str(ROOT)},
         cwd=cwd,
         capture_output=True,
         text=True,
