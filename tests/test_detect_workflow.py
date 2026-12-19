@@ -308,3 +308,58 @@ def test_quotes_are_off_by_default_and_reach_the_detector_only_when_true():
     detect = jobs()["detect"]
     assert "QUOTES: ${{ inputs.quotes }}" in detect
     assert 'if [ "$QUOTES" = "true" ]; then deeper+=(--quotes); fi' in detect
+
+
+# ---- resuming a run that stopped early ----
+
+
+@pytest.mark.parametrize(
+    ("changes", "error"),
+    [
+        ({"RESUME_RUN": "50509993960"}, None),
+        ({"RESUME_RUN": ""}, None),
+        ({"RESUME_RUN": "5050x"}, "must be a run number"),
+        ({"RESUME_RUN": "1", "LIMIT": "5"}, "split tuning and limit 0"),
+        (
+            {
+                "RESUME_RUN": "1",
+                "SPLIT": "held_out",
+                "CONFIRM": "held-out once",
+                "MODEL": "anthropic/claude-haiku-5.5",
+                "POOL": "50",
+                "DEEP_K": "100",
+                "BUDGET": "22000000",
+            },
+            "split tuning and limit 0",
+        ),
+    ],
+)
+def test_a_resume_is_checked(changes, error):
+    result = _run(_script("Check inputs"), {**DEFAULTS, **changes})
+    assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr
+
+
+def test_a_resume_diagnoses_only_what_was_left_and_merges():
+    detect = jobs()["detect"]
+    check = detect.index("- name: Check the run to resume")
+    listing = detect.index("- name: List what the run to resume left")
+    run = detect.index("- name: Run the detector")
+    assert check < listing < run
+    # the run to resume is checked against this run's agent and evaluate runs, from its own log
+    step = detect[check:listing]
+    assert 'grep -Eq " agent\\.yml $AGENT_RUN on [0-9a-f]{12}$"' in step
+    assert 'grep -Eq " evaluate\\.yml $EVALUATE_RUN on [0-9a-f]{12}$"' in step
+    assert 'j["name"].startswith("run the gap detector")' in step
+    assert "merge_detect --remaining failed/failed_ids.json previous failed/remaining_ids.json" in detect
+    body = detect[run:]
+    assert 'if [ -n "$RESUME_RUN" ]; then failed=failed/remaining_ids.json; out=detector-part; fi' in body
+    assert "merge_detect failed/failed_ids.json previous detector-part detector" in body
+    assert body.index("bench.system.detect run/traces.jsonl") < body.index(
+        "merge_detect failed/failed_ids.json"
+    )
+
+
+def test_the_resume_check_matches_what_this_workflow_prints():
+    assert 'print(path, run_id, "on", run["head_sha"][:12])' in TEXT
+    assert "name: list the failed questions (scorer side)" in TEXT
+    assert "name: run the gap detector (system side)" in TEXT
