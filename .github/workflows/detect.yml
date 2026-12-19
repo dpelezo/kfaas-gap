@@ -343,7 +343,8 @@ jobs:
           AGENT_RUN: ${{ inputs.agent_run_id }}
           EVALUATE_RUN: ${{ inputs.evaluate_run_id }}
         run: |
-          # its detector job finished (it keeps what it paid for even when it stopped early), and its
+          # a dispatch of this workflow on main, whose detector job ran to the end (succeeding, or
+          # failing after a budget or credit stop: it keeps what it paid for either way), and whose
           # failures job checked the same agent and evaluate runs as this one
           api="https://api.github.com/repos/$REPO/actions"
           curl -sSf -H "Authorization: Bearer $GH_TOKEN" "$api/runs/$RESUME_RUN" > resume-run.json
@@ -353,9 +354,11 @@ jobs:
           run, jobs = json.load(open("resume-run.json")), json.load(open("resume-jobs.json"))["jobs"]
           if run.get("path") != ".github/workflows/detect.yml":
               raise SystemExit(f"run {run.get('id')} is {run.get('path')}, not a detect.yml run")
+          if run.get("head_branch") != "main" or run.get("event") != "workflow_dispatch":
+              raise SystemExit(f"the run to resume ran on {run.get('head_branch')} ({run.get('event')}), not a dispatch on main")
           detector = [j for j in jobs if j["name"].startswith("run the gap detector")]
-          if not detector or detector[0]["conclusion"] != "success":
-              raise SystemExit("the run to resume has no finished detector job")
+          if not detector or detector[0]["conclusion"] not in ("success", "failure"):
+              raise SystemExit("the run to resume has no detector job that ran to the end")
           print(next(j["id"] for j in jobs if j["name"].startswith("list the failed questions")))
           EOF
           )
@@ -373,6 +376,31 @@ jobs:
           path: previous
           run-id: ${{ inputs.resume_run_id }}
           github-token: ${{ github.token }}
+      - name: Check the run to resume used this run's settings (before any call)
+        if: inputs.resume_run_id != ''
+        env:
+          MODEL_NOW: ${{ inputs.model || vars.LLM_MODEL }}
+        run: |
+          python3 - <<'EOF'
+          import json, os
+          summary = json.load(open("previous/summary.json"))
+          settings, deep = summary["settings"], summary["settings"]["deeper_search"]
+          vectors = os.environ["VECTORS_RUN"]
+          wanted = {
+              "checker model": (summary["usage"]["model"], os.environ["MODEL_NOW"]),
+              "deep_k": (settings["deep_k"], int(os.environ["DEEP_K"])),
+              "quotes": ("quotes" in settings, os.environ["QUOTES"] == "true"),
+              "deeper search": (deep.get("kind"), "keyword+vector" if vectors else "keyword"),
+          }
+          if vectors:
+              wanted["pool"] = (deep.get("pool"), int(os.environ["POOL"]))
+              wanted["reranker"] = (deep.get("reranker"), os.environ["RERANKER"] or None)
+              wanted["vectors run"] = (deep.get("vectors_run"), vectors)
+          differ = [f"{k} ({then!r} then, {now!r} now)" for k, (then, now) in wanted.items() if then != now]
+          if differ:
+              raise SystemExit("the run to resume used other settings: " + "; ".join(differ))
+          print("the run to resume used this run's settings")
+          EOF
       - name: List what the run to resume left (only with resume_run_id)
         if: inputs.resume_run_id != ''
         run: uv run python -m bench.system.merge_detect --remaining failed/failed_ids.json previous failed/remaining_ids.json

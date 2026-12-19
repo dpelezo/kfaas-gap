@@ -363,3 +363,94 @@ def test_the_resume_check_matches_what_this_workflow_prints():
     assert 'print(path, run_id, "on", run["head_sha"][:12])' in TEXT
     assert "name: list the failed questions (scorer side)" in TEXT
     assert "name: run the gap detector (system side)" in TEXT
+
+
+# ---- after Qodo's review of #71 ----
+
+
+def _resume_script():
+    detect = jobs()["detect"]
+    step = detect[detect.index("- name: Check the run to resume (only") :]
+    return step.split("python3 - <<'EOF'\n", 1)[1].split("\n          EOF", 1)[0]
+
+
+@pytest.mark.parametrize(
+    ("run", "detector", "error"),
+    [
+        ({"head_branch": "main", "event": "workflow_dispatch"}, "success", None),
+        ({"head_branch": "main", "event": "workflow_dispatch"}, "failure", None),  # a budget stop exits 2
+        ({"head_branch": "main", "event": "workflow_dispatch"}, "cancelled", "ran to the end"),
+        ({"head_branch": "feature", "event": "workflow_dispatch"}, "success", "not a dispatch on main"),
+        ({"head_branch": "main", "event": "push"}, "success", "not a dispatch on main"),
+    ],
+)
+def test_the_run_to_resume_is_a_dispatch_on_main_whose_detector_ran_to_the_end(
+    tmp_path, run, detector, error
+):
+    (tmp_path / "resume-run.json").write_text(
+        json.dumps({"id": 1, "path": ".github/workflows/detect.yml", **run})
+    )
+    jobs_ = [
+        {"id": 7, "name": "list the failed questions (scorer side)", "conclusion": "success"},
+        {"id": 8, "name": "run the gap detector (system side)", "conclusion": detector},
+    ]
+    (tmp_path / "resume-jobs.json").write_text(json.dumps({"jobs": jobs_}))
+    result = _run(textwrap.dedent(_resume_script()), {}, cwd=tmp_path)
+    if error is None:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "7"
+    else:
+        assert error in result.stderr, result.stderr
+
+
+def _settings_env(**changes):
+    env = {
+        "MODEL_NOW": "m/x",
+        "DEEP_K": "100",
+        "QUOTES": "true",
+        "VECTORS_RUN": "49050926700",
+        "POOL": "50",
+        "RERANKER": "",
+    }
+    return {**env, **changes}
+
+
+def _previous(tmp_path, **deep):
+    (tmp_path / "previous").mkdir(exist_ok=True)
+    summary = {
+        "settings": {
+            "deep_k": 100,
+            "quotes": {"min_words": 4},
+            "deeper_search": {
+                "kind": "keyword+vector",
+                "pool": 50,
+                "reranker": None,
+                "vectors_run": "49050926700",
+                **deep,
+            },
+        },
+        "usage": {"model": "m/x"},
+    }
+    (tmp_path / "previous" / "summary.json").write_text(json.dumps(summary))
+
+
+@pytest.mark.parametrize(
+    ("changes", "error"),
+    [
+        ({}, None),
+        ({"MODEL_NOW": "m/other"}, "checker model"),
+        ({"DEEP_K": "80"}, "deep_k"),
+        ({"QUOTES": "false"}, "quotes"),
+        ({"POOL": "40"}, "pool"),
+        ({"VECTORS_RUN": "1"}, "vectors run"),
+        ({"VECTORS_RUN": ""}, "deeper search"),
+    ],
+)
+def test_the_run_to_resume_must_have_used_this_runs_settings_before_any_call(tmp_path, changes, error):
+    _previous(tmp_path)
+    detect = jobs()["detect"]
+    step = detect[detect.index("- name: Check the run to resume used this run's settings") :]
+    script = textwrap.dedent(step.split("python3 - <<'EOF'\n", 1)[1].split("\n          EOF", 1)[0])
+    result = _run(script, _settings_env(**changes), cwd=tmp_path)
+    assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr
+    assert detect.index("used this run's settings") < detect.index("- name: Run the detector")

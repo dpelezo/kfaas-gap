@@ -80,6 +80,9 @@ def merge(failed_path: str, first_dir: str, second_dir: str, out_dir: str) -> di
         )
     if not {r["id"] for r in second_labels} <= set(left):
         raise SystemExit("the second run diagnosed failures the first had already diagnosed, or others")
+    errored = {e.get("id") for e in second.get("errors", [])}
+    if not errored <= set(left):
+        raise SystemExit("the second run lists errors for failures the first didn't leave")
     if first["settings"] != second["settings"]:
         raise SystemExit("the two runs' settings differ")
     if first["usage"]["model"] != second["usage"]["model"]:
@@ -104,7 +107,10 @@ def merge(failed_path: str, first_dir: str, second_dir: str, out_dir: str) -> di
         "settings": first["settings"],
         "usage": {
             "model": first["usage"]["model"],
-            **{k: sum(p.get(k) or 0 for p in parts) for k in ("calls", "prompt_tokens", "completion_tokens")},
+            **{
+                k: sum(p.get(k) or 0 for p in parts)
+                for k in ("calls", "prompt_tokens", "completion_tokens", "unconfirmed_tokens")
+            },
             "cost_usd": round(sum(p.get("cost_usd") or 0.0 for p in parts), 6),
             "parts": parts,
         },

@@ -8,13 +8,14 @@ from bench.system.merge_detect import main, merge, remaining
 SETTINGS = {"deeper_search": {"kind": "keyword"}, "deep_k": 100, "quotes": {"min_words": 4}}
 
 
-def _usage(model="m/x", calls=1, cost=0.1):
+def _usage(model="m/x", calls=1, cost=0.1, unconfirmed=0):
     return {
         "model": model,
         "calls": calls,
         "prompt_tokens": 100 * calls,
         "completion_tokens": calls,
         "cost_usd": cost,
+        "unconfirmed_tokens": unconfirmed,
     }
 
 
@@ -137,3 +138,19 @@ def test_the_command_lists_then_merges(tmp_path, failed, capsys):
     second = _run(tmp_path, "second", 2, ["q2", "q4"])
     main([failed, first, second, str(tmp_path / "out")])
     assert "merged: 4 of 4 failures diagnosed" in capsys.readouterr().out
+
+
+# ---- after Qodo's review of #71 ----
+
+
+def test_unconfirmed_tokens_are_summed(tmp_path, failed):
+    first = _run(tmp_path, "first", 4, ["q1", "q3"], errors=["q2", "q4"], usage=_usage(unconfirmed=500))
+    second = _run(tmp_path, "second", 2, ["q2", "q4"], usage=_usage(unconfirmed=300))
+    assert merge(failed, first, second, str(tmp_path / "out"))["usage"]["unconfirmed_tokens"] == 800
+
+
+def test_a_second_run_with_errors_outside_what_was_left_is_refused(tmp_path, failed):
+    first = _run(tmp_path, "first", 4, ["q1", "q3"], errors=["q2", "q4"])
+    second = _run(tmp_path, "second", 2, ["q2"], errors=["q9"])
+    with pytest.raises(SystemExit, match="errors for failures the first didn't leave"):
+        merge(failed, first, second, str(tmp_path / "out"))
