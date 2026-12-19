@@ -21,6 +21,9 @@ on:
       token_budget:
         description: "Token budget for the judge (input + output, 100,000 to 8,000,000)"
         default: "2000000"
+      max_usd:
+        description: "Dollar cap on the cost the replies report: no call once it is reached (0.01 to 20)"
+        default: "0.50"
       max_concurrent:
         description: "Judge calls at once (1 to 4)"
         default: "2"
@@ -54,6 +57,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
+      MAX_USD: ${{ inputs.max_usd }}
       RUN_ID: ${{ inputs.agent_run_id }}
       BUDGET: ${{ inputs.token_budget }}
       MAX_CONCURRENT: ${{ inputs.max_concurrent }}
@@ -77,6 +81,13 @@ jobs:
               raise SystemExit(f"token_budget must be a whole number from 100,000 to 8,000,000, got {budget!r}")
           if not (concurrent.isdigit() and 1 <= int(concurrent) <= 4):
               raise SystemExit(f"max_concurrent must be a whole number from 1 to 4, got {concurrent!r}")
+          max_usd = os.environ.get("MAX_USD", "")
+          try:
+              cap = float(max_usd)
+          except ValueError:
+              cap = 0.0
+          if not 0.01 <= cap <= 20:
+              raise SystemExit(f"max_usd must be a number of dollars from 0.01 to 20, got {max_usd!r}")
           EOF
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -151,12 +162,17 @@ jobs:
           python3 -m venv /tmp/evaluator-env
           /tmp/evaluator-env/bin/pip install --quiet openai==3.68.0 anthropic==2.20.0 pydantic==2.14.4 \
             python-dotenv==1.2.4 pyyaml==6.0.4
+      - name: Print current prices (a guide; the cost cap stops the run)
+        env:
+          PRICE_MODEL: ${{ env.JUDGE_MODEL }}
+        run: python3 -I tools/price_check.py "$PRICE_MODEL" "$BUDGET" "$MAX_USD" 0.1
       - name: Judge the answers through the budget proxy
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
           mkdir -p eval
-          python3 -m bench.scorer.budget_proxy --port 8787 --budget "$BUDGET" --max-concurrent "$MAX_CONCURRENT" \
+          python3 -m bench.scorer.budget_proxy --port 8787 --budget "$BUDGET" --max-usd "$MAX_USD" \
+            --max-concurrent "$MAX_CONCURRENT" \
             --log "$PWD/eval/calls.jsonl" & proxy=$!
           sleep 2
           cd evaluator

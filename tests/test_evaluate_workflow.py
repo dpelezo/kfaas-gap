@@ -54,7 +54,11 @@ def _script(step_name: str) -> str:
 
 def _run(script: str, env: dict[str, str], cwd: pathlib.Path | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, "-I", "-c", script], env={**env, "PATH": ""}, cwd=cwd, capture_output=True, text=True
+        [sys.executable, "-I", "-c", script],
+        env={"MAX_USD": "0.50", **env, "PATH": ""},
+        cwd=cwd,
+        capture_output=True,
+        text=True,
     )
 
 
