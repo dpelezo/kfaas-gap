@@ -639,3 +639,41 @@ def test_a_default_run_records_no_reflection(tmp_path):
     trace = _rows(out / "traces.jsonl")[0]
     assert "reflect" not in trace["observations"][0]["input"]
     assert [o["name"] for o in trace["observations"]] == ["retrieve", "answer"]
+
+
+def test_a_failed_reflection_is_logged_against_the_reflection_and_its_prompt(tmp_path):
+    from bench.system.baseline_agent import REFLECT_PROMPT
+
+    summary, seen, out = _reflect_run(tmp_path, [DRAFT, 500])
+    assert len(seen) == 2
+    assert summary["errors_this_run"] == 1
+    assert summary["complete"] is False
+    (error,) = _rows(out / "errors.jsonl")
+    generations = error["observations"][1:]
+    assert [(g["name"], g["level"]) for g in generations] == [("draft", "DEFAULT"), ("reflect", "ERROR")]
+    assert generations[1]["input"][0]["content"] == REFLECT_PROMPT
+    assert all(g["model"] == "test/model" for g in generations)
+    assert summary["reflect_this_run"]["queries"] == 0  # counters describe answered questions
+
+
+def test_reflection_counters_add_up_to_the_questions_answered(tmp_path):
+    transport, _ = _transport(
+        [DRAFT, _reflection("Nebula tracker limit"), FINAL, GOOD, _reflection(""), GOOD, "?"]
+    )
+    rows = [
+        {"id": f"q_{i}", "question": f"What is the Nebula limit {i}?", "split": "tuning"} for i in range(3)
+    ]
+    (tmp_path / "q.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    summary = run(
+        str(tmp_path / "q.jsonl"),
+        reflect_search,
+        fetch_more,
+        _client(transport),
+        str(tmp_path / "r"),
+        split="tuning",
+        reflect=True,
+    )
+    counts = summary["reflect_this_run"]
+    assert summary["answered_this_run"] == 3
+    assert counts["queries"] + counts["empty_queries"] == 3
+    assert (counts["queries"], counts["not_json"], counts["documents_added"]) == (1, 1, 2)

@@ -234,9 +234,11 @@ def make_trace(
     extra: int = 0,
     steps: tuple[Step, ...] = (),
     reflect_query: str | None = None,
+    last: str = "answer",
 ) -> dict:
-    """`steps` are the generations before the answer (the draft, the reflection); `reflect_query`
-    is the reflection's query when reflection is on ("" for none)."""
+    """`steps` are the generations before the last one (the draft, the reflection); `reflect_query`
+    is the reflection's query when reflection is on ("" for none). `last` names the last generation:
+    "answer", or the call that failed (an error trace for a failed reflection says "reflect")."""
     trace_id = str(uuid.uuid4())
     query: dict[str, Any] = {"query": item["question"], "k": TOP_K, "index": "keyword-bm25"}
     if extra:
@@ -267,7 +269,7 @@ def make_trace(
         },
     }
     generations = [_generation(trace_id, *step, None) for step in steps]
-    generations.append(_generation(trace_id, "answer", messages, reply, problems, error))
+    generations.append(_generation(trace_id, last, messages, reply, problems, error))
     return {
         "id": trace_id,
         "name": "baseline-agent",
@@ -476,6 +478,7 @@ def run(
             steps: list[Step] = []
             reflect_query: str | None = None
             added: list[Retrieved] = []
+            last = "answer"  # the call in flight: an error is logged against it, with its messages
             try:
                 reply = client.chat(messages, max_tokens=MAX_ANSWER_TOKENS)
                 if reflect:
@@ -484,7 +487,9 @@ def run(
                     reply = None  # until the reflection is done, the draft isn't the answer
                     steps = [("draft", messages, draft, draft_problems)]
                     rmessages = build_reflect_messages(item["question"], docs, draft_answer)
+                    last, draft_messages, messages = "reflect", messages, rmessages
                     rreply = client.chat(rmessages, max_tokens=MAX_REFLECT_TOKENS)
+                    last, messages = "answer", draft_messages
                     reflect_query, rproblems = parse_reflection(rreply.content)
                     steps.append(("reflect", rmessages, rreply, rproblems))
                     added = reflect_more(reflect_query, search, fetch, docs) if reflect_query else []
@@ -514,6 +519,7 @@ def run(
                     extra_fields,
                     tuple(steps),
                     reflect_query,
+                    last,
                 )
                 _set_model(trace, client.model)
                 error_log.write(json.dumps(trace, ensure_ascii=False) + "\n")
@@ -540,6 +546,7 @@ def run(
                 extra_fields,
                 tuple(steps),
                 reflect_query,
+                last if error else "answer",
             )
             _set_model(trace, client.model)
             if error:
@@ -555,6 +562,7 @@ def run(
             finish_reasons[finish] += 1
             problem_kinds.update(p.split(":", 1)[0] for p in problems)
             if reflect:
+                # answered questions only, like the counters above: queries + empty_queries = answered
                 reflections["queries" if reflect_query else "empty_queries"] += 1
                 reflections["not_json"] += any(s[0] == "reflect" and s[3] for s in steps)
                 reflections["documents_added"] += len(added)
