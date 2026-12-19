@@ -38,7 +38,8 @@ PYTHONPATH=src uv run python -m kfaas_gaps.import_traces langsmith runs.jsonl tr
 - **Langfuse:** traces with their observations as full objects. A retrieval step is an observation of type `retriever`, or one whose name contains `retriev` (`--retrieval-name` changes it).
 - **LangSmith:** runs grouped by `trace_id`. The root run holds the question; runs of type `retriever` hold the documents.
 - **Documents:** LangChain style (`page_content`, `metadata`) or flat. Their ID, path, title and date come from the usual keys, and `--doc-id-key`, `--question-key` and the others name your own.
-- **Nothing is guessed:** a trace without a question or a document ID is skipped, and a summary counts every skip.
+- **Paths:** the detector reads each document from the index by ID and path, so a document needs a path; `--id-is-path` uses the ID when the index stores documents under their IDs.
+- **Nothing is guessed:** a trace without a question or a usable document is skipped, and a summary counts every skip. If nothing can be imported, an existing output is left as it was.
 
 The detector also needs the search index the agent used, to search deeper and read documents by ID; `kfaas_gaps.keyword_index` is the one this repo builds.
 

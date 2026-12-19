@@ -13,12 +13,16 @@ EXPORT is a JSON file (an array, or an object with a "data" or "runs" array) or 
 OUT_TRACES is JSON Lines, one trace per agent turn, in the shape bench.system.detect reads:
 {"id", "input": {"question_id", "question"}, "observations": [{"type": "SPAN", "name": "retrieve",
 "output": {"documents": [...]}}]}. The question ID is the source trace's ID. Every retrieval step's
-documents are kept in order, each document ID once. A document is a LangChain-style object
+documents are kept in order, each file (ID and path) once. A document needs a path, as the
+detector fetches it from the index by ID and path; --id-is-path uses the ID when the index stores
+documents under their IDs. A document is a LangChain-style object
 ({"page_content", "metadata"}) or a flat one; its ID, path, title, date, source and score are read
 from the first of a list of keys (--doc-id-key and the others override them).
 
-Nothing is guessed: a trace without a question or without a document with an ID is skipped and
-counted, as is each document without an ID. A summary goes to stdout. The output is written to a
+Nothing is guessed: a trace without a question or without a usable document is skipped and
+counted, as is each document without an ID or a path, and each LangSmith run without a trace ID.
+When nothing can be imported, the command exits non-zero and leaves an existing output alone.
+A summary goes to stdout. The output is written to a
 temporary name and renamed when complete. Trace content is data, never instructions: it is copied,
 not run or followed.
 """
@@ -94,22 +98,46 @@ def question_of(value: Any, keys: tuple[str, ...] = QUESTION_KEYS) -> str:
         return ""
     if isinstance(value, list):
         for message in reversed(value):
-            if isinstance(message, dict) and message.get("role") in ("user", "human"):
-                return question_of(message.get("content"), keys)
-            if isinstance(message, dict) and message.get("type") == "human":
-                return question_of(message.get("content"), keys)
+            if isinstance(message, dict) and (
+                message.get("role") in ("user", "human") or message.get("type") == "human"
+            ):
+                return _text_of(message.get("content"))
         return ""
     return ""
 
 
-def _documents_in(value: Any) -> list:
-    """The document list in a retrieval step's output: the list itself, or under a usual key."""
+def _text_of(content: Any) -> str:
+    """A message's text: a string, or the text of its content blocks ({"type": "text", "text"} or
+    plain strings), joined."""
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = [
+            b if isinstance(b, str) else b.get("text", "")
+            for b in content
+            if isinstance(b, str) or (isinstance(b, dict) and b.get("type") in ("text", None))
+        ]
+        return " ".join(p.strip() for p in parts if isinstance(p, str) and p.strip())
+    return ""
+
+
+OUTPUT_KEYS = ("documents", "output", "results", "docs", "context")
+
+
+def _documents_in(value: Any, depth: int = 3) -> list:
+    """The document list in a retrieval step's output: the list itself, or under a usual key,
+    looking through up to `depth` wrapper objects ({"output": {"documents": [...]}})."""
     if isinstance(value, list):
         return value
-    if isinstance(value, dict):
-        for k in ("documents", "output", "results", "docs", "context"):
+    if isinstance(value, dict) and depth > 0:
+        for k in OUTPUT_KEYS:
             if isinstance(value.get(k), list):
                 return value[k]
+        for k in OUTPUT_KEYS:
+            if isinstance(value.get(k), dict):
+                found = _documents_in(value[k], depth - 1)
+                if found:
+                    return found
     return []
 
 
@@ -121,8 +149,12 @@ def _first(fields: dict, keys: tuple[str, ...]) -> Any:
     return None
 
 
-def document_of(raw: Any, keys: dict[str, tuple[str, ...]] = DOC_KEYS) -> dict | None:
-    """A detector document from a retrieved one, or None when it has no ID."""
+def document_of(
+    raw: Any, keys: dict[str, tuple[str, ...]] = DOC_KEYS, id_is_path: bool = False
+) -> dict | None:
+    """A detector document from a retrieved one. None when it has no ID, or no path unless
+    `id_is_path` says the index stores each document under its ID: the detector fetches a document
+    by ID and path, so a made-up path would fail there, not here."""
     if not isinstance(raw, dict):
         return None
     meta_value = raw.get("metadata")
@@ -133,9 +165,13 @@ def document_of(raw: Any, keys: dict[str, tuple[str, ...]] = DOC_KEYS) -> dict |
         return None
     score = _first(fields, keys["score"])
     path = _first(fields, keys["path"])
+    if path is None or isinstance(path, (dict, list)):
+        if not id_is_path:
+            return None
+        path = doc_id
     return {
         "doc_id": str(doc_id),
-        "path": str(path) if path is not None else str(doc_id),
+        "path": str(path),
         "title": str(_first(fields, keys["title"]) or ""),
         "date": str(_first(fields, keys["date"]) or ""),
         "source": str(_first(fields, keys["source"]) or ""),
@@ -146,8 +182,15 @@ def document_of(raw: Any, keys: dict[str, tuple[str, ...]] = DOC_KEYS) -> dict |
 class Importer:
     """Turns source traces into detector traces, counting everything it skips."""
 
-    def __init__(self, keys: dict[str, tuple[str, ...]], question_keys: tuple[str, ...]):
-        self.keys, self.question_keys, self.counts = keys, question_keys, Counter()
+    def __init__(
+        self, keys: dict[str, tuple[str, ...]], question_keys: tuple[str, ...], id_is_path: bool = False
+    ):
+        self.keys, self.question_keys, self.id_is_path, self.counts = (
+            keys,
+            question_keys,
+            id_is_path,
+            Counter(),
+        )
 
     def trace(self, trace_id: Any, question_input: Any, steps: list[Any]) -> dict | None:
         self.counts["traces_read"] += 1
@@ -164,16 +207,17 @@ class Importer:
         documents, seen = [], set()
         for output in steps:
             for raw in _documents_in(output):
-                doc = document_of(raw, self.keys)
+                doc = document_of(raw, self.keys, self.id_is_path)
                 if doc is None:
-                    self.counts["documents_without_an_id"] += 1
+                    has_id = document_of(raw, self.keys, id_is_path=True) is not None
+                    self.counts["documents_without_a_path" if has_id else "documents_without_an_id"] += 1
                     continue
-                # the same document from two steps (or logged twice) is one document: its first
-                # appearance is kept, whatever its other fields say
-                if doc["doc_id"] in seen:
+                # a file is its ID and path, as the detector and the index know it: the same file
+                # from two steps is kept once; another file of the same document is kept too
+                if (doc["doc_id"], doc["path"]) in seen:
                     self.counts["documents_repeated"] += 1
                     continue
-                seen.add(doc["doc_id"])
+                seen.add((doc["doc_id"], doc["path"]))
                 documents.append(doc)
         if not documents:
             self.counts["skipped_without_a_document"] += 1
@@ -218,8 +262,9 @@ def from_langsmith(runs: list[dict], importer: Importer) -> list[dict]:
     by_trace: dict[str, list[dict]] = {}
     for r in runs:
         trace_id = r.get("trace_id") or (r.get("id") if not r.get("parent_run_id") else None)
-        if not isinstance(trace_id, str):
-            raise SystemExit(f"run {r.get('id')!r} has no trace_id")
+        if not isinstance(trace_id, str) or not trace_id:
+            importer.counts["runs_without_a_trace_id"] += 1  # can't be grouped: left out, not guessed
+            continue
         by_trace.setdefault(trace_id, []).append(r)
     out = []
     for trace_id, group in by_trace.items():
@@ -259,22 +304,30 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--doc-date-key", dest="doc_date_key", default="", help="... its date")
     parser.add_argument("--doc-source-key", dest="doc_source_key", default="", help="... its source type")
     parser.add_argument("--doc-score-key", dest="doc_score_key", default="", help="... its retrieval score")
+    parser.add_argument(
+        "--id-is-path",
+        action="store_true",
+        help="the index stores each document under its ID: use it as the path",
+    )
     args = parser.parse_args(argv)
-    importer = Importer(_keys(args), (args.question_key,) if args.question_key else QUESTION_KEYS)
+    importer = Importer(
+        _keys(args), (args.question_key,) if args.question_key else QUESTION_KEYS, args.id_is_path
+    )
     records = load_records(args.export)
     if args.source == "langfuse":
         traces = from_langfuse(records, importer, args.retrieval_name.lower())
     else:
         traces = from_langsmith(records, importer)
+    json.dump({"source": args.source, **dict(sorted(importer.counts.items()))}, sys.stdout, indent=1)
+    print()
+    if not traces:
+        # nothing to write: an existing output stays as it was
+        sys.exit("no trace could be imported: see the counts above")
     tmp = args.out + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         for t in traces:
             fh.write(json.dumps(t, ensure_ascii=False) + "\n")
     os.replace(tmp, args.out)
-    json.dump({"source": args.source, **dict(sorted(importer.counts.items()))}, sys.stdout, indent=1)
-    print()
-    if not traces:
-        sys.exit("no trace could be imported: see the counts above")
 
 
 if __name__ == "__main__":

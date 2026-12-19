@@ -8,6 +8,8 @@ from kfaas_gaps.import_traces import document_of, load_records, main, question_o
 
 
 def _doc(doc_id, title="", **meta):
+    if "url" not in meta:
+        meta.setdefault("path", f"kb/{doc_id}.md")
     return {
         "page_content": f"text of {doc_id}",
         "type": "Document",
@@ -36,7 +38,11 @@ LANGFUSE = [
                 "name": "kb-search",
                 "startTime": "2026-12-01T10:00:02Z",
                 "output": {
-                    "documents": [_doc("d3", "SSO guide", score=0.9), _doc("d1"), {"page_content": "no id"}]
+                    "documents": [
+                        _doc("d3", "SSO guide", score=0.9),
+                        _doc("d1", url="https://kb/d1"),
+                        {"page_content": "no id"},
+                    ]
                 },
             },
             {
@@ -182,6 +188,7 @@ def test_keys_can_be_named_when_an_app_uses_its_own(tmp_path):
         "kb_id",
         "--doc-title-key",
         "heading",
+        "--id-is-path",
     )
     (doc,) = trace["observations"][0]["output"]["documents"]
     assert (doc["doc_id"], doc["path"], doc["title"]) == ("K-7", "K-7", "VPN")
@@ -253,8 +260,17 @@ def test_a_document_needs_an_id_and_takes_flat_or_langchain_fields():
     assert document_of({"page_content": "x"}) is None
     assert document_of("just text") is None
     assert document_of({"id": {"nested": 1}}) is None
-    flat = document_of({"doc_id": "D", "title": "T", "score": True})
+    assert document_of({"doc_id": "D", "title": "T"}) is None  # no path: none is made up
+    flat = document_of({"doc_id": "D", "title": "T", "score": True}, id_is_path=True)
     assert flat == {"doc_id": "D", "path": "D", "title": "T", "date": "", "source": "", "score": 0.0}
+    assert document_of({"doc_id": "D", "path": "kb/d.md"}) == {
+        "doc_id": "D",
+        "path": "kb/d.md",
+        "title": "",
+        "date": "",
+        "source": "",
+        "score": 0.0,
+    }
 
 
 def test_imported_traces_run_through_the_detector(tmp_path):
@@ -276,3 +292,86 @@ def test_imported_traces_run_through_the_detector(tmp_path):
     summary = run(str(traces), ["lf-9"], search, fetch, Usage(needed=["d3"]), str(tmp_path / "out"))
     assert summary["complete"] is True
     assert summary["by_cause"] == {"model": 1}
+
+
+# ---- the review round on #67 ----
+
+
+def test_skipped_traces_and_documents_are_counted(tmp_path, capsys):
+    records = [
+        {"input": "No ID?", "observations": [{"type": "RETRIEVER", "output": [_doc("d1")]}]},
+        {
+            "id": "t-ids",
+            "input": "Only bad documents?",
+            "observations": [{"type": "RETRIEVER", "output": [{"x": 1}]}],
+        },
+        {
+            "id": "t-paths",
+            "input": "No paths?",
+            "observations": [{"type": "RETRIEVER", "output": [{"id": "d7"}]}],
+        },
+        {"id": "t-ok", "input": "Fine?", "observations": [{"type": "RETRIEVER", "output": [_doc("d1")]}]},
+    ]
+    assert [t["id"] for t in _run(tmp_path, "langfuse", records)] == ["t-ok"]
+    counts = json.loads(capsys.readouterr().out)
+    assert counts["skipped_without_an_id"] == 1
+    assert counts["skipped_without_a_document"] == 2
+    assert counts["documents_without_an_id"] == 1
+    assert counts["documents_without_a_path"] == 1
+
+
+def test_files_sharing_a_document_id_are_both_kept():
+    from kfaas_gaps.import_traces import Importer
+
+    importer = Importer(document_keys(), ("question",))
+    step = [_doc("d1", path="kb/a.md"), _doc("d1", path="kb/b.md"), _doc("d1", path="kb/a.md")]
+    made = importer.trace("t", "q?", [step])
+    assert made is not None
+    assert [d["path"] for d in made["observations"][0]["output"]["documents"]] == ["kb/a.md", "kb/b.md"]
+    assert importer.counts["documents_repeated"] == 1
+
+
+def test_a_langsmith_run_without_a_trace_id_is_counted_and_the_rest_imported(tmp_path, capsys):
+    stray = {
+        "id": "r9",
+        "parent_run_id": "r1",
+        "run_type": "retriever",
+        "outputs": {"documents": [_doc("d8")]},
+    }
+    (trace,) = _run(tmp_path, "langsmith", [*LANGSMITH, stray])
+    assert trace["id"] == "ls-1"
+    assert json.loads(capsys.readouterr().out)["runs_without_a_trace_id"] == 1
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        [
+            {"type": "text", "text": "What is the SLA"},
+            {"type": "image_url", "image_url": "x"},
+            {"type": "text", "text": "for P1?"},
+        ],
+        ["What is the SLA", "for P1?"],
+    ],
+)
+def test_a_question_in_content_blocks_is_read(content):
+    assert question_of({"messages": [{"role": "user", "content": content}]}) == "What is the SLA for P1?"
+
+
+def test_documents_nested_in_an_output_wrapper_are_found():
+    from kfaas_gaps.import_traces import _documents_in
+
+    assert _documents_in({"output": {"documents": [1, 2]}}) == [1, 2]
+    assert _documents_in({"output": {"result": {"documents": [1]}}}) == []  # an unknown key isn't searched
+    deep = {"output": {"output": {"output": {"output": {"documents": [1]}}}}}
+    assert _documents_in(deep) == []  # past the depth limit
+
+
+def test_an_import_that_finds_nothing_leaves_an_existing_output_alone(tmp_path):
+    out = tmp_path / "traces.jsonl"
+    out.write_text('{"kept": true}\n')
+    export = _write(tmp_path, "lf.json", [LANGFUSE[1]])
+    with pytest.raises(SystemExit, match="no trace could be imported"):
+        main(["langfuse", export, str(out)])
+    assert out.read_text() == '{"kept": true}\n'
+    assert not (tmp_path / "traces.jsonl.tmp").exists()
