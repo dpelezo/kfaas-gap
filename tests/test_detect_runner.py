@@ -104,3 +104,28 @@ def test_the_options_are_checked_before_any_work(tmp_path, args, error):
     failed.write_text("[]")
     with pytest.raises(SystemExit, match=error):
         main([str(tmp_path / "t.jsonl"), str(failed), str(tmp_path / "i.sqlite"), str(tmp_path / "o"), *args])
+
+
+def test_with_quotes_the_summary_records_the_setting_and_unverified_citations(tmp_path):
+    from tests.test_detector import QuoteChat, fetch_facts
+
+    class QuoteUsage(QuoteChat):
+        def usage_report(self):
+            return {"calls": len(self.calls)}
+
+    out = tmp_path / "out"
+    chat = QuoteUsage(needed=["d3"], quote={"d3": "a sentence that no document holds anywhere"})
+    summary = run(_traces(tmp_path, ["q_a"]), ["q_a"], search, fetch_facts, chat, str(out), quotes=True)
+    assert summary["settings"]["quotes"] == {"min_words": 4, "check_tokens": 600}
+    assert summary["unverified_citations"] >= 1
+    details = (out / "details.jsonl").read_text()
+    assert '"unverified": ["d3"]' in details
+    assert "no document holds" not in details  # never the quote
+
+
+def test_without_quotes_the_summary_is_as_before(tmp_path):
+    summary = run(
+        _traces(tmp_path, ["q_a"]), ["q_a"], search, fetch, Usage(needed=["d3"]), str(tmp_path / "o")
+    )
+    assert "quotes" not in summary["settings"]
+    assert "unverified_citations" not in summary

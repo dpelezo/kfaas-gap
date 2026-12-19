@@ -68,6 +68,7 @@ DEFAULTS = {
     "RERANKER": "",
     "POOL": "40",
     "DEEP_K": "80",
+    "QUOTES": "false",
     "MODEL": "",
     "LIMIT": "0",
     "SPLIT": "tuning",
@@ -155,6 +156,21 @@ DEFAULTS = {
             "no probe limit",
         ),
         ({"LIMIT": "05"}, "leading zeros"),
+        ({"QUOTES": "true"}, None),
+        ({"QUOTES": "True"}, "written plainly"),
+        ({"QUOTES": ""}, "written plainly"),
+        (
+            {
+                "SPLIT": "held_out",
+                "CONFIRM": "held-out once",
+                "MODEL": "anthropic/claude-haiku-5.5",
+                "POOL": "50",
+                "DEEP_K": "100",
+                "BUDGET": "22000000",
+                "QUOTES": "true",
+            },
+            "these differ: quotes",
+        ),
     ],
 )
 def test_the_inputs_are_checked(changes, error):
@@ -284,3 +300,11 @@ def test_the_evaluation_must_have_judged_this_agent_run(tmp_path, split, source,
         cwd=tmp_path,
     )
     assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr
+
+
+def test_quotes_are_off_by_default_and_reach_the_detector_only_when_true():
+    text = (ROOT / ".github" / "workflows" / "detect.yml").read_text(encoding="utf-8")
+    assert re.search(r'quotes:\n\s+description: "[^"]*"\n\s+default: "false"', text)
+    detect = jobs()["detect"]
+    assert "QUOTES: ${{ inputs.quotes }}" in detect
+    assert 'if [ "$QUOTES" = "true" ]; then deeper+=(--quotes); fi' in detect

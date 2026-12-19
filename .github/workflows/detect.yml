@@ -51,6 +51,9 @@ on:
       deep_k:
         description: "Deeper documents read per failed question (10 to 100, at most 2 x pool)"
         default: "80"
+      quotes:
+        description: "true: every citation needs a quote that code finds in the document (tuning only). Default false"
+        default: "false"
       model:
         description: "Checker model (empty: the LLM_MODEL repository variable)"
         default: ""
@@ -95,6 +98,7 @@ jobs:
       RERANKER: ${{ inputs.reranker }}
       POOL: ${{ inputs.pool }}
       DEEP_K: ${{ inputs.deep_k }}
+      QUOTES: ${{ inputs.quotes }}
       MODEL: ${{ inputs.model }}
       LIMIT: ${{ inputs.limit }}
       CONFIRM: ${{ inputs.confirm }}
@@ -132,11 +136,13 @@ jobs:
               raise SystemExit("a held_out run diagnoses every failure: no probe limit")
           # held_out runs only the condition bench/plan.md fixes
           frozen = {"MODEL": "anthropic/claude-haiku-5.5", "VECTORS_RUN": "49050926700", "RERANKER": "",
-                    "POOL": "50", "DEEP_K": "100", "BUDGET": "22000000"}
+                    "POOL": "50", "DEEP_K": "100", "BUDGET": "22000000", "QUOTES": "false"}
           if split == "held_out":
               differ = [k.lower() for k, v in frozen.items() if os.environ[k] != v]
               if differ:
                   raise SystemExit(f"a held_out run uses the settings bench/plan.md fixes; these differ: {', '.join(differ)}")
+          if os.environ["QUOTES"] not in ("false", "true"):
+              raise SystemExit(f"quotes must be true or false, written plainly, got {os.environ['QUOTES']!r}")
           model = os.environ["MODEL"]
           if model and not re.fullmatch(r"[\w.-]+/[\w.:-]+", model):
               raise SystemExit(f"not a model name: {model!r}")
@@ -250,6 +256,7 @@ jobs:
       RERANKER: ${{ inputs.reranker }}
       POOL: ${{ inputs.pool }}
       DEEP_K: ${{ inputs.deep_k }}
+      QUOTES: ${{ inputs.quotes }}
       LIMIT: ${{ inputs.limit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -343,6 +350,7 @@ jobs:
             deeper=(--vectors vectors --corpus-sha256 "$corpus" --pool "$POOL" --vectors-run "$VECTORS_RUN")
             if [ -n "$RERANKER" ]; then deeper+=(--reranker "$RERANKER"); fi
           fi
+          if [ "$QUOTES" = "true" ]; then deeper+=(--quotes); fi
           echo "checker model: $LLM_MODEL"
           failed=failed/failed_ids.json
           if [ "$LIMIT" != "0" ]; then failed=failed/probe_ids.json; fi  # written by the step before
