@@ -430,3 +430,212 @@ def test_the_command_line_needs_a_field_index_for_extra_files(tmp_path, capsys):
     with pytest.raises(SystemExit):
         main([_questions(tmp_path), "keyword.sqlite", str(tmp_path / "r"), "--extra-fields", "5"])
     assert "--extra-fields needs --field-index" in capsys.readouterr().err
+
+
+# --reflect (issue #60): draft, reflection, and one more search when the reflection names a gap
+
+
+def reflect_search(question, k):
+    if question.startswith("Nebula tracker"):
+        hits = [
+            Hit("d1", "slack", "slack/a.json", "2026-03-04", "eng", 2.0),  # already shown: skipped
+            Hit("d3", "slack", "slack/c.json", "2026-03-05", "eng", 1.5),
+            Hit("d3", "slack", "slack/c2.json", "2026-03-05", "eng", 1.4),  # d3's second file: skipped
+            Hit("d4", "jira", "jira/d.json", "", "t", 1.0),
+        ]
+        return hits[:k]
+    if question == "only shown documents":
+        return [Hit("d2", "jira", "jira/b.json", "", "t", 1.0)]
+    return search(question, k)
+
+
+DRAFT = json.dumps({"answer": NOT_FOUND, "document_ids": []})
+FINAL = json.dumps({"answer": "The tracker says 6000.", "document_ids": ["d3"]})
+
+
+def _reflection(query, missing="the tracker's limit"):
+    return json.dumps({"missing": missing, "query": query})
+
+
+def _reflect_run(tmp_path, replies, out="run"):
+    transport, seen = _transport(replies)
+    summary = run(
+        _questions(tmp_path),
+        reflect_search,
+        fetch_more,
+        _client(transport),
+        str(tmp_path / out),
+        split="tuning",
+        reflect=True,
+    )
+    return summary, seen, tmp_path / out
+
+
+def _rows(path):
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def test_a_reflection_query_adds_new_documents_and_the_question_is_answered_again(tmp_path):
+    summary, seen, out = _reflect_run(tmp_path, [DRAFT, _reflection("Nebula tracker limit"), FINAL])
+    assert len(seen) == 3
+    from bench.system.baseline_agent import REFLECT_PROMPT, SYSTEM_PROMPT
+
+    draft_call, reflect_call, final_call = (s["messages"] for s in seen)
+    assert draft_call[0]["content"] == SYSTEM_PROMPT
+    assert "[document 3]" not in draft_call[1]["content"]
+    assert reflect_call[0]["content"] == REFLECT_PROMPT
+    assert reflect_call[1]["content"].endswith(f"Draft answer: {NOT_FOUND}")
+    assert seen[1]["max_tokens"] == 200
+    assert final_call[0]["content"] == SYSTEM_PROMPT
+    assert "[document 3] id=d3" in final_call[1]["content"]
+    assert "[document 4] id=d4" in final_call[1]["content"]
+    (answer,) = _rows(out / "answers.jsonl")
+    assert answer["answer"] == "The tracker says 6000."
+    assert answer["document_ids"] == ["d3"]
+    (trace,) = _rows(out / "traces.jsonl")
+    span, *generations = trace["observations"]
+    assert [(g["name"], g["model"]) for g in generations] == [
+        ("draft", "test/model"),
+        ("reflect", "test/model"),
+        ("answer", "test/model"),
+    ]
+    assert [(d["doc_id"], d["via"]) for d in span["output"]["documents"]] == [
+        ("d1", "keyword"),
+        ("d2", "keyword"),
+        ("d3", "reflect"),
+        ("d4", "reflect"),
+    ]
+    assert span["input"]["reflect"] == {"query": "Nebula tracker limit", "k": 5, "index": "keyword-bm25"}
+    assert summary["reflect_this_run"] == {
+        "queries": 1,
+        "empty_queries": 0,
+        "not_json": 0,
+        "documents_added": 2,
+        "queries_adding_nothing": 0,
+    }
+    assert summary["usage"]["calls"] == 3
+    settings = json.loads((out / "run.json").read_text())
+    assert settings["reflect"]["extra"] == 5
+    assert len(settings["reflect"]["prompt_sha256"]) == 64
+
+
+@pytest.mark.parametrize(
+    ("reflection", "counter"),
+    [
+        (_reflection("", missing=""), "empty_queries"),
+        ("I think it is fine.", "not_json"),
+        (_reflection("only shown documents"), "queries_adding_nothing"),
+    ],
+)
+def test_without_new_documents_the_draft_is_the_answer(tmp_path, reflection, counter):
+    summary, seen, out = _reflect_run(tmp_path, [GOOD, reflection])
+    assert len(seen) == 2
+    (answer,) = _rows(out / "answers.jsonl")
+    assert answer["answer"] == "5000 requests per minute."
+    (trace,) = _rows(out / "traces.jsonl")
+    span, *generations = trace["observations"]
+    assert [g["name"] for g in generations] == ["reflect", "answer"]
+    assert [d["via"] for d in span["output"]["documents"]] == ["keyword", "keyword"]
+    assert summary["reflect_this_run"][counter] == 1
+    assert summary["reflect_this_run"]["documents_added"] == 0
+
+
+def test_a_failed_final_answer_is_logged_with_its_steps_and_retried(tmp_path):
+    summary, _, out = _reflect_run(tmp_path, [DRAFT, _reflection("Nebula tracker limit"), 500])
+    assert summary["complete"] is False
+    assert summary["errors_this_run"] == 1
+    assert not (out / "answers.jsonl").read_text()
+    (error,) = _rows(out / "errors.jsonl")
+    assert [(g["name"], g["level"]) for g in error["observations"][1:]] == [
+        ("draft", "DEFAULT"),
+        ("reflect", "DEFAULT"),
+        ("answer", "ERROR"),
+    ]
+    # the retry starts the question again from its draft
+    summary, seen, _ = _reflect_run(tmp_path, [GOOD, _reflection("")], out="run")
+    assert summary["complete"] is True
+    assert len(seen) == 2
+
+
+def test_a_budget_spent_during_the_reflection_steps_stops_cleanly(tmp_path):
+    # 600,000 tokens a call against 1,000,000: the draft and the reflection run, the final answer is refused
+    transport, seen = _transport([DRAFT, _reflection("Nebula tracker limit")], usage=(600_000, 0))
+    summary = run(
+        _questions(tmp_path),
+        reflect_search,
+        fetch_more,
+        _client(transport, budget=1_000_000),
+        str(tmp_path / "r"),
+        split="tuning",
+        reflect=True,
+    )
+    assert len(seen) == 2
+    assert summary["stopped_by_budget"] is True
+    assert summary["complete"] is False
+    assert not (tmp_path / "r" / "answers.jsonl").read_text()
+
+
+def test_reflection_traces_are_read_by_the_scorer_like_any_other(tmp_path):
+    from bench.scorer.causes import retrieved_ids
+    from bench.scorer.compare_runs import _cut_replies
+
+    _, _, out = _reflect_run(tmp_path, [DRAFT, _reflection("Nebula tracker limit"), FINAL])
+    (trace,) = _rows(out / "traces.jsonl")
+    assert retrieved_ids(trace) == {"d1", "d2", "d3", "d4"}  # the final answer saw all four
+    agent = tmp_path / "eval" / "agent"
+    agent.mkdir(parents=True)
+    trace["input"]["question_id"] = "q_0000000000aa"
+    (agent / "traces.jsonl").write_text(json.dumps(trace) + "\n")
+    assert _cut_replies(str(tmp_path / "eval")) == {"q_0000000000aa": False}
+
+
+def test_parse_reflection_cleans_the_query_and_never_raises():
+    from bench.system.baseline_agent import parse_reflection
+
+    assert parse_reflection('Sure: {"missing": "x", "query": "  Nebula    tracker  "}') == (
+        "Nebula tracker",
+        [],
+    )
+    assert parse_reflection(json.dumps({"query": "w " * 300}))[0] == ("w " * 100).strip()
+    for bad in ("", "{not json}", '{"query": 3}', "[]"):
+        assert parse_reflection(bad) == ("", ["reflection was not the requested JSON"])
+
+
+def test_bad_reflect_settings_are_refused(tmp_path):
+    transport, _ = _transport([])
+    out = str(tmp_path / "r")
+    with pytest.raises(ValueError, match="separate conditions"):
+        run(
+            _questions(tmp_path),
+            search,
+            fetch,
+            _client(transport),
+            out,
+            split="tuning",
+            reflect=True,
+            extra_fields=1,
+            extra_search=title_path_search,
+            field_index_id="f:1",
+        )
+    for split in ("held_out", "all"):
+        with pytest.raises(ValueError, match="reflect is a tuning experiment"):
+            run(_questions(tmp_path), search, fetch, _client(transport), out, split=split, reflect=True)
+
+
+def test_resuming_with_reflection_switched_is_refused(tmp_path):
+    _reflect_run(tmp_path, [GOOD, _reflection("")])
+    transport, _ = _transport([GOOD])
+    with pytest.raises(SystemExit, match="reflect"):
+        run(_questions(tmp_path), search, fetch, _client(transport), str(tmp_path / "run"), split="tuning")
+
+
+def test_a_default_run_records_no_reflection(tmp_path):
+    transport, seen = _transport([GOOD] * 3)
+    out = tmp_path / "run"
+    summary = run(_questions(tmp_path), search, fetch, _client(transport), str(out))
+    assert len(seen) == 3
+    assert "reflect" not in json.loads((out / "run.json").read_text())
+    assert "reflect_this_run" not in summary
+    trace = _rows(out / "traces.jsonl")[0]
+    assert "reflect" not in trace["observations"][0]["input"]
+    assert [o["name"] for o in trace["observations"]] == ["retrieve", "answer"]
