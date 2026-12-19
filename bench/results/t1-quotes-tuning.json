@@ -1,0 +1,136 @@
+{
+ "issue": 65,
+ "result": "MISS (bar: at least 52/67 right and fewer than 34 answered without gold evidence)",
+ "detect_run": "50437737838",
+ "commit": "24ac579",
+ "inputs": {
+  "agent_run": "49186609528",
+  "evaluate_run": "49189602789"
+ },
+ "compared_with": {
+  "detect_run": "49432028295",
+  "agree": 52,
+  "answered_without_gold_evidence": 34
+ },
+ "detector_summary": {
+  "failed": 68,
+  "labelled": 68,
+  "complete": true,
+  "stopped_reason": null,
+  "errors": [],
+  "by_cause": {
+   "missing_knowledge": 5,
+   "model": 20,
+   "retrieval": 43
+  },
+  "checks": 272,
+  "unverified_citations": 6,
+  "questions_with_problems": 27,
+  "settings": {
+   "deeper_search": {
+    "kind": "keyword+vector",
+    "pool": 50,
+    "reranker": null,
+    "vectors_run": "49050926700",
+    "corpus_sha256": "b6479f8b8068794552c225638c2fbd30acf5bb30eefa1bdc36f132bc4b6f09dd",
+    "embedding_model_sha256": "dcc52dedc73755de62156d8cce48d99856550891584e3a4a35d23f6f178fa9a8"
+   },
+   "deep_k": 100,
+   "retrieved_words": 1500,
+   "deeper_words": 800,
+   "batch": 10,
+   "carry": 5,
+   "rewrites": 2,
+   "rewrite_k": 10,
+   "complete_k": 30,
+   "quotes": {
+    "min_words": 4,
+    "check_tokens": 600
+   }
+  },
+  "usage": {
+   "model": "anthropic/claude-haiku-5.5",
+   "calls": 279,
+   "prompt_tokens": 7027473,
+   "completion_tokens": 63751,
+   "budget": 12000000,
+   "budget_unenforceable": null,
+   "unconfirmed_tokens": 0,
+   "cost_usd": 0.734623,
+   "providers": {
+    "Claude Platform on AWS": 67,
+    "Google": 128,
+    "Anthropic": 25,
+    "Azure": 44,
+    "Amazon Bedrock": 15
+   },
+   "by_provider": {
+    "Amazon Bedrock": {
+     "calls": 15,
+     "prompt_tokens": 343399,
+     "completion_tokens": 3057,
+     "cost_usd": 0.035868,
+     "usd_per_million_tokens": 0.1035
+    },
+    "Anthropic": {
+     "calls": 25,
+     "prompt_tokens": 623190,
+     "completion_tokens": 5582,
+     "cost_usd": 0.06511,
+     "usd_per_million_tokens": 0.1036
+    },
+    "Azure": {
+     "calls": 44,
+     "prompt_tokens": 1243382,
+     "completion_tokens": 7137,
+     "cost_usd": 0.127907,
+     "usd_per_million_tokens": 0.1023
+    },
+    "Claude Platform on AWS": {
+     "calls": 67,
+     "prompt_tokens": 1872803,
+     "completion_tokens": 16213,
+     "cost_usd": 0.195387,
+     "usd_per_million_tokens": 0.1034
+    },
+    "Google": {
+     "calls": 128,
+     "prompt_tokens": 2944699,
+     "completion_tokens": 31762,
+     "cost_usd": 0.310351,
+     "usd_per_million_tokens": 0.1043
+    }
+   }
+  }
+ },
+ "t1_breakdown": {
+  "failed": 67,
+  "agree": 48,
+  "by_cause_and_gold": {
+   "model -> model, gold all cited": 5,
+   "model -> model, gold all shown, none cited": 1,
+   "model -> retrieval, gold all cited": 1,
+   "retrieval -> missing_knowledge, gold all cited": 2,
+   "retrieval -> missing_knowledge, gold never shown": 1,
+   "retrieval -> missing_knowledge, gold some cited": 2,
+   "retrieval -> model, gold all cited": 1,
+   "retrieval -> model, gold all shown, none cited": 1,
+   "retrieval -> model, gold never shown": 10,
+   "retrieval -> model, gold some cited": 1,
+   "retrieval -> retrieval, gold all cited": 8,
+   "retrieval -> retrieval, gold all shown, none cited": 7,
+   "retrieval -> retrieval, gold never shown": 17,
+   "retrieval -> retrieval, gold partly shown, none cited": 4,
+   "retrieval -> retrieval, gold some cited": 6
+  },
+  "answered_without_gold_evidence": 42,
+  "details_not_scored": 1,
+  "problems": {
+   "complete check named ids it wasn't shown as new, or not as a list": 16,
+   "complete check reply was not the requested JSON": 2,
+   "deeper check reply was not the requested JSON": 18,
+   "other": 7,
+   "retrieved check reply was not the requested JSON": 11
+  }
+ }
+}
