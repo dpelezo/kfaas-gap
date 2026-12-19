@@ -45,6 +45,9 @@ on:
       token_budget:
         description: "Token budget for the run (at least 30,000 per question, at most 12,000,000; each call must fit what is left)"
         default: "1500000"
+      max_usd:
+        description: "Dollar cap on the cost the replies report: no call once it is reached (0.01 to 20)"
+        default: "0.50"
       split:
         description: "Split: tuning, or held_out (once per condition, after bench/plan.md fixes the condition)"
         type: choice
@@ -81,6 +84,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
+      MAX_USD: ${{ inputs.max_usd }}
       LIMIT: ${{ inputs.limit }}
       BUDGET: ${{ inputs.token_budget }}
       SPLIT: ${{ inputs.split }}
@@ -147,6 +151,13 @@ jobs:
                   f"token_budget {budget} is too small for {limit} questions with reflect: "
                   f"allow at least 70,000 per question ({70_000 * int(limit):,})"
               )
+          max_usd = os.environ.get("MAX_USD", "")
+          try:
+              cap = float(max_usd)
+          except ValueError:
+              cap = 0.0
+          if not 0.01 <= cap <= 20:
+              raise SystemExit(f"max_usd must be a number of dollars from 0.01 to 20, got {max_usd!r}")
           EOF
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -188,6 +199,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
+      MAX_USD: ${{ inputs.max_usd }}
       PYTHONPATH: src
       LIMIT: ${{ inputs.limit }}
       SPLIT: ${{ inputs.split }}
@@ -271,8 +283,14 @@ jobs:
             | tar -xzf - -C units
           test -s units/serve.jsonl || { echo "the fix-units run has no serve.jsonl"; exit 1; }
           echo "$(wc -l < units/serve.jsonl) units to serve"
+      - name: Print current prices (a guide; the cost cap stops the run)
+        env:
+          BUDGET: ${{ inputs.token_budget }}
+          PRICE_MODEL: ${{ vars.LLM_MODEL }}
+        run: python3 -I tools/price_check.py "$PRICE_MODEL" "$BUDGET" "$MAX_USD" 0.05
       - name: Run the agent on the split's questions
         env:
+          LLM_COST_CAP_USD: ${{ inputs.max_usd }}
           LLM_MODEL: ${{ vars.LLM_MODEL }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           LLM_TOKEN_BUDGET: ${{ inputs.token_budget }}

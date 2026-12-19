@@ -56,6 +56,8 @@ def test_a_call_counts_tokens_cost_and_host():
         "budget_unenforceable": None,
         "unconfirmed_tokens": 0,
         "cost_usd": 0.001,
+        "cost_cap_usd": None,
+        "unconfirmed_cost_usd": 0.0,
         "providers": {"FakeHost": 1},
         "by_provider": {
             "FakeHost": {
@@ -385,3 +387,88 @@ def test_a_refused_reply_is_not_counted_for_its_provider():
     with pytest.raises(LLMError):
         c.chat([{"role": "user", "content": "q"}])
     assert c.usage_report()["by_provider"] == {}
+
+
+# ---- the dollar cap ----
+
+MSG = [{"role": "user", "content": "q"}]
+
+
+def test_no_call_once_the_reported_cost_reaches_the_cap():
+    t = FakeTransport((200, _reply(cost=0.006)), (200, _reply(cost=0.006)))
+    c = _client(t, cost_cap=0.01)
+    c.chat(MSG, max_tokens=1)
+    c.chat(MSG, max_tokens=1)  # $0.006 spent; this call, about 2 tokens at the run's rate, fits
+    with pytest.raises(BudgetExceededError, match=r"cost cap of \$0.01 reached"):
+        c.chat(MSG, max_tokens=1)
+    assert len(t.requests) == 2
+    assert c.usage_report()["cost_cap_usd"] == 0.01
+
+
+def test_a_call_that_would_not_fit_at_the_runs_rate_is_refused_before_it_is_sent():
+    # 15 tokens cost $0.009 (0.0006 a token); the next call's estimate is 801 tokens: about $0.48
+    t = FakeTransport((200, _reply(cost=0.009)))
+    c = _client(t, cost_cap=0.05)
+    c.chat(MSG, max_tokens=800)
+    with pytest.raises(BudgetExceededError, match="doesn't fit the .* left of the cost cap"):
+        c.chat(MSG, max_tokens=800)
+    assert len(t.requests) == 1
+
+
+def test_a_reply_with_no_cost_stops_a_capped_run_for_good():
+    no_cost = json.dumps(
+        {
+            "choices": [{"message": {"content": "x"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+        }
+    ).encode()
+    t = FakeTransport((200, no_cost), (200, _reply()))
+    c = _client(t, cost_cap=1.0)
+    with pytest.raises(BudgetUnenforceableError, match="no cost"):
+        c.chat(MSG)
+    with pytest.raises(BudgetUnenforceableError, match="no further calls"):
+        c.chat(MSG)
+    report = c.usage_report()
+    assert (report["calls"], report["prompt_tokens"], report["completion_tokens"]) == (1, 3, 2)
+    assert len(t.requests) == 1
+
+
+def test_without_a_cap_a_reply_with_no_cost_is_fine():
+    no_cost = json.dumps(
+        {
+            "choices": [{"message": {"content": "x"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+        }
+    ).encode()
+    c = _client(FakeTransport((200, no_cost)))
+    assert c.chat(MSG).content == "x"
+
+
+def test_a_timed_out_attempt_counts_its_estimated_cost_against_the_cap():
+    t = FakeTransport(
+        (200, _reply(prompt=1000, completion=0, cost=0.001)), TimeoutError(), (200, _reply(cost=0.0))
+    )
+    c = _client(t, cost_cap=1.0)
+    c.chat(MSG)
+    c.chat(MSG, max_tokens=800)  # the first attempt times out, the retry answers
+    report = c.usage_report()
+    assert report["unconfirmed_cost_usd"] == pytest.approx(801 * 0.001 / 1000)
+    assert c.spent == pytest.approx(0.001 + 801 * 0.001 / 1000)
+
+
+@pytest.mark.parametrize(
+    ("value", "error"), [("abc", "must be a number"), ("0", "positive"), ("-1", "positive")]
+)
+def test_the_cap_from_the_environment_must_be_a_positive_number(monkeypatch, value, error):
+    monkeypatch.setenv("LLM_MODEL", "test/model")
+    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_KEY)
+    monkeypatch.setenv("LLM_COST_CAP_USD", value)
+    with pytest.raises(LLMError, match=error):
+        ChatClient.from_env()
+
+
+def test_the_cap_is_read_from_the_environment(monkeypatch):
+    monkeypatch.setenv("LLM_MODEL", "test/model")
+    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_KEY)
+    monkeypatch.setenv("LLM_COST_CAP_USD", "0.75")
+    assert ChatClient.from_env().cost_cap == 0.75

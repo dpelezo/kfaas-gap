@@ -7,6 +7,7 @@ Mirrors agent-launchpad's client (same environment variables), without httpx:
     LLM_API_KEY       or OPENROUTER_API_KEY; LLM_API_KEY wins when both are set
     LLM_EXTRA_BODY    optional JSON merged into each request (never secrets)
     LLM_TOKEN_BUDGET  optional limit on prompt + completion tokens for this client
+    LLM_COST_CAP_USD  optional dollar cap on the cost the replies report
     LLM_RECORDING     off (default), record or replay
     LLM_RECORDING_PATH where recordings are read and written, one JSON object per line
 
@@ -16,7 +17,10 @@ prompt characters / 2 plus max_tokens, a deliberately high estimate (English tex
 4 characters per token), so spending stays under the budget unless the provider counts a
 prompt at under 2 characters per token. Reported usage is counted even when a reply is
 rejected, and a timed-out attempt (which may have been billed with no usage reported) keeps
-its estimate as unconfirmed spending. Recording saves each reply under a hash of
+its estimate as unconfirmed spending. With a cost cap, a call is refused once the cost the
+replies report reaches it, or when the call, priced at the run's rate so far, wouldn't fit what
+is left; a reply that reports no cost stops the run, since the cap can't then be kept.
+Recording saves each reply under a hash of
 its request; replay answers from those replies with no network call.
 """
 
@@ -102,6 +106,8 @@ class ChatClient:
     retries: int = 4
     extra_body: dict[str, Any] = field(default_factory=dict)
     budget: int | None = None
+    # dollars: no call once the reported cost (with timeouts' estimated cost) reaches it
+    cost_cap: float | None = None
     recording: str = "off"
     recording_path: str | None = None
     transport: Transport = field(default=urllib_transport, repr=False)
@@ -113,6 +119,8 @@ class ChatClient:
     unconfirmed_tokens: int = field(default=0, init=False)
     calls: int = field(default=0, init=False)
     cost: float = field(default=0.0, init=False)
+    # the estimated cost of attempts that may have been billed but reported nothing (timeouts)
+    unconfirmed_cost: float = field(default=0.0, init=False)
     providers: dict[str, int] = field(default_factory=dict, init=False)
     # per provider: calls, prompt and completion tokens, cost ("(none)" when the reply names none)
     by_provider: dict[str, dict[str, float]] = field(default_factory=dict, init=False)
@@ -129,6 +137,8 @@ class ChatClient:
         )
         if reserved:
             raise LLMError(f"LLM_EXTRA_BODY can't set {', '.join(reserved)}; those come from the client")
+        if self.cost_cap is not None and not self.cost_cap > 0:
+            raise LLMError(f"the cost cap must be a positive number of dollars, not {self.cost_cap!r}")
         if self.recording not in ("off", "record", "replay"):
             raise LLMError(f"LLM_RECORDING must be off, record or replay, not {self.recording!r}")
         if self.recording != "off" and not self.recording_path:
@@ -150,6 +160,11 @@ class ChatClient:
         if not model:
             raise LLMError("set LLM_MODEL")
         budget = os.environ.get("LLM_TOKEN_BUDGET")
+        cap = os.environ.get("LLM_COST_CAP_USD")
+        try:
+            cost_cap = float(cap) if cap else None
+        except ValueError:
+            raise LLMError(f"LLM_COST_CAP_USD must be a number of dollars, not {cap!r}") from None
         extra = os.environ.get("LLM_EXTRA_BODY")
         try:
             extra_body = json.loads(extra) if extra else {}
@@ -161,6 +176,7 @@ class ChatClient:
             base_url=(os.environ.get("LLM_BASE_URL") or DEFAULT_BASE_URL).rstrip("/"),
             extra_body=extra_body,
             budget=int(budget) if budget else None,
+            cost_cap=cost_cap,
             recording=recording,
             recording_path=os.environ.get("LLM_RECORDING_PATH") or None,
             **overrides,
@@ -175,7 +191,30 @@ class ChatClient:
         """A high estimate of a call's tokens: prompt characters / 2, plus the answer allowance."""
         return -(-sum(len(m.get("content") or "") for m in messages) // 2) + max_tokens
 
+    @property
+    def spent(self) -> float:
+        """Dollars reported, plus the estimated cost of attempts that reported nothing."""
+        return self.cost + self.unconfirmed_cost
+
+    def _rate(self) -> float:
+        """Dollars per token so far, from the replies that reported both."""
+        tokens = self.prompt_tokens + self.completion_tokens
+        return self.cost / tokens if tokens else 0.0
+
+    def _check_cost(self, estimate: int) -> None:
+        if self.cost_cap is None:
+            return
+        if self.spent >= self.cost_cap:
+            raise BudgetExceededError(f"cost cap of ${self.cost_cap:.2f} reached (${self.spent:.4f} spent)")
+        projected = estimate * self._rate()
+        if self.spent + projected > self.cost_cap:
+            raise BudgetExceededError(
+                f"the next call (about ${projected:.4f} at this run's rate) doesn't fit the "
+                f"${self.cost_cap - self.spent:.4f} left of the cost cap of ${self.cost_cap:.2f}"
+            )
+
     def _check_fits(self, estimate: int) -> None:
+        self._check_cost(estimate)
         if self.budget is None:
             return
         if self.used >= self.budget:
@@ -196,6 +235,8 @@ class ChatClient:
             "budget_unenforceable": self.unenforceable,
             "unconfirmed_tokens": self.unconfirmed_tokens,
             "cost_usd": round(self.cost, 6),
+            "cost_cap_usd": self.cost_cap,
+            "unconfirmed_cost_usd": round(self.unconfirmed_cost, 6),
             "providers": dict(self.providers),
             "by_provider": {name: _provider_report(row) for name, row in sorted(self.by_provider.items())},
         }
@@ -242,6 +283,8 @@ class ChatClient:
                 if self.budget is not None:
                     # the provider may have processed and billed it: keep the estimate as spent
                     self.unconfirmed_tokens += estimate
+                if self.cost_cap is not None:
+                    self.unconfirmed_cost += estimate * self._rate()
             if status == 200:
                 try:
                     return json.loads(raw)
@@ -321,7 +364,17 @@ class ChatClient:
                     problem = "the reply's token counts are negative"
                 elif "prompt_tokens" not in usage or "completion_tokens" not in usage:
                     problem = "the endpoint returned no token counts"
+        if problem is None and self.cost_cap is not None and usage.get("cost") is None:
+            problem = "the reply reported no cost"
         if problem is not None:
+            if problem == "the reply reported no cost":
+                # tokens are counted, but dollars can't be: stop for good rather than keep spending
+                self.calls += 1
+                self.prompt_tokens += prompt
+                self.completion_tokens += completion
+                self._count_provider(data, prompt, completion)
+                self.unenforceable = "the reply reported no cost, so the cost cap can't be enforced"
+                raise BudgetUnenforceableError(self.unenforceable)
             if self.budget is not None:
                 # tokens were spent and can't be counted: stop for good rather than keep spending
                 self.calls += 1

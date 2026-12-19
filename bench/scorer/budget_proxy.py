@@ -177,6 +177,8 @@ class Budget:
     used: int = 0
     in_flight: int = 0
     stopped: str | None = None
+    max_usd: float | None = None  # no call once the reported cost reaches it
+    cost: float = 0.0
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def reserve(self, estimate: int) -> str | None:
@@ -184,6 +186,8 @@ class Budget:
         with self.lock:
             if self.stopped:
                 return self.stopped
+            if self.max_usd is not None and self.cost >= self.max_usd:
+                return f"the cost cap of ${self.max_usd:.2f} is reached (${self.cost:.4f} reported)"
             if self.used + self.in_flight + estimate > self.limit:
                 return (
                     f"the call (estimated {estimate} tokens) doesn't fit what is left of the budget "
@@ -192,11 +196,16 @@ class Budget:
             self.in_flight += estimate
             return None
 
-    def settle(self, estimate: int, spent: int | None, stop_reason: str | None = None) -> None:
-        """Replace a reservation with what was spent (None: keep the estimate as spent)."""
+    def settle(
+        self, estimate: int, spent: int | None, stop_reason: str | None = None, cost: float | None = None
+    ) -> None:
+        """Replace a reservation with what was spent (None: keep the estimate as spent), and add
+        the cost the reply reported, if any."""
         with self.lock:
             self.in_flight -= estimate
             self.used += estimate if spent is None else spent
+            if cost is not None:
+                self.cost += cost
             if stop_reason and not self.stopped:
                 self.stopped = stop_reason
 
@@ -307,7 +316,11 @@ class Proxy:
         if failure is not None:
             # the provider accepted the call, then failed it: count what it reports, else keep the
             # estimate as spent, and let the call be retried; the budget still holds
-            self.budget.settle(estimate, None if counts is None else counts[0] + counts[1])
+            self.budget.settle(
+                estimate,
+                None if counts is None else counts[0] + counts[1],
+                cost=None if counts is None else counts[3],
+            )
             row.update(stream_failed=True, error_message=self._short(failure), estimate=estimate)
             message = json.dumps({"error": {"message": "the provider failed the response"}}).encode()
             return 502, "application/json", message, row, None
@@ -315,7 +328,10 @@ class Proxy:
             row.update(input_tokens=counts[0], output_tokens=counts[1], reasoning_tokens=counts[2])
             if counts[3] is not None:
                 row["cost"] = counts[3]
-            self.budget.settle(estimate, counts[0] + counts[1])
+            unpriced = None
+            if self.budget.max_usd is not None and counts[3] is None and status == 200:
+                unpriced = "a reply reported no cost, so the cost cap can't be enforced"
+            self.budget.settle(estimate, counts[0] + counts[1], stop_reason=unpriced, cost=counts[3])
         elif status == 200:
             stop = "a reply came back with no usable token counts, so the budget can't be enforced"
             self.budget.settle(estimate, None, stop_reason=stop)
@@ -393,6 +409,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--upstream", default=DEFAULT_UPSTREAM)
     parser.add_argument("--max-concurrent", type=int, default=MAX_CONCURRENT, help="calls forwarded at once")
     parser.add_argument("--report", metavar="LOG", help="print totals of a call log and exit")
+    parser.add_argument("--max-usd", type=float, help="a dollar cap on the cost the replies report")
     args = parser.parse_args(argv)
     if args.report:
         print(json.dumps(report(args.report), indent=1))
@@ -408,9 +425,22 @@ def main(argv: list[str] | None = None) -> None:
         )
     if args.max_concurrent < 1:
         raise SystemExit("--max-concurrent must be at least 1")
-    proxy = Proxy(Budget(args.budget), key, args.log, args.upstream, max_concurrent=args.max_concurrent)
+    if args.max_usd is not None and not args.max_usd > 0:
+        raise SystemExit("--max-usd must be a positive number of dollars")
+    proxy = Proxy(
+        Budget(args.budget, max_usd=args.max_usd),
+        key,
+        args.log,
+        args.upstream,
+        max_concurrent=args.max_concurrent,
+    )
     server = serve(proxy, args.port)
-    print(f"budget proxy on 127.0.0.1:{args.port}, budget {args.budget} tokens", file=sys.stderr, flush=True)
+    cap = f", cost cap ${args.max_usd:.2f}" if args.max_usd is not None else ""
+    print(
+        f"budget proxy on 127.0.0.1:{args.port}, budget {args.budget} tokens{cap}",
+        file=sys.stderr,
+        flush=True,
+    )
     server.serve_forever()
 
 
