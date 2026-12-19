@@ -26,6 +26,22 @@ Work in progress: the first milestone proves the method on EnterpriseRAG-Bench.
 - [Reflection step on tuning](bench/results/reflect-tuning.md): MISS, 87/147 correct (59%; 95% CI 51% to 67%) against a bar of 88 set before the run (#60). Against the baseline, 8 gained and 1 lost (McNemar p = 0.039, not the preregistered measure). It wrote a query for only 61 of 150 questions and showed more gold for 4.
 - [T1 with quote-and-verify on tuning](bench/results/t1-quotes-tuning.md): MISS, 48/67 causes right (72%; 95% CI 60% to 81%) against 52 without quotes, and 42 answered verdicts citing no gold document against 34 (#65). Verified quotes show the words exist, not that they answer.
 
+## Your own traces
+
+`kfaas_gaps.import_traces` turns a Langfuse or LangSmith export into the trace format the gap detector reads: the question, and one retrieval span listing the documents the agent saw.
+
+```bash
+PYTHONPATH=src uv run python -m kfaas_gaps.import_traces langfuse traces.json traces.jsonl
+PYTHONPATH=src uv run python -m kfaas_gaps.import_traces langsmith runs.jsonl traces.jsonl
+```
+
+- **Langfuse:** traces with their observations as full objects. A retrieval step is an observation of type `retriever`, or one whose name contains `retriev` (`--retrieval-name` changes it).
+- **LangSmith:** runs grouped by `trace_id`. The root run holds the question; runs of type `retriever` hold the documents.
+- **Documents:** LangChain style (`page_content`, `metadata`) or flat. Their ID, path, title and date come from the usual keys, and `--doc-id-key`, `--question-key` and the others name your own.
+- **Nothing is guessed:** a trace without a question or a document ID is skipped, and a summary counts every skip.
+
+The detector also needs the search index the agent used, to search deeper and read documents by ID; `kfaas_gaps.keyword_index` is the one this repo builds.
+
 ## Benchmark data
 
 EnterpriseRAG-Bench (MIT) by Onyx: https://github.com/onyx-dot-app/EnterpriseRAG-Bench.
