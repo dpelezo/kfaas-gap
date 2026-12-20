@@ -114,3 +114,22 @@ def test_the_check_matches_what_the_detect_workflow_prints():
 
 def test_the_serve_file_is_asked_for_by_name():
     assert "--serve-unreviewed-for-tuning" in TEXT[TEXT.index("python -m kfaas.from_evidence") :]
+
+
+def _named(name: str) -> str:
+    start = TEXT.index(f"- name: {name}")
+    return TEXT[start : TEXT.index("\n      - ", start + 1)]
+
+
+def test_the_compiler_import_is_checked_on_the_runner_before_any_paid_step():
+    # kfaas sets [tool.uv] package = false, so `uv sync` doesn't install it: run 50573387975 failed
+    # with "No module named 'kfaas'" before any model call. The check step imports it for real,
+    # with the same PYTHONPATH as the draft step, before the price check and the draft.
+    check = _named("Check the compiler imports")
+    draft = _named("Draft units from the cited documents")
+    path = re.search(r"PYTHONPATH: (\S+)", check)
+    assert path is not None
+    assert f"PYTHONPATH: {path.group(1)}" in draft
+    assert 'python -c "import kfaas.from_evidence"' in check
+    assert TEXT.index("- name: Check the compiler imports") < TEXT.index("- name: Print current prices")
+    assert TEXT.index("- name: Check the compiler imports") < TEXT.index("- name: Draft units")
