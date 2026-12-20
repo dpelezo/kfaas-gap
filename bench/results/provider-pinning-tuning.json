@@ -1,0 +1,59 @@
+{
+ "what": "provider pinning test on tuning (dpelezo/kfaas#10): baseline agent, no units, no judge; answers compared by fingerprint",
+ "plan_comment": "https://github.com/dpelezo/kfaas/issues/10#issuecomment-7892076644",
+ "verdict": "MISS: pinning not adopted",
+ "bars": {
+  "both_pinned_complete_and_all_calls_to_relace": true,
+  "at_least_145_of_150_identical_pinned": false,
+  "pinned_more_identical_than_unpinned": true
+ },
+ "runs": [
+  {
+   "pinned": "relace",
+   "run": "50664535280",
+   "complete": true,
+   "answered": 150,
+   "cost_usd": 0.07869,
+   "providers": [
+    "Relace"
+   ]
+  },
+  {
+   "pinned": "relace",
+   "run": "50665617711",
+   "complete": true,
+   "answered": 150,
+   "cost_usd": 0.075062,
+   "providers": [
+    "Relace"
+   ]
+  },
+  {
+   "pinned": null,
+   "run": "50665638955",
+   "complete": false,
+   "answered": 107,
+   "stopped_at": "the $0.15 cost cap",
+   "cost_usd": 0.14752,
+   "providers": 10
+  },
+  {
+   "pinned": null,
+   "run": "50666845760",
+   "complete": false,
+   "answered": 125,
+   "stopped_at": "the $0.15 cost cap",
+   "cost_usd": 0.148271
+  }
+ ],
+ "identical_answers": {
+  "pinned_pair_all_150": 56,
+  "on_the_107_both_unpinned_runs_answered": {
+   "pinned_pair": 38,
+   "unpinned_pair": 35
+  },
+  "pinned_run_1_vs_unpinned_run_1_on_107": 36
+ },
+ "fingerprint": "first 16 hex of sha256 of [answer, sorted document_ids]; identical means the same text and documents",
+ "total_cost_usd": 0.449543
+}
