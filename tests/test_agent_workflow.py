@@ -377,3 +377,100 @@ def test_the_units_score_floor_reaches_the_agent_only_when_set():
     assert agent.count("UNITS_MAX_BM25: ${{ inputs.units_max_bm25 }}") == 2
     run_step = agent[agent.index("- name: Run the agent on the split's questions") :]
     assert 'if [ -n "$UNITS_MAX_BM25" ]; then extra+=(--units-max-bm25 "$UNITS_MAX_BM25"); fi' in run_step
+
+
+# ---- pinning one provider ----
+
+
+@pytest.mark.parametrize(
+    ("provider", "error"),
+    [
+        ("", None),
+        ("relace", None),
+        ("inference-net", None),
+        ("Relace", "provider slug"),
+        ("relace; rm", "provider slug"),
+        ("-relace", "provider slug"),
+    ],
+)
+def test_the_provider_is_checked(provider, error):
+    env = {
+        "LIMIT": "150",
+        "BUDGET": "4950000",
+        "SPLIT": "tuning",
+        "CONFIRM": "",
+        "EXTRA_FIELDS": "0",
+        "REFLECT": "false",
+        "UNITS_RUN": "",
+        "PROVIDER": provider,
+    }
+    result = _run(_script("questions", "Check inputs"), env)
+    assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr
+
+
+@pytest.mark.parametrize(
+    ("variable", "provider", "expected"),
+    [
+        (
+            '{"reasoning": {"enabled": false}, "provider": {"sort": "price"}}',
+            "relace",
+            {"reasoning": {"enabled": False}, "provider": {"order": ["relace"], "allow_fallbacks": False}},
+        ),
+        (
+            '{"reasoning": {"enabled": false}, "provider": {"sort": "price"}}',
+            "",
+            {"reasoning": {"enabled": False}, "provider": {"sort": "price"}},
+        ),
+        ("", "relace", {"provider": {"order": ["relace"], "allow_fallbacks": False}}),
+        ("", "", {}),
+    ],
+)
+def test_pinning_replaces_only_the_routing(variable, provider, expected):
+    result = _run(_script("agent", "Pin the provider"), {"LLM_EXTRA_BODY": variable, "PROVIDER": provider})
+    assert result.returncode == 0, result.stderr
+    name, value = result.stdout.strip().split("=", 1)
+    assert name == "extra_body"
+    assert json.loads(value) == expected
+    assert "\n" not in result.stdout.strip()  # one GITHUB_OUTPUT line
+
+
+def test_the_agent_gets_the_pinned_body_and_the_check_runs_only_when_pinned():
+    agent = jobs()["agent"]
+    run_step = agent[agent.index("- name: Run the agent on the split's questions") :]
+    run_env = run_step[: run_step.index("run: |")]
+    assert "LLM_EXTRA_BODY: ${{ steps.pin.outputs.extra_body }}" in run_env
+    assert "vars.LLM_EXTRA_BODY" not in run_env
+    check = agent[agent.index("- name: Check every call went to the pinned provider") :]
+    assert check.split("\n")[1].strip() == "if: inputs.provider != ''"
+
+
+@pytest.mark.parametrize(
+    ("providers", "error"),
+    [
+        ({"Relace": {}}, None),
+        ({"Relace": {}, "River": {}}, "not only relace"),
+        ({}, "not only relace"),
+    ],
+)
+def test_a_pinned_run_fails_if_any_call_went_elsewhere(tmp_path, providers, error):
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / "summary.json").write_text(json.dumps({"usage": {"by_provider": providers}}))
+    result = _run(
+        _script("agent", "Check every call went to the pinned provider"), {"PROVIDER": "relace"}, tmp_path
+    )
+    assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr
+
+
+def test_answer_fingerprints_match_only_identical_answers(tmp_path):
+    (tmp_path / "run").mkdir()
+    rows = [
+        {"id": "q_1", "answer": "6000.", "document_ids": ["d2", "d1"]},
+        {"id": "q_2", "answer": "6000.", "document_ids": ["d1", "d2"]},
+        {"id": "q_3", "answer": "5000.", "document_ids": ["d1", "d2"]},
+    ]
+    (tmp_path / "run" / "answers.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    result = _run(_script("agent", "Print answer fingerprints"), {}, tmp_path)
+    assert result.returncode == 0, result.stderr
+    prints = dict(line.split() for line in result.stdout.splitlines())
+    assert set(prints) == {"q_1", "q_2", "q_3"}
+    assert prints["q_1"] == prints["q_2"] != prints["q_3"]  # document order doesn't matter

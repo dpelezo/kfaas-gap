@@ -68,6 +68,9 @@ on:
       units_max_bm25:
         description: "With units_run_id: serve a unit only when its bm25 is at most this negative number (fix condition 2). Empty: top 5 always"
         default: ""
+      provider:
+        description: "Pin every agent call to this one OpenRouter provider, no fallbacks (an OpenRouter slug, for example relace). Empty: the LLM_EXTRA_BODY routing"
+        default: ""
 
 permissions:
   contents: read
@@ -96,6 +99,7 @@ jobs:
       REFLECT: ${{ inputs.reflect }}
       UNITS_RUN: ${{ inputs.units_run_id }}
       UNITS_MAX_BM25: ${{ inputs.units_max_bm25 }}
+      PROVIDER: ${{ inputs.provider }}
     steps:
       - name: Check inputs
         run: |
@@ -147,6 +151,9 @@ jobs:
               raise SystemExit("units are unreviewed drafts: tuning only")
           if units and (extra != "0" or reflect == "true"):
               raise SystemExit("units, reflect and extra_fields are separate conditions: use one")
+          provider = os.environ.get("PROVIDER", "")
+          if provider and not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,39}", provider):
+              raise SystemExit(f"provider must be an OpenRouter provider slug like relace, got {provider!r}")
           floor = os.environ.get("UNITS_MAX_BM25", "")
           if floor and not units:
               raise SystemExit("units_max_bm25 needs units_run_id")
@@ -217,6 +224,7 @@ jobs:
       REFLECT: ${{ inputs.reflect }}
       UNITS_RUN: ${{ inputs.units_run_id }}
       UNITS_MAX_BM25: ${{ inputs.units_max_bm25 }}
+      PROVIDER: ${{ inputs.provider }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -299,13 +307,28 @@ jobs:
           BUDGET: ${{ inputs.token_budget }}
           PRICE_MODEL: ${{ vars.LLM_MODEL }}
         run: python3 -I tools/price_check.py "$PRICE_MODEL" "$BUDGET" "$MAX_USD" 0.05
+      - name: Pin the provider (only with provider)
+        id: pin
+        env:
+          LLM_EXTRA_BODY: ${{ vars.LLM_EXTRA_BODY }}
+        run: |
+          python3 -I - >> "$GITHUB_OUTPUT" <<'EOF'
+          import json
+          import os
+          body = json.loads(os.environ.get("LLM_EXTRA_BODY") or "{}")
+          provider = os.environ.get("PROVIDER", "")
+          if provider:
+              # replaces any routing in the variable: this one provider, no fallbacks
+              body["provider"] = {"order": [provider], "allow_fallbacks": False}
+          print("extra_body=" + json.dumps(body, separators=(",", ":"), sort_keys=True))
+          EOF
       - name: Run the agent on the split's questions
         env:
           LLM_COST_CAP_USD: ${{ inputs.max_usd }}
           LLM_MODEL: ${{ vars.LLM_MODEL }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           LLM_TOKEN_BUDGET: ${{ inputs.token_budget }}
-          LLM_EXTRA_BODY: ${{ vars.LLM_EXTRA_BODY }}
+          LLM_EXTRA_BODY: ${{ steps.pin.outputs.extra_body }}
         run: |
           test -n "$LLM_MODEL" || { echo "set the LLM_MODEL repository variable"; exit 1; }
           extra=()
@@ -326,6 +349,37 @@ jobs:
           cat run/run.json || true
           echo  # the file may not end with a newline
           echo "=== END"
+      - name: Print answer fingerprints (to compare runs without a judge)
+        if: always()
+        run: |
+          echo "=== BEGIN answer fingerprints"
+          python3 -I - <<'EOF'
+          import hashlib
+          import json
+          import os
+          if os.path.exists("run/answers.jsonl"):  # none if the run stopped before its first answer
+              for line in open("run/answers.jsonl", encoding="utf-8"):
+                  row = json.loads(line)
+                  text = json.dumps([row["answer"], sorted(row["document_ids"])], ensure_ascii=False)
+                  print(row["id"], hashlib.sha256(text.encode()).hexdigest()[:16])
+          EOF
+          echo  # keeps the end marker on its own line
+          echo "=== END"
+      - name: Check every call went to the pinned provider (only with provider)
+        if: inputs.provider != ''
+        run: |
+          python3 -I - <<'EOF'
+          import json
+          import os
+          import re
+          def key(name):  # replies give display names (Relace), the pin a slug (relace)
+              return re.sub(r"[^a-z0-9]", "", name.lower())
+          provider = os.environ["PROVIDER"]
+          seen = set(json.load(open("run/summary.json"))["usage"]["by_provider"])
+          if not seen or {key(name) for name in seen} != {key(provider)}:
+              raise SystemExit(f"calls went to {sorted(seen)}, not only {provider}")
+          print(f"every call went to {provider}")
+          EOF
       - name: Withhold the prompts and encrypt the detail (only with units_run_id)
         if: always() && inputs.units_run_id != ''
         env:
