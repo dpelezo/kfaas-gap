@@ -49,7 +49,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from bench.system.units import Unit, UnitIndex
+from bench.system.units import Unit, UnitIndex, check_max_bm25
 from bench.system.units import file_id as units_file_id
 from bench.system.units import load as load_units
 from kfaas_gaps.field_index import FieldIndex
@@ -439,6 +439,8 @@ def run(
         raise ValueError("units need the serve file's id")
     if units_max_bm25 is not None and units is None:
         raise ValueError("units_max_bm25 needs units")
+    if units_max_bm25 is not None:
+        check_max_bm25(units_max_bm25)  # before run.json records it, so a corrected retry can resume
     if reflect and extra_fields:
         raise ValueError("reflect and extra_fields are separate conditions: use one")
     if reflect and split != "tuning":
@@ -486,9 +488,10 @@ def run(
                 {
                     "units": {
                         "k": UNITS_K,
-                        "max_bm25": units_max_bm25,
                         "file": units_id,
                         "prompt_sha256": hashlib.sha256(UNITS_PROMPT.encode()).hexdigest(),
+                        # only with a floor, so a run without one records what condition 1 recorded
+                        **({"max_bm25": units_max_bm25} if units_max_bm25 is not None else {}),
                     }
                 }
                 if units is not None

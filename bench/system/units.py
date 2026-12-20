@@ -52,6 +52,14 @@ def file_id(path: str) -> str:
         return "sha256:" + hashlib.sha256(fh.read()).hexdigest()
 
 
+def check_max_bm25(max_bm25: float) -> None:
+    """A score floor is a finite negative number: bm25 is lower for a better match."""
+    if not (math.isfinite(max_bm25) and max_bm25 < 0):
+        raise ValueError(
+            f"max_bm25 must be a negative number (bm25 is lower for a better match), got {max_bm25}"
+        )
+
+
 class UnitIndex:
     def __init__(self, units: list[Unit]):
         self.units = units
@@ -68,10 +76,8 @@ class UnitIndex:
         when it matches the question well), so fewer than `k`, or none, may come back."""
         if k < 1:
             raise ValueError(f"k must be at least 1, got {k}")
-        if max_bm25 is not None and not (math.isfinite(max_bm25) and max_bm25 < 0):
-            raise ValueError(
-                f"max_bm25 must be a negative number (bm25 is lower for a better match), got {max_bm25}"
-            )
+        if max_bm25 is not None:
+            check_max_bm25(max_bm25)
         match = to_match(query)
         if not match:
             return []
