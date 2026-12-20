@@ -50,6 +50,8 @@ No agent or judge run used those drafts. **Total: $1.213472**, against the condi
 
 Both were right in the baseline and are now model failures.
 
+> **Correction (Dec 20, 2026):** [fix condition 2](fix-units-floor-tuning.md) showed `q_8c95203b8cf4` the identical prompt (the same 5 units passed its floor), and it was answered correctly. So that loss is better read as run-to-run variation, not caused by the units. `q_55de19b9250e` came back when its units were removed. The classification below is kept as first published.
+
 | Question | Type | Gold document | Answer in the text shown | Units from the gold document | Answer now |
 | --- | --- | --- | --- | --- | --- |
 | `q_55de19b9250e` | basic | rank 1 | yes | 0 of 5 | "The information is not found in the company records." |

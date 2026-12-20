@@ -1,0 +1,243 @@
+{
+ "condition": "fix condition 2 (dpelezo/kfaas#10): serve a unit only when bm25(u, 2.0, 1.0) <= -28, at most 5",
+ "verdict": "MISS",
+ "bars": {
+  "complete": true,
+  "at_least_90_of_147": false,
+  "gained_minus_lost_positive_p_below_0.05": true,
+  "at_most_1_lost_vs_baseline": true,
+  "every_loss_explained": true
+ },
+ "runs": {
+  "units": "50584796513",
+  "agent": "50600018409",
+  "evaluate": "50601316550",
+  "compare_vs_baseline": "50602505656",
+  "compare_vs_condition_1": "50602398828"
+ },
+ "settings": {
+  "split": "tuning",
+  "units_k": 5,
+  "units_max_bm25": -28.0,
+  "model": "deepseek/deepseek-v4.1-flash",
+  "judge": [
+   "anthropic/claude-haiku-5.5"
+  ]
+ },
+ "agent": {
+  "complete": true,
+  "answered": 150,
+  "errors": 0,
+  "with_units": 66,
+  "without_units": 84,
+  "units_served": 187,
+  "answers_citing_a_unit_only_document": 8,
+  "replies_stopped_at_token_limit": 5,
+  "prompt_tokens": 2350691,
+  "completion_tokens": 28073,
+  "calls": 150,
+  "cost_usd": 0.219623,
+  "cost_cap_usd": 0.5
+ },
+ "judge": {
+  "calls": 925,
+  "ok": 925,
+  "input_tokens": 739621,
+  "output_tokens": 114888,
+  "cost_usd": 0.131406,
+  "scored": 147,
+  "correct": 89,
+  "failed_by_cause": {
+   "retrieval": 54,
+   "model": 4
+  }
+ },
+ "total_cost_usd": 0.351029,
+ "vs_baseline": {
+  "split": "tuning",
+  "before_agent_run": "49186609528",
+  "after_agent_run": "50600018409",
+  "questions": 147,
+  "before_correct": "80/147 (54%; 95% CI 46% to 62%)",
+  "after_correct": "89/147 (61%; 95% CI 52% to 68%)",
+  "right_in_both": 79,
+  "wrong_in_both": 57,
+  "gained": 10,
+  "lost": 1,
+  "mcnemar_exact_p": 0.0117,
+  "moves": {
+   "correct -> model": 1,
+   "model -> correct": 4,
+   "retrieval -> correct": 6
+  },
+  "by_type": {
+   "basic": {
+    "questions": 52,
+    "gained": 6,
+    "lost": 0
+   },
+   "completeness": {
+    "questions": 6,
+    "gained": 1,
+    "lost": 0
+   },
+   "conflicting_info": {
+    "questions": 6,
+    "gained": 0,
+    "lost": 0
+   },
+   "constrained": {
+    "questions": 9,
+    "gained": 0,
+    "lost": 0
+   },
+   "info_not_found": {
+    "questions": 6,
+    "gained": 0,
+    "lost": 0
+   },
+   "intra_document_reasoning": {
+    "questions": 12,
+    "gained": 0,
+    "lost": 0
+   },
+   "miscellaneous": {
+    "questions": 6,
+    "gained": 2,
+    "lost": 0
+   },
+   "project_related": {
+    "questions": 12,
+    "gained": 1,
+    "lost": 0
+   },
+   "semantic": {
+    "questions": 38,
+    "gained": 0,
+    "lost": 1
+   }
+  },
+  "shown_more_gold": 0,
+  "shown_fewer_gold": 0,
+  "ids": {
+   "gained": [
+    "q_24404156015c",
+    "q_3c458e6909e3",
+    "q_48f66090ab72",
+    "q_6014700807c9",
+    "q_84613f3dafc1",
+    "q_9ff6b4b1395b",
+    "q_a7aebf992880",
+    "q_bb3b363a776b",
+    "q_d6b1ecafa060",
+    "q_f3671dbfaa0f"
+   ],
+   "lost": [
+    "q_02ba6a611006"
+   ],
+   "new_model_failures": [
+    "q_02ba6a611006"
+   ]
+  }
+ },
+ "vs_condition_1": {
+  "split": "tuning",
+  "before_agent_run": "50586442393",
+  "after_agent_run": "50600018409",
+  "questions": 147,
+  "before_correct": "90/147 (61%; 95% CI 53% to 69%)",
+  "after_correct": "89/147 (61%; 95% CI 52% to 68%)",
+  "right_in_both": 85,
+  "wrong_in_both": 53,
+  "gained": 4,
+  "lost": 5,
+  "mcnemar_exact_p": 1.0,
+  "moves": {
+   "correct -> model": 1,
+   "correct -> retrieval": 4,
+   "model -> correct": 4
+  },
+  "by_type": {
+   "basic": {
+    "questions": 52,
+    "gained": 2,
+    "lost": 1
+   },
+   "completeness": {
+    "questions": 6,
+    "gained": 0,
+    "lost": 0
+   },
+   "conflicting_info": {
+    "questions": 6,
+    "gained": 0,
+    "lost": 0
+   },
+   "constrained": {
+    "questions": 9,
+    "gained": 0,
+    "lost": 0
+   },
+   "info_not_found": {
+    "questions": 6,
+    "gained": 0,
+    "lost": 0
+   },
+   "intra_document_reasoning": {
+    "questions": 12,
+    "gained": 0,
+    "lost": 0
+   },
+   "miscellaneous": {
+    "questions": 6,
+    "gained": 1,
+    "lost": 0
+   },
+   "project_related": {
+    "questions": 12,
+    "gained": 0,
+    "lost": 3
+   },
+   "semantic": {
+    "questions": 38,
+    "gained": 1,
+    "lost": 1
+   }
+  },
+  "shown_more_gold": 0,
+  "shown_fewer_gold": 0,
+  "ids": {
+   "gained": [
+    "q_48f66090ab72",
+    "q_55de19b9250e",
+    "q_6014700807c9",
+    "q_8c95203b8cf4"
+   ],
+   "lost": [
+    "q_02ba6a611006",
+    "q_12eff55ac800",
+    "q_4eafd5eba065",
+    "q_5bb75ebb4b50",
+    "q_e484e441a36c"
+   ],
+   "new_model_failures": [
+    "q_02ba6a611006"
+   ]
+  }
+ },
+ "moved_vs_condition_1_by_prompt": {
+  "same_prompt_all_5_units_kept": {
+   "questions": 22,
+   "moved": 4
+  },
+  "1_to_4_units_kept": {
+   "questions": 44,
+   "moved": 3
+  },
+  "no_units_kept": {
+   "questions": 84,
+   "moved": 2
+  },
+  "note": "counts over the 150 answered questions; 3 of them aren't scored"
+ }
+}
