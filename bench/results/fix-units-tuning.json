@@ -135,7 +135,7 @@
    "answer_in_text_shown": true,
    "units_from_gold_document": 0,
    "answer_now": "not found",
-   "class": "caused by the units (off-target units); run-to-run variation not excluded"
+   "class": "caused by the units and their introductory paragraph, the inputs that changed (off-target units); run-to-run variation not excluded"
   },
   "q_8c95203b8cf4": {
    "type": "semantic",
@@ -143,8 +143,9 @@
    "answer_in_text_shown": true,
    "units_from_gold_document": 0,
    "answer_now": "not found",
-   "class": "caused by the units (off-target units); run-to-run variation not excluded"
-  }
+   "class": "caused by the units and their introductory paragraph, the inputs that changed (off-target units); run-to-run variation not excluded"
+  },
+  "review": "classified by the author from the traces; not independently reviewed"
  },
  "not_found_answers": {
   "baseline": 49,
@@ -180,10 +181,13 @@
   }
  },
  "detector": {
-  "failed": 68,
+  "diagnosed": 68,
+  "scored_failures": 67,
+  "details_not_scored": 1,
+  "note": "the detector diagnoses every answer the judge marked wrong (68); the scorer leaves out the 3 High Level questions, and 1 of the 68 is one of them, so 67 are scored",
   "complete": true,
   "agree_with_answer_key": "28/67 (42%; 95% CI 31% to 54%)",
-  "by_cause": {
+  "labels_of_all_68": {
    "missing_knowledge": 29,
    "model": 15,
    "retrieval": 24
@@ -222,5 +226,44 @@
   "agent": 0.221061,
   "evaluate": 0.124212,
   "total": 1.213472
+ },
+ "tokens": {
+  "detect": {
+   "prompt": 7265394,
+   "completion": 44921,
+   "budget": 12000000,
+   "calls": 551,
+   "note": "both detect runs together"
+  },
+  "fix_units": {
+   "prompt": 317196,
+   "completion": 283123,
+   "budget": 1500000,
+   "calls": 337,
+   "note": "the complete run 50584796513"
+  },
+  "agent": {
+   "prompt": 2408107,
+   "completion": 26331,
+   "budget": 4950000,
+   "calls": 150
+  },
+  "evaluate": {
+   "input": 697803,
+   "output": 108864,
+   "budget": 2000000,
+   "calls": 925
+  }
+ },
+ "caps_usd": {
+  "detect_resume": 0.5,
+  "fix_units": 0.2,
+  "agent": 0.5,
+  "evaluate": 0.5
+ },
+ "cost_against_estimate": {
+  "estimated_usd": 0.4,
+  "actual_usd": 1.213472,
+  "why": "the detector's model cost about 3x more per token than when the estimate was made and its first run stopped out of credit; three draft runs were paid for; the units added prompt tokens to every agent call"
  }
 }
