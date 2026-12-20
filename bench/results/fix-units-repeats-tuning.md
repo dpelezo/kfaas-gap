@@ -1,9 +1,11 @@
 # Repeat runs of fix conditions 1 and 2 on tuning
 
-**Result: run 3 times each, condition 1 (top 5 units always) scored 90, 86 and 83 of 147 (mean 86.3), and condition 2 (units only at bm25 -28 or better) scored 89, 90 and 88 (mean 89.0). The baseline's single run is 80.**
+**Result (variation measurement, no new verdict): run 3 times each, condition 1 (top 5 units always) scored 90, 86 and 83 of 147 (mean 86.3), and condition 2 (units only at bm25 -28 or better) scored 89, 90 and 88 (mean 89.0). The baseline's single run is 80.**
 - **Condition 1's first run was its best of three.** The PASS recorded for it stands as run, but its typical score is lower.
-- **Condition 2 scored higher on average and varied less,** but 3 runs each is too few to call that a difference.
-- **This measures variation; it has no pass or fail.** The plan was written before the runs, in [the plan comment on dpelezo/kfaas#10](https://github.com/dpelezo/kfaas/issues/10#issuecomment-7890681351). The earlier verdicts stand.
+- **Condition 2's spread is narrower,** but 3 runs each is too few to tell the two conditions apart.
+- **This measures variation; it has no pass or fail.** Both conditions were repeated, as planned before the runs in [the plan comment on dpelezo/kfaas#10](https://github.com/dpelezo/kfaas/issues/10#issuecomment-7890681351).
+- **The verdicts don't change:** condition 1 PASS, condition 2 MISS (89 against its bar of 90). These repeats are not reruns against either bar.
+- **Means and intervals:** each run's score has its 95% interval in the table below. The means carry no interval of their own, because 3 runs over the same 147 questions aren't independent samples. Their range is the honest measure: 83 to 90 for condition 1, and 88 to 90 for condition 2.
 
 ## The runs
 
@@ -20,7 +22,7 @@ Units, agent, model, judge and split are the same as in the first runs. Each run
 
 - **Completeness:** every agent run answered 150 of 150 questions, and every judge run scored 147.
 - **Cost of the 4 new runs:** $1.132018, under the plan's cap of $1.84.
-- **Why agent cost varied ($0.11 to $0.21):** different providers answered the calls.
+- **Why agent cost varied ($0.11 to $0.21):** each run's log records a different mix of providers answering its calls. So the 6 runs share model, prompts and inputs, but not the serving provider.
 
 ## Question by question
 
@@ -35,7 +37,7 @@ Each run was compared with condition 1's first run. These comparisons were free:
 | Same prompt in both conditions (all 5 units pass the floor), differing across the 6 runs | 6 of 22 |
 | The same in every run of each condition, but different between them | 1: `q_02ba6a611006` |
 
-- **Most of the movement is the model's own variation.** For 6 of the 22 questions the prompt was the same in all 6 runs, and they still differed.
+- **Most of the movement isn't the change between conditions.** 6 of the 22 questions differed even though the prompt was the same in all 6 runs. That variation could come from the model's sampling, from the provider changing between calls, or both; these runs can't separate them.
 - **The only stable difference between the conditions is `q_02ba6a611006`.** It was right in all 3 condition 1 runs and wrong in all 3 condition 2 runs. Under the floor, it gets no units.
 - **Condition 1 run 3 against run 1:** 1 gained and 8 lost (p = 0.039). That's the same agent and inputs, so a "significant" difference between two single runs happens here without any change. This is why one run per condition can't resolve a few questions.
 
@@ -43,7 +45,7 @@ Each run was compared with condition 1's first run. These comparisons were free:
 
 - **Condition 1's PASS** was measured on a single run, as the condition said. Its other two runs (86, 83) would not have met its bar of 88. A note is added to its record.
 - **The baseline is also a single run (80).** Its own variation is unmeasured, so the size of the gain from units isn't known within a few questions. Every one of the 6 runs is above it, by 3 to 10 questions.
-- **Next:** repeat the baseline to measure its variation, or pin the provider and sampling. Do one of these before any further tuning.
+- **Next:** before any further tuning, pin the provider and sampling (which would separate the two sources of variation), or repeat the baseline to measure its own variation.
 
 ## Caveats
 
