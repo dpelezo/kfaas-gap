@@ -388,6 +388,9 @@ def test_the_units_score_floor_reaches_the_agent_only_when_set():
         ("", None),
         ("relace", None),
         ("inference-net", None),
+        ("google-vertex/us-east5", None),
+        ("relace/", "provider slug"),
+        ("a/b/c", "provider slug"),
         ("Relace", "provider slug"),
         ("relace; rm", "provider slug"),
         ("-relace", "provider slug"),
@@ -414,14 +417,17 @@ def test_the_provider_is_checked(provider, error):
         (
             '{"reasoning": {"enabled": false}, "provider": {"sort": "price"}}',
             "relace",
-            {"reasoning": {"enabled": False}, "provider": {"order": ["relace"], "allow_fallbacks": False}},
+            {
+                "reasoning": {"enabled": False},
+                "provider": {"order": ["relace"], "only": ["relace"], "allow_fallbacks": False},
+            },
         ),
         (
             '{"reasoning": {"enabled": false}, "provider": {"sort": "price"}}',
             "",
             {"reasoning": {"enabled": False}, "provider": {"sort": "price"}},
         ),
-        ("", "relace", {"provider": {"order": ["relace"], "allow_fallbacks": False}}),
+        ("", "relace", {"provider": {"order": ["relace"], "only": ["relace"], "allow_fallbacks": False}}),
         ("", "", {}),
     ],
 )
@@ -474,3 +480,17 @@ def test_answer_fingerprints_match_only_identical_answers(tmp_path):
     prints = dict(line.split() for line in result.stdout.splitlines())
     assert set(prints) == {"q_1", "q_2", "q_3"}
     assert prints["q_1"] == prints["q_2"] != prints["q_3"]  # document order doesn't matter
+
+
+@pytest.mark.parametrize(
+    ("providers", "error"), [({"Google Vertex": {}}, None), ({"Anthropic": {}}, "not only")]
+)
+def test_a_regional_pin_is_checked_by_its_provider_name(tmp_path, providers, error):
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / "summary.json").write_text(json.dumps({"usage": {"by_provider": providers}}))
+    result = _run(
+        _script("agent", "Check every call went to the pinned provider"),
+        {"PROVIDER": "google-vertex/us-east5"},
+        tmp_path,
+    )
+    assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr

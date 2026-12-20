@@ -152,7 +152,7 @@ jobs:
           if units and (extra != "0" or reflect == "true"):
               raise SystemExit("units, reflect and extra_fields are separate conditions: use one")
           provider = os.environ.get("PROVIDER", "")
-          if provider and not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,39}", provider):
+          if provider and not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,39}(/[a-z0-9][a-z0-9._-]{0,39})?", provider):
               raise SystemExit(f"provider must be an OpenRouter provider slug like relace, got {provider!r}")
           floor = os.environ.get("UNITS_MAX_BM25", "")
           if floor and not units:
@@ -318,8 +318,8 @@ jobs:
           body = json.loads(os.environ.get("LLM_EXTRA_BODY") or "{}")
           provider = os.environ.get("PROVIDER", "")
           if provider:
-              # replaces any routing in the variable: this one provider, no fallbacks
-              body["provider"] = {"order": [provider], "allow_fallbacks": False}
+              # replaces any routing in the variable: this one provider only, no fallbacks
+              body["provider"] = {"order": [provider], "only": [provider], "allow_fallbacks": False}
           print("extra_body=" + json.dumps(body, separators=(",", ":"), sort_keys=True))
           EOF
       - name: Run the agent on the split's questions
@@ -374,7 +374,8 @@ jobs:
           import re
           def key(name):  # replies give display names (Relace), the pin a slug (relace)
               return re.sub(r"[^a-z0-9]", "", name.lower())
-          provider = os.environ["PROVIDER"]
+          # replies name the provider, not the endpoint: this checks the part before any "/"
+          provider = os.environ["PROVIDER"].split("/")[0]
           seen = set(json.load(open("run/summary.json"))["usage"]["by_provider"])
           if not seen or {key(name) for name in seen} != {key(provider)}:
               raise SystemExit(f"calls went to {sorted(seen)}, not only {provider}")
