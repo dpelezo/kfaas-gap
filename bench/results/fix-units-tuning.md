@@ -1,5 +1,7 @@
 # Fix condition 1 on tuning: PASS
 
+> **Note (Dec 20, 2026):** two later runs of this same condition scored 86 and 83 of 147 ([repeat runs](fix-units-repeats-tuning.md)), so this run's 90 was the best of three. Neither of the other two would have met the bar of 88. The PASS stands as run, under a condition that asked for one run.
+
 **Reading: with units drafted from the detector's cited documents served beside its documents, the agent answered 90/147 correctly (61%; 95% CI 53% to 69%), against the baseline's 80/147 (54%; 46% to 62%). 12 gained, 2 lost, exact McNemar p = 0.0129. All three bars of the condition, fixed in dpelezo/kfaas#10 before any paid run, are met.** This is the first step of T8 in [plan.md](../plan.md), on tuning, with unreviewed drafts. T8's held-out run, with reviewed units, is a separate condition.
 
 ## The condition (dpelezo/kfaas#10)
