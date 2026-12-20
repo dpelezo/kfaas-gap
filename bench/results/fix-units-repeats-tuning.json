@@ -1,0 +1,81 @@
+{
+ "what": "repeat runs of fix conditions 1 and 2 on tuning (dpelezo/kfaas#10): measuring run-to-run variation, no pass or fail",
+ "plan_comment": "https://github.com/dpelezo/kfaas/issues/10#issuecomment-7890681351",
+ "units_run": "50584796513",
+ "scored": 147,
+ "runs": [
+  {
+   "condition": "condition 1",
+   "run": 1,
+   "agent_run": "50586442393",
+   "evaluate_run": "50589580462",
+   "correct": 90,
+   "agent_cost_usd": null,
+   "judge_cost_usd": null
+  },
+  {
+   "condition": "condition 1",
+   "run": 2,
+   "agent_run": "50653054082",
+   "evaluate_run": "50654312637",
+   "correct": 86,
+   "agent_cost_usd": 0.210559,
+   "judge_cost_usd": 0.127124
+  },
+  {
+   "condition": "condition 1",
+   "run": 3,
+   "agent_run": "50656290174",
+   "evaluate_run": "50657487662",
+   "correct": 83,
+   "agent_cost_usd": 0.12499,
+   "judge_cost_usd": 0.125062
+  },
+  {
+   "condition": "condition 2",
+   "run": 1,
+   "agent_run": "50600018409",
+   "evaluate_run": "50601316550",
+   "correct": 89,
+   "agent_cost_usd": null,
+   "judge_cost_usd": null
+  },
+  {
+   "condition": "condition 2",
+   "run": 2,
+   "agent_run": "50653069762",
+   "evaluate_run": "50656288537",
+   "correct": 90,
+   "agent_cost_usd": 0.174265,
+   "judge_cost_usd": 0.129084
+  },
+  {
+   "condition": "condition 2",
+   "run": 3,
+   "agent_run": "50656307486",
+   "evaluate_run": "50658893672",
+   "correct": 88,
+   "agent_cost_usd": 0.113709,
+   "judge_cost_usd": 0.127225
+  }
+ ],
+ "means": {
+  "condition 1": 86.3,
+  "condition 2": 89.0,
+  "baseline_single_run": 80
+ },
+ "per_question": {
+  "differing_in_any_of_6_runs": 20,
+  "condition_1_not_same_in_all_3": 12,
+  "condition_2_not_same_in_all_3": 10,
+  "same_prompt_in_both_conditions": {
+   "questions": 22,
+   "differing_across_6_runs": 6
+  },
+  "same_in_each_condition_but_different_between": [
+   "q_02ba6a611006"
+  ],
+  "method": "each run compared with condition 1 run 1 (free compare runs 50660165168, 50660223531, 50660302473, 50660352850, 50660403588)"
+ },
+ "new_cost_usd": 1.132018
+}
