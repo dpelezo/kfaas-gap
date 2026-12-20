@@ -25,6 +25,7 @@ Work in progress: the first milestone proves the method on EnterpriseRAG-Bench.
 - [HyDE on tuning](bench/results/hyde-tuning.md): PASS at its bar, every gold document in the pool for 112 of 141 (79%; 95% CI 72% to 85%) against 107 (76%; 68% to 82%); a deeper keyword + vector pool without HyDE reaches 111. Retrieval only.
 - [Reflection step on tuning](bench/results/reflect-tuning.md): MISS, 87/147 correct (59%; 95% CI 51% to 67%) against a bar of 88 set before the run (#60). Against the baseline, 8 gained and 1 lost (McNemar p = 0.039, not the preregistered measure). It wrote a query for only 61 of 150 questions and showed more gold for 4.
 - [T1 with quote-and-verify on tuning](bench/results/t1-quotes-tuning.md): MISS, 48/67 causes right (72%; 95% CI 60% to 81%) against 52 without quotes, and 42 answered verdicts citing no gold document against 34 (#65). Verified quotes show the words exist, not that they answer.
+- [Fix condition 1 on tuning](bench/results/fix-units-tuning.md): PASS, 90/147 correct (61%; 95% CI 53% to 69%) against the baseline's 80/147 with units drafted from the detector's cited documents served beside the agent's documents; 12 gained, 2 lost, McNemar p = 0.0129 (dpelezo/kfaas#10). Every gain had units from its own failure; both losses were questions with no gap that got off-target units. $1.21 in all.
 
 ## Your own traces
 

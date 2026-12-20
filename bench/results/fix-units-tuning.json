@@ -1,0 +1,226 @@
+{
+ "issue": "dpelezo/kfaas#10",
+ "condition": "fix condition 1 (T8, first step): units drafted from the detector's cited documents, served beside the agent's documents",
+ "result": "PASS (bars: both runs complete; at least 88/147 and exact paired p < 0.05; every pass-to-fail question explained)",
+ "runs": {
+  "detect": [
+   "50509993960",
+   "50571786211 (resume)"
+  ],
+  "fix_units": "50584796513",
+  "fix_units_incomplete": [
+   "50574719362",
+   "50577621017"
+  ],
+  "fix_units_no_calls": "50573387975",
+  "agent": "50586442393",
+  "evaluate": "50589580462",
+  "compare": "50590504807"
+ },
+ "baseline": {
+  "agent_run": "49186609528",
+  "evaluate_run": "49189602789"
+ },
+ "settings": {
+  "split": "tuning",
+  "limit": 150,
+  "top_k": 10,
+  "units_k": 5,
+  "max_doc_words": 1500,
+  "max_answer_tokens": 800,
+  "model": "deepseek/deepseek-v4.1-flash",
+  "judge": "anthropic/claude-haiku-5.5",
+  "detector": {
+   "pool": 50,
+   "deep_k": 100,
+   "quotes": true,
+   "vectors_run": "49050926700",
+   "token_budget": 12000000
+  },
+  "kfaas_ref": "50c68dd8628d9f2247e0040c19ee35836855ba67",
+  "units_reviewed": false
+ },
+ "compare": {
+  "questions": 147,
+  "before_correct": "80/147 (54%; 95% CI 46% to 62%)",
+  "after_correct": "90/147 (61%; 95% CI 53% to 69%)",
+  "right_in_both": 78,
+  "wrong_in_both": 55,
+  "gained": 12,
+  "lost": 2,
+  "mcnemar_exact_p": 0.0129,
+  "moves": {
+   "correct -> model": 2,
+   "model -> correct": 2,
+   "retrieval -> correct": 10
+  },
+  "by_type": {
+   "basic": {
+    "questions": 52,
+    "gained": 6,
+    "lost": 1
+   },
+   "completeness": {
+    "questions": 6,
+    "gained": 1,
+    "lost": 0
+   },
+   "conflicting_info": {
+    "questions": 6,
+    "gained": 0,
+    "lost": 0
+   },
+   "constrained": {
+    "questions": 9,
+    "gained": 0,
+    "lost": 0
+   },
+   "info_not_found": {
+    "questions": 6,
+    "gained": 0,
+    "lost": 0
+   },
+   "intra_document_reasoning": {
+    "questions": 12,
+    "gained": 0,
+    "lost": 0
+   },
+   "miscellaneous": {
+    "questions": 6,
+    "gained": 1,
+    "lost": 0
+   },
+   "project_related": {
+    "questions": 12,
+    "gained": 4,
+    "lost": 0
+   },
+   "semantic": {
+    "questions": 38,
+    "gained": 0,
+    "lost": 1
+   }
+  },
+  "shown_more_gold": 0,
+  "shown_fewer_gold": 0
+ },
+ "ids": {
+  "gained": [
+   "q_12eff55ac800",
+   "q_24404156015c",
+   "q_3c458e6909e3",
+   "q_4eafd5eba065",
+   "q_5bb75ebb4b50",
+   "q_84613f3dafc1",
+   "q_9ff6b4b1395b",
+   "q_a7aebf992880",
+   "q_bb3b363a776b",
+   "q_d6b1ecafa060",
+   "q_e484e441a36c",
+   "q_f3671dbfaa0f"
+  ],
+  "lost": [
+   "q_55de19b9250e",
+   "q_8c95203b8cf4"
+  ],
+  "new_model_failures": [
+   "q_55de19b9250e",
+   "q_8c95203b8cf4"
+  ]
+ },
+ "losses_explained": {
+  "q_55de19b9250e": {
+   "type": "basic",
+   "gold_rank": 1,
+   "answer_in_text_shown": true,
+   "units_from_gold_document": 0,
+   "answer_now": "not found",
+   "class": "caused by the units (off-target units); run-to-run variation not excluded"
+  },
+  "q_8c95203b8cf4": {
+   "type": "semantic",
+   "gold_rank": 1,
+   "answer_in_text_shown": true,
+   "units_from_gold_document": 0,
+   "answer_now": "not found",
+   "class": "caused by the units (off-target units); run-to-run variation not excluded"
+  }
+ },
+ "not_found_answers": {
+  "baseline": 49,
+  "with_units": 47,
+  "became_not_found": 6,
+  "stopped_being_not_found": 8
+ },
+ "reported": {
+  "gains_with_own_units": 12,
+  "gains_with_own_unit_served": 12,
+  "losses_with_own_units": 0,
+  "failures_with_units": 39,
+  "failures_with_own_unit_served": 38,
+  "gains_by_detector_label": {
+   "retrieval": 8,
+   "model": 4,
+   "missing_knowledge": 0
+  },
+  "gains_by_answer_key_cause": {
+   "retrieval": 10,
+   "model": 2
+  },
+  "gains_by_gold_cited": {
+   "all cited": 7,
+   "some cited": 4,
+   "all shown, none cited": 1
+  },
+  "failures_by_gold_cited": {
+   "all cited": 25,
+   "some cited": 14,
+   "never shown": 23,
+   "all shown, none cited": 5
+  }
+ },
+ "detector": {
+  "failed": 68,
+  "complete": true,
+  "agree_with_answer_key": "28/67 (42%; 95% CI 31% to 54%)",
+  "by_cause": {
+   "missing_knowledge": 29,
+   "model": 15,
+   "retrieval": 24
+  }
+ },
+ "units": {
+  "sections": 274,
+  "calls": 337,
+  "proposed": 2565,
+  "kept": 2285,
+  "flagged": 1790,
+  "split_after_cut": 33,
+  "retried_with_more_room": 1,
+  "complete": true,
+  "dropped": {
+   "scope_not_in_evidence": 148,
+   "quote_not_in_section": 113,
+   "quote_too_long": 17,
+   "statement_missing_or_out_of_length": 2
+  },
+  "failures_citing_documents": 39,
+  "failures_with_units": 39,
+  "cited_documents": 65,
+  "served": 750
+ },
+ "agent": {
+  "answered": 150,
+  "errors": 0,
+  "complete": true,
+  "replies_cut_at_token_limit": 4,
+  "answers_citing_a_unit_only_document": 11
+ },
+ "cost_usd": {
+  "detect": 0.578441,
+  "fix_units": 0.289758,
+  "agent": 0.221061,
+  "evaluate": 0.124212,
+  "total": 1.213472
+ }
+}
