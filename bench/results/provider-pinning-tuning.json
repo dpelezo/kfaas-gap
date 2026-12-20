@@ -1,0 +1,91 @@
+{
+ "what": "provider pinning test on tuning (dpelezo/kfaas#10): baseline agent, no units, no judge; answers compared by fingerprint",
+ "plan_comment": "https://github.com/dpelezo/kfaas/issues/10#issuecomment-7892076644",
+ "verdict": "MISS: pinning not adopted",
+ "bars": {
+  "both_pinned_complete_and_all_calls_to_relace": true,
+  "at_least_145_of_150_identical_pinned": false,
+  "pinned_more_identical_than_unpinned": "directional, not significant: 38 against 35 of 107"
+ },
+ "runs": [
+  {
+   "pinned": "relace",
+   "run": "50664535280",
+   "complete": true,
+   "answered": 150,
+   "cost_usd": 0.07869,
+   "providers": [
+    "Relace"
+   ],
+   "provider_count": 1,
+   "cost_per_answer_usd": 0.000525
+  },
+  {
+   "pinned": "relace",
+   "run": "50665617711",
+   "complete": true,
+   "answered": 150,
+   "cost_usd": 0.075062,
+   "providers": [
+    "Relace"
+   ],
+   "provider_count": 1,
+   "cost_per_answer_usd": 0.0005
+  },
+  {
+   "pinned": null,
+   "run": "50665638955",
+   "complete": false,
+   "answered": 107,
+   "stopped_at": "the $0.15 cost cap",
+   "cost_usd": 0.14752,
+   "providers": [
+    "Cohere",
+    "CoreWeave",
+    "DeepInfra",
+    "DigitalOcean",
+    "Fireworks",
+    "InferenceNet",
+    "Reka",
+    "Relace",
+    "River",
+    "Wafer"
+   ],
+   "provider_count": 10,
+   "cost_per_answer_usd": 0.001379
+  },
+  {
+   "pinned": null,
+   "run": "50666845760",
+   "complete": false,
+   "answered": 125,
+   "stopped_at": "the $0.15 cost cap",
+   "cost_usd": 0.148271,
+   "providers": [
+    "Cohere",
+    "CoreWeave",
+    "DeepInfra",
+    "DigitalOcean",
+    "Fireworks",
+    "InferenceNet",
+    "Reka",
+    "Relace",
+    "River",
+    "Wafer"
+   ],
+   "provider_count": 10,
+   "cost_per_answer_usd": 0.001186
+  }
+ ],
+ "identical_answers": {
+  "pinned_pair_all_150": 56,
+  "on_the_107_both_unpinned_runs_answered": {
+   "pinned_pair": 38,
+   "unpinned_pair": 35
+  }
+ },
+ "fingerprint": "first 16 hex of sha256 of [answer, sorted document_ids]; identical means the same text and documents",
+ "total_cost_usd": 0.449543,
+ "counted_by": "tools/compare_fingerprints.py on the four run logs",
+ "temperature": "0.0: the agent calls client.chat without a temperature, and ChatClient.chat defaults to 0.0 and sends it"
+}
