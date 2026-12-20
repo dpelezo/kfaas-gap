@@ -65,6 +65,9 @@ on:
       units_run_id:
         description: "Run of the fix-units workflow whose units the agent serves (kfaas #10; tuning only, extra_fields 0, reflect false). Empty: none"
         default: ""
+      units_max_bm25:
+        description: "With units_run_id: serve a unit only when its bm25 is at most this negative number (fix condition 2). Empty: top 5 always"
+        default: ""
 
 permissions:
   contents: read
@@ -92,11 +95,13 @@ jobs:
       EXTRA_FIELDS: ${{ inputs.extra_fields }}
       REFLECT: ${{ inputs.reflect }}
       UNITS_RUN: ${{ inputs.units_run_id }}
+      UNITS_MAX_BM25: ${{ inputs.units_max_bm25 }}
     steps:
       - name: Check inputs
         run: |
           python3 - <<'EOF'
           import os
+          import re
           split, confirm = os.environ["SPLIT"], os.environ["CONFIRM"]
           if split not in ("tuning", "held_out"):
               raise SystemExit(f"split must be tuning or held_out, got {split!r}")
@@ -142,6 +147,11 @@ jobs:
               raise SystemExit("units are unreviewed drafts: tuning only")
           if units and (extra != "0" or reflect == "true"):
               raise SystemExit("units, reflect and extra_fields are separate conditions: use one")
+          floor = os.environ.get("UNITS_MAX_BM25", "")
+          if floor and not units:
+              raise SystemExit("units_max_bm25 needs units_run_id")
+          if floor and not (re.fullmatch(r"-(0|[1-9][0-9]{0,2})(\.[0-9]{1,2})?", floor) and float(floor) < 0):
+              raise SystemExit(f"units_max_bm25 must be a negative number like -28, got {floor!r}")
           # five units of at most 400 characters of statement and 40 words of quote: allow 3,000 more
           if units and int(budget) < 33_000 * int(limit):
               raise SystemExit(f"token_budget {budget} is too small for {limit} questions with units: allow at least 33,000 per question")
@@ -206,6 +216,7 @@ jobs:
       EXTRA_FIELDS: ${{ inputs.extra_fields }}
       REFLECT: ${{ inputs.reflect }}
       UNITS_RUN: ${{ inputs.units_run_id }}
+      UNITS_MAX_BM25: ${{ inputs.units_max_bm25 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -301,6 +312,7 @@ jobs:
           if [ "$EXTRA_FIELDS" != "0" ]; then extra=(--extra-fields "$EXTRA_FIELDS" --field-index data/fields.sqlite); fi
           if [ "$REFLECT" = "true" ]; then extra+=(--reflect); fi
           if [ -n "$UNITS_RUN" ]; then extra+=(--units units/serve.jsonl); fi
+          if [ -n "$UNITS_MAX_BM25" ]; then extra+=(--units-max-bm25 "$UNITS_MAX_BM25"); fi
           uv run python -m bench.system.baseline_agent system/public_questions.jsonl data/keyword.sqlite run \
             --split "$SPLIT" --limit "$LIMIT" "${extra[@]}"
       - name: Print the run summary

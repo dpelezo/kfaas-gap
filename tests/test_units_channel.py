@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from bench.system.baseline_agent import SYSTEM_PROMPT, UNITS_K, UNITS_PROMPT, build_messages, run
+from bench.system.baseline_agent import SYSTEM_PROMPT, UNITS_K, UNITS_PROMPT, build_messages, main, run
 from bench.system.units import Unit, UnitIndex, file_id, load
 from tests.test_baseline_agent import _client, _questions, _transport, fetch, search
 
@@ -178,3 +178,114 @@ def test_redacted_traces_keep_what_the_comparison_reads_and_no_unit_text(tmp_pat
     (answer,) = [o for o in trace["observations"] if o.get("name") == "answer"]
     assert answer["metadata"]["finish_reason"] == "stop"  # what compare_runs --traces reads
     assert [m["role"] for m in answer["input"]] == ["system", "user"]
+
+
+# ---- a score floor (fix condition 2, kfaas #10) ----
+
+# made-up units on other topics, so bm25 weighs the question's terms as it would in a real file
+FILLER = [
+    Unit(f"f{n}", f"d{n}", "wiki/f.json", f"Topic {w} is handled by the {w} team.", f"{w} team")
+    for n, w in enumerate(
+        ["payroll", "hiring", "laptops", "travel", "parking", "security", "printing", "lunch"]
+    )
+]
+
+
+def test_a_score_floor_keeps_only_units_that_match_well():
+    index = UnitIndex([U1, U2, *FILLER])
+    question = "What is the Nebula limit on day 1?"
+    assert index.search(question, 5) == [U1, U2]  # u1 about -5.4, u2 about -4.3
+    assert index.search(question, 5, max_bm25=-1) == [U1, U2]
+    assert index.search(question, 5, max_bm25=-5) == [U1]
+    assert index.search(question, 5, max_bm25=-100) == []
+    assert index.search(question, 1, max_bm25=-1) == [U1]  # still at most k
+
+
+@pytest.mark.parametrize("bad", [0, 1.5, float("nan"), float("-inf")])
+def test_a_score_floor_must_be_a_negative_number(bad):
+    with pytest.raises(ValueError, match="negative number"):
+        UnitIndex([U1]).search("Nebula", 5, max_bm25=bad)
+
+
+def _floor_run(tmp_path, max_bm25, replies):
+    transport, seen = _transport(replies)
+    serve = tmp_path / "serve.jsonl"
+    serve.write_text("".join(json.dumps(u.__dict__) + "\n" for u in (U1, U2, *FILLER)))
+    out = tmp_path / "run"
+    summary = run(
+        _questions(tmp_path),
+        search,
+        fetch,
+        _client(transport),
+        str(out),
+        split="tuning",
+        units=UnitIndex(load(str(serve))),
+        units_id=file_id(str(serve)),
+        units_max_bm25=max_bm25,
+    )
+    return summary, seen, out
+
+
+def test_a_run_with_a_floor_records_it_and_keeps_the_units_prompt_when_none_pass(tmp_path):
+    reply = json.dumps({"answer": "5000.", "document_ids": ["d1"]})
+    summary, seen, out = _floor_run(tmp_path, -100.0, [reply])
+    system, user = seen[0]["messages"][0]["content"], seen[0]["messages"][1]["content"]
+    assert system == SYSTEM_PROMPT + "\n" + UNITS_PROMPT  # as in condition 1, served or not
+    assert "[fact 1]" not in user
+    assert json.loads((out / "run.json").read_text())["units"]["max_bm25"] == -100.0
+    assert summary["units_max_bm25"] == -100.0
+    assert summary["units_this_run"]["with_units"] == 0
+    assert summary["units_this_run"]["without_units"] == 1
+
+
+def test_a_floor_without_units_is_refused(tmp_path):
+    transport, _ = _transport([])
+    with pytest.raises(ValueError, match="needs units"):
+        run(
+            _questions(tmp_path),
+            search,
+            fetch,
+            _client(transport),
+            str(tmp_path / "run"),
+            split="tuning",
+            units_max_bm25=-28.0,
+        )
+
+
+def test_resuming_with_another_floor_is_refused(tmp_path):
+    reply = json.dumps({"answer": "5000.", "document_ids": ["d1"]})
+    _floor_run(tmp_path, -100.0, [reply])
+    with pytest.raises(SystemExit):
+        _floor_run(tmp_path, -28.0, [])
+
+
+def test_the_cli_refuses_a_floor_without_units(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        main([_questions(tmp_path), "index.sqlite", str(tmp_path / "run"), "--units-max-bm25", "-28"])
+    assert "--units-max-bm25 needs --units" in capsys.readouterr().err
+
+
+def test_a_run_without_a_floor_records_what_condition_1_recorded(tmp_path):
+    reply = json.dumps({"answer": "6000.", "document_ids": ["d9"]})
+    _, _, out, _ = _units_run(tmp_path, reply)
+    assert set(json.loads((out / "run.json").read_text())["units"]) == {"k", "file", "prompt_sha256"}
+
+
+@pytest.mark.parametrize("bad", [0.0, float("nan"), float("inf")])
+def test_an_invalid_floor_is_refused_before_anything_is_recorded(tmp_path, bad):
+    transport, _ = _transport([])
+    with pytest.raises(ValueError, match="negative number"):
+        run(
+            _questions(tmp_path),
+            search,
+            fetch,
+            _client(transport),
+            str(tmp_path / "run"),
+            split="tuning",
+            units=UnitIndex([U1]),
+            units_id="x",
+            units_max_bm25=bad,
+        )
+    assert not (tmp_path / "run" / "run.json").exists()
+    reply = json.dumps({"answer": "5000.", "document_ids": ["d1"]})
+    _floor_run(tmp_path, -100.0, [reply])  # a corrected retry in the same folder runs

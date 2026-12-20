@@ -342,3 +342,38 @@ def test_the_guard_withholds_traces_when_the_redaction_step_never_ran(tmp_path):
     (run / "traces.jsonl").write_text('{"secret": "unit text"}\n')
     subprocess.run(["bash", "-c", guard_script], cwd=tmp_path, check=True, capture_output=True)
     assert not (run / "traces.jsonl").exists()
+
+
+@pytest.mark.parametrize(
+    ("units", "floor", "error"),
+    [
+        ("123", "-28", None),
+        ("123", "-28.5", None),
+        ("123", "", None),
+        ("", "-28", "needs units_run_id"),
+        ("123", "28", "negative number"),
+        ("123", "-0", "negative number"),
+        ("123", "-28; rm", "negative number"),
+        ("123", "-1e3", "negative number"),
+    ],
+)
+def test_the_units_score_floor_is_checked(units, floor, error):
+    env = {
+        "LIMIT": "150",
+        "BUDGET": "4950000",
+        "SPLIT": "tuning",
+        "CONFIRM": "",
+        "EXTRA_FIELDS": "0",
+        "REFLECT": "false",
+        "UNITS_RUN": units,
+        "UNITS_MAX_BM25": floor,
+    }
+    result = _run(_script("questions", "Check inputs"), env)
+    assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr
+
+
+def test_the_units_score_floor_reaches_the_agent_only_when_set():
+    agent = WORKFLOW.read_text(encoding="utf-8")
+    assert agent.count("UNITS_MAX_BM25: ${{ inputs.units_max_bm25 }}") == 2
+    run_step = agent[agent.index("- name: Run the agent on the split's questions") :]
+    assert 'if [ -n "$UNITS_MAX_BM25" ]; then extra+=(--units-max-bm25 "$UNITS_MAX_BM25"); fi' in run_step

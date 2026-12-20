@@ -49,7 +49,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from bench.system.units import Unit, UnitIndex
+from bench.system.units import Unit, UnitIndex, check_max_bm25
 from bench.system.units import file_id as units_file_id
 from bench.system.units import load as load_units
 from kfaas_gaps.field_index import FieldIndex
@@ -429,6 +429,7 @@ def run(
     reflect: bool = False,
     units: UnitIndex | None = None,
     units_id: str = "",
+    units_max_bm25: float | None = None,
 ) -> dict:
     if units is not None and (reflect or extra_fields):
         raise ValueError("units, reflect and extra_fields are separate conditions: use one")
@@ -436,6 +437,10 @@ def run(
         raise ValueError("units are unreviewed drafts: a tuning experiment only (kfaas #10)")
     if units is not None and not units_id:
         raise ValueError("units need the serve file's id")
+    if units_max_bm25 is not None and units is None:
+        raise ValueError("units_max_bm25 needs units")
+    if units_max_bm25 is not None:
+        check_max_bm25(units_max_bm25)  # before run.json records it, so a corrected retry can resume
     if reflect and extra_fields:
         raise ValueError("reflect and extra_fields are separate conditions: use one")
     if reflect and split != "tuning":
@@ -485,6 +490,8 @@ def run(
                         "k": UNITS_K,
                         "file": units_id,
                         "prompt_sha256": hashlib.sha256(UNITS_PROMPT.encode()).hexdigest(),
+                        # only with a floor, so a run without one records what condition 1 recorded
+                        **({"max_bm25": units_max_bm25} if units_max_bm25 is not None else {}),
                     }
                 }
                 if units is not None
@@ -519,7 +526,11 @@ def run(
             if item["id"] in done:
                 continue
             docs = retrieve(item["question"], search, fetch, extra_search=extra_search, extra=extra_fields)
-            served = units.search(item["question"], UNITS_K) if units is not None else None
+            served = (
+                units.search(item["question"], UNITS_K, max_bm25=units_max_bm25)
+                if units is not None
+                else None
+            )
             messages = build_messages(item["question"], docs, served)
             reply: Reply | None = None
             error: str | None = None
@@ -690,6 +701,7 @@ def run(
                     )
                 },
                 "units_k": UNITS_K,
+                "units_max_bm25": units_max_bm25,
             }
             if units is not None
             else {}
@@ -717,7 +729,15 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--units", default="", help="a serve file of Knowledge Units (kfaas #10, tuning only)"
     )
+    parser.add_argument(
+        "--units-max-bm25",
+        type=float,
+        default=None,
+        help="serve a unit only when its bm25 is at most this (negative; fix condition 2, kfaas #10)",
+    )
     args = parser.parse_args(argv)
+    if args.units_max_bm25 is not None and not args.units:
+        parser.error("--units-max-bm25 needs --units")
     if args.extra_fields and not args.field_index:
         parser.error("--extra-fields needs --field-index")
     index = KeywordIndex(args.index)
@@ -741,6 +761,7 @@ def main(argv: list[str] | None = None) -> None:
         reflect=args.reflect,
         units=UnitIndex(load_units(args.units)) if args.units else None,
         units_id=units_file_id(args.units) if args.units else "",
+        units_max_bm25=args.units_max_bm25,
     )
     json.dump(summary, sys.stdout, indent=1)
     print()

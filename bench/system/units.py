@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 from dataclasses import dataclass
 
@@ -51,6 +52,14 @@ def file_id(path: str) -> str:
         return "sha256:" + hashlib.sha256(fh.read()).hexdigest()
 
 
+def check_max_bm25(max_bm25: float) -> None:
+    """A score floor is a finite negative number: bm25 is lower for a better match."""
+    if not (math.isfinite(max_bm25) and max_bm25 < 0):
+        raise ValueError(
+            f"max_bm25 must be a negative number (bm25 is lower for a better match), got {max_bm25}"
+        )
+
+
 class UnitIndex:
     def __init__(self, units: list[Unit]):
         self.units = units
@@ -61,13 +70,19 @@ class UnitIndex:
             [(n, nfkc(x.statement), nfkc(x.quote)) for n, x in enumerate(units)],
         )
 
-    def search(self, query: str, k: int) -> list[Unit]:
+    def search(self, query: str, k: int, max_bm25: float | None = None) -> list[Unit]:
+        """The best `k` units for `query` by bm25 (statement weighted 2, quote 1; lower is better).
+        With `max_bm25`, a unit scoring above it isn't returned (fix condition 2: serve a unit only
+        when it matches the question well), so fewer than `k`, or none, may come back."""
         if k < 1:
             raise ValueError(f"k must be at least 1, got {k}")
+        if max_bm25 is not None:
+            check_max_bm25(max_bm25)
         match = to_match(query)
         if not match:
             return []
         rows = self._con.execute(
-            "SELECT rowid FROM u WHERE u MATCH ? ORDER BY bm25(u, 2.0, 1.0), rowid LIMIT ?", (match, k)
+            "SELECT rowid, bm25(u, 2.0, 1.0) AS score FROM u WHERE u MATCH ? ORDER BY score, rowid LIMIT ?",
+            (match, k),
         ).fetchall()
-        return [self.units[r[0]] for r in rows]
+        return [self.units[r[0]] for r in rows if max_bm25 is None or r[1] <= max_bm25]
