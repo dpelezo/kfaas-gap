@@ -180,6 +180,7 @@ jobs:
         run: python3 -I tools/price_check.py "$PRICE_MODEL" "$BUDGET" "$MAX_USD" 0.3
       - name: Draft units from the cited documents (prints counts only)
         env:
+          PYTHONPATH: kfaas-src/src  # kfaas isn't installed as a package (uv package = false)
           LLM_COST_CAP_USD: ${{ inputs.max_usd }}
           LLM_MODEL: ${{ vars.LLM_MODEL }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}

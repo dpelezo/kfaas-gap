@@ -114,3 +114,11 @@ def test_the_check_matches_what_the_detect_workflow_prints():
 
 def test_the_serve_file_is_asked_for_by_name():
     assert "--serve-unreviewed-for-tuning" in TEXT[TEXT.index("python -m kfaas.from_evidence") :]
+
+
+def test_the_compiler_is_importable_from_its_checkout():
+    # kfaas sets [tool.uv] package = false, so `uv sync` doesn't install it: run 50573387975 failed
+    # with "No module named 'kfaas'" before any model call.
+    start = TEXT.index("- name: Draft units from the cited documents")
+    step = TEXT[start : TEXT.index("\n      - ", start + 1)]
+    assert "PYTHONPATH: kfaas-src/src" in step
