@@ -21,7 +21,7 @@ def _row(n, correct, cause=None, qtype="basic", missing=0):
     }
 
 
-def _run(tmp_path, name, rows, agent_run="1", split="tuning", judge=JUDGE, source=None):
+def _run(tmp_path, name, rows, agent_run="1", split="tuning", judge=JUDGE, source=None, version=None):
     base = tmp_path / name
     (base / "eval").mkdir(parents=True)
     (base / "causes").mkdir()
@@ -31,7 +31,7 @@ def _run(tmp_path, name, rows, agent_run="1", split="tuning", judge=JUDGE, sourc
         "call_id": "c1",
         "requested_model": judge,
         "status": 200,
-        "model": judge,
+        "model": version or judge,
         "input_tokens": 1,
         "output_tokens": 1,
     }
@@ -133,6 +133,8 @@ def test_it_refuses_runs_it_cannot_compare(tmp_path):
         _compare(tmp_path / "2", BEFORE, [dict(r, split="held_out") for r in AFTER], split="held_out")
     with pytest.raises(SystemExit, match="different judges"):
         _compare(tmp_path / "3", BEFORE, AFTER, judge="openai/gpt-5.4")
+    with pytest.raises(SystemExit, match="different versions of the judge"):
+        _compare(tmp_path / "6", BEFORE, AFTER, version=JUDGE + "-20261101")
     with pytest.raises(SystemExit, match="agent run number"):
         _compare(tmp_path / "4", BEFORE, AFTER, source={"split": "tuning"})
     with pytest.raises(SystemExit, match="needs a split"):

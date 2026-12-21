@@ -19,8 +19,8 @@ Reports, for the questions scored in both:
   opaque ID the agent saw. Every compared question needs exactly one trace; traces of questions the
   evaluation didn't score are counted, not used.
 
-Refuses: runs of different splits or judges; the same agent run twice; a source without a split
-or a run number; rows that aren't one per question and per opaque ID, that contradict the source's
+Refuses: runs of different splits or judges (as requested, or by the version that answered);
+the same agent run twice; a source without a split or a run number; rows that aren't one per question and per opaque ID, that contradict the source's
 split, or whose correct flag and cause disagree; and runs whose questions differ in set, opaque ID,
 type or number of gold documents. Names questions by opaque ID only (checked against its form): no
 benchmark question IDs, gold IDs or question text.
@@ -58,7 +58,9 @@ def _load(run_dir: str) -> tuple[dict, dict[str, dict]]:
     source = json.loads(source_path.read_text(encoding="utf-8"))
     if source.get("split") not in SPLITS or not str(source.get("agent_run_id", "")).isdigit():
         raise SystemExit(f"{source_path} needs a split ({' or '.join(SPLITS)}) and an agent run number")
-    source["judges"] = calls_report(str(calls_path))["requested_models"]
+    calls = calls_report(str(calls_path))
+    source["judges"] = calls["requested_models"]
+    source["judge_versions"] = calls["reply_models"]  # the models that answered
     rows: dict[str, dict] = {}
     opaque: set[str] = set()
     for n, line in enumerate(rows_path.read_text(encoding="utf-8").splitlines(), 1):
@@ -218,6 +220,11 @@ def main(argv: list[str] | None = None) -> dict:
         raise SystemExit("both evaluations judged the same agent run")
     if not src_b["judges"] or src_b["judges"] != src_a["judges"]:
         raise SystemExit(f"the runs used different judges: {src_b['judges']} and {src_a['judges']}")
+    if not src_b["judge_versions"] or src_b["judge_versions"] != src_a["judge_versions"]:
+        raise SystemExit(
+            "different versions of the judge answered: "
+            f"{src_b['judge_versions']} and {src_a['judge_versions']}"
+        )
     result = {
         "split": src_a.get("split"),
         "before_agent_run": src_b.get("agent_run_id"),

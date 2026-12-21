@@ -552,6 +552,7 @@ def run(
     if limit:
         selected = selected[:limit]
     done = reconcile(answers_path, traces_path)
+    _cut_unfinished(errors_path)  # appended to below, so a half-written last line would corrupt the next
     started = time.monotonic()
     answered = errors = parse_problems = empty_answers = reasoning_tokens = 0
     finish_reasons: Counter[str] = Counter()
@@ -606,9 +607,9 @@ def run(
                     else:
                         # the draft is final: it is the answer, not a step before it
                         steps, reply = steps[1:], draft
-            except BudgetExceededError:
+            except BudgetExceededError as err:  # the token budget or the cost cap: the message says which
                 stopped_by_budget = True
-                stopped_reason = "token budget spent"
+                stopped_reason = str(err)
                 break
             except BudgetUnenforceableError as err:
                 # the budget can't be kept: stop the run instead of sending the remaining questions
