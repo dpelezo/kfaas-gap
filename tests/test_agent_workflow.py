@@ -555,7 +555,8 @@ def test_hybrid_installs_the_model_only_when_asked_and_reaches_the_agent():
         "Check the embedding model loads",
     ):
         block = agent[agent.index(f"- name: {step}") :]
-        assert block.split("\n")[1].strip() == "if: inputs.units_rank == 'hybrid'"
+        condition = "if: inputs.units_rank == 'hybrid' || inputs.vectors_run_id != ''"
+        assert block.split("\n")[1].strip() == condition
     run_step = agent[agent.index("- name: Run the agent on the split's questions") :]
     assert (
         'extra+=(--units-k "$UNITS_K" --units-rank "$UNITS_RANK" --units-prompt "$UNITS_PROMPT")' in run_step
@@ -607,6 +608,36 @@ def test_the_units_prompt_input_is_checked(units, prompt, error):
         "UNITS_K": "10" if units else "5",
         "UNITS_RANK": "hybrid" if units else "keyword",
         "UNITS_PROMPT": prompt,
+    }
+    result = _run(_script("questions", "Check inputs"), env)
+    assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ({}, None),
+        ({"VECTORS_RUN": ""}, None),
+        ({"VECTORS_RUN": "12; rm"}, "must be a run number"),
+        ({"SPLIT": "held_out", "LIMIT": "350", "BUDGET": "12000000", "CONFIRM": "held_out"}, "tuning"),
+        ({"REFLECT": "true", "BUDGET": str(60_000 * 150)}, "separate conditions"),
+        ({"EXTRA_FIELDS": "5", "BUDGET": str(60_000 * 150)}, "separate conditions"),
+    ],
+)
+def test_the_vectors_run_input_is_checked(change, error):
+    env = {
+        "LIMIT": "150",
+        "BUDGET": str(42_000 * 150),
+        "SPLIT": "tuning",
+        "CONFIRM": "",
+        "EXTRA_FIELDS": "0",
+        "REFLECT": "false",
+        "UNITS_RUN": "",
+        "UNITS_K": "5",
+        "UNITS_RANK": "keyword",
+        "UNITS_PROMPT": "default",
+        "VECTORS_RUN": "49050926700",
+        **change,
     }
     result = _run(_script("questions", "Check inputs"), env)
     assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr
