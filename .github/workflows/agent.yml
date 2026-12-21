@@ -178,9 +178,14 @@ jobs:
               raise SystemExit("units_max_bm25 needs units_run_id")
           if floor and not (re.fullmatch(r"-(0|[1-9][0-9]{0,2})(\.[0-9]{1,2})?", floor) and float(floor) < 0):
               raise SystemExit(f"units_max_bm25 must be a negative number like -28, got {floor!r}")
-          # five units of at most 400 characters of statement and 40 words of quote: allow 3,000 more
-          if units and int(budget) < 33_000 * int(limit):
-              raise SystemExit(f"token_budget {budget} is too small for {limit} questions with units: allow at least 33,000 per question")
+          # each unit is at most 400 characters of statement and 40 words of quote (about 600 tokens):
+          # 30,000 per question plus 600 per unit served (33,000 at the default 5)
+          per_question = 30_000 + 600 * int(k)
+          if units and int(budget) < per_question * int(limit):
+              raise SystemExit(
+                  f"token_budget {budget} is too small for {limit} questions with units ({k} each): "
+                  f"allow at least {per_question:,} per question ({per_question * int(limit):,})"
+              )
           # a draft, a reflection over the same documents, and a final answer over up to 5 more files
           if reflect == "true" and int(budget) < 70_000 * int(limit):
               raise SystemExit(

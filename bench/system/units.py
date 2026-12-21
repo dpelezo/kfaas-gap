@@ -93,6 +93,7 @@ class UnitIndex:
 
 RRF_K = 60  # reciprocal rank fusion constant (the usual default)
 POOL = 100  # candidates taken from each ranking before fusion
+MAX_TOKENS = 512  # bge-small-en-v1.5's input limit: a longer text would be embedded by its start only
 
 
 class HybridUnits:
@@ -101,10 +102,20 @@ class HybridUnits:
     POOL): score = sum of 1 / (RRF_K + rank) over the rankings a unit appears in; ties keep keyword
     order first. The selection condition in kfaas #10; the same computation as its offline estimate."""
 
-    def __init__(self, index: UnitIndex, embed: Callable[[list[str]], np.ndarray], query_prefix: str):
+    def __init__(
+        self,
+        index: UnitIndex,
+        embed: Callable[[list[str]], np.ndarray],
+        query_prefix: str,
+        count_tokens: Callable[[list[str]], list[int]] | None = None,
+    ):
+        """With `count_tokens` (the embedder's untruncated counter), a statement or question over
+        MAX_TOKENS is refused rather than embedded by its start."""
         self.index = index
         self._embed = embed
         self._prefix = query_prefix
+        self._count = count_tokens
+        self._check_length([u.statement for u in index.units], "a unit statement")
         vecs = np.asarray(embed([u.statement for u in index.units]), dtype=np.float32)
         if vecs.shape[0] != len(index.units):
             raise ValueError("the embedder returned a different number of vectors than units")
@@ -115,6 +126,7 @@ class HybridUnits:
             raise ValueError(f"k must be at least 1, got {k}")
         if max_bm25 is not None:
             raise ValueError("a bm25 floor and hybrid ranking are separate conditions: use one")
+        self._check_length([self._prefix + query], "the question")
         keyword = self.index.search(query, POOL)
         (q,) = _unit_rows(np.asarray(self._embed([self._prefix + query]), dtype=np.float32))
         order = np.argsort(-(self._unit_vecs @ q), kind="stable")[:POOL]
@@ -126,6 +138,13 @@ class HybridUnits:
                 score[u.id] = score.get(u.id, 0.0) + 1 / (RRF_K + n + 1)
                 by_id[u.id] = u
         return [by_id[i] for i in sorted(score, key=lambda i: -score[i])[:k]]
+
+    def _check_length(self, texts: list[str], what: str) -> None:
+        if self._count is None or not texts:
+            return
+        longest = max(self._count(texts))
+        if longest > MAX_TOKENS:
+            raise ValueError(f"{what} has {longest} tokens, over the model's {MAX_TOKENS}")
 
 
 def _unit_rows(vectors: np.ndarray) -> np.ndarray:

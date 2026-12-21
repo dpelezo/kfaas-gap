@@ -533,7 +533,7 @@ def test_rank_units_keeps_the_split_key_on_the_scorer_side_and_prints_only_hashe
 def test_the_units_ranking_inputs_are_checked(units, k, rank, floor, error):
     env = {
         "LIMIT": "150",
-        "BUDGET": "4950000",
+        "BUDGET": str(42_000 * 150),  # enough for 20 units a question
         "SPLIT": "tuning",
         "CONFIRM": "",
         "EXTRA_FIELDS": "0",
@@ -558,3 +558,27 @@ def test_hybrid_installs_the_model_only_when_asked_and_reaches_the_agent():
         assert block.split("\n")[1].strip() == "if: inputs.units_rank == 'hybrid'"
     run_step = agent[agent.index("- name: Run the agent on the split's questions") :]
     assert 'extra+=(--units-k "$UNITS_K" --units-rank "$UNITS_RANK")' in run_step
+
+
+@pytest.mark.parametrize(
+    ("k", "budget", "error"),
+    [
+        ("5", str(33_000 * 150), None),
+        ("20", str(33_000 * 150), "allow at least 42,000 per question"),
+        ("20", str(42_000 * 150), None),
+    ],
+)
+def test_the_units_budget_floor_scales_with_k(k, budget, error):
+    env = {
+        "LIMIT": "150",
+        "BUDGET": budget,
+        "SPLIT": "tuning",
+        "CONFIRM": "",
+        "EXTRA_FIELDS": "0",
+        "REFLECT": "false",
+        "UNITS_RUN": "123",
+        "UNITS_K": k,
+        "UNITS_RANK": "hybrid",
+    }
+    result = _run(_script("questions", "Check inputs"), env)
+    assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr

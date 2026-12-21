@@ -408,3 +408,17 @@ def test_the_cli_refuses_ranking_options_without_units(tmp_path, capsys, args, e
     with pytest.raises(SystemExit):
         main([_questions(tmp_path), "index.sqlite", str(tmp_path / "run"), *args])
     assert error in capsys.readouterr().err
+
+
+def test_hybrid_refuses_texts_over_the_token_limit():
+    from bench.system.units import MAX_TOKENS
+
+    long_unit = lambda texts: [MAX_TOKENS + 1 if t == U1.statement else 10 for t in texts]  # noqa: E731
+    with pytest.raises(ValueError, match="a unit statement has"):
+        HybridUnits(UnitIndex(HYB), _vec_embed({}), PREFIX, long_unit)
+    long_question = lambda texts: [MAX_TOKENS + 1 if t.startswith(PREFIX) else 10 for t in texts]  # noqa: E731
+    hybrid = HybridUnits(UnitIndex(HYB), _vec_embed({}), PREFIX, long_question)
+    with pytest.raises(ValueError, match="the question has"):
+        hybrid.search("Nebula", 5)
+    ok = HybridUnits(UnitIndex(HYB), _vec_embed({}), PREFIX, lambda texts: [10] * len(texts))
+    assert ok.search("Nebula", 2)

@@ -769,7 +769,7 @@ def main(argv: list[str] | None = None) -> None:
         from kfaas_gaps.vectors import MODEL, fastembed_embedder
 
         embedder = fastembed_embedder()  # before any paid call, so a missing model fails fast
-        units = HybridUnits(units, embedder.embed, BGE_PREFIX)
+        units = HybridUnits(units, embedder.embed, BGE_PREFIX, embedder.count_tokens)
         units_rank_id = f"{MODEL}:{embedder.model_sha256}"
     index = KeywordIndex(args.index)
     index_id = f"{os.path.basename(args.index)}:{os.path.getsize(args.index)}"
