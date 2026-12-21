@@ -141,4 +141,11 @@ class VectorIndex:
 
     def documents(self) -> int:
         """Distinct documents (doc_id, path) in the index."""
-        return len({str(f) for shard in self.shards for f in shard.files})
+        return len(self.files())
+
+    def files(self) -> set[tuple[str, str]]:
+        """Every file's (doc_id, path)."""
+        pairs: set[tuple[str, str]] = set()
+        for shard in self.shards:
+            pairs.update(zip(shard.docs.tolist(), shard.paths.tolist(), strict=True))
+        return pairs

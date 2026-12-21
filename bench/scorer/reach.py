@@ -32,7 +32,7 @@ have more than one file, so a detector reading the whole pool checks at least th
 
 `top_k` reports, for each K in TOP_KS, how many questions have every gold document and how many
 have at least one in the top K of keyword search, vector search (query prefix) and hybrid search:
-reciprocal rank fusion of the two, FUSION_DEPTH of each. All three rank distinct documents.
+reciprocal rank fusion of the two (kfaas_gaps.hybrid_docs). All three rank distinct documents.
 `keyword_files` is the keyword top K the agent reads today: K files, so fewer documents when one
 has several. `hybrid_vs_keyword` counts the questions whose gold documents are all in one top K
 and not in the other, over distinct documents.
@@ -48,14 +48,13 @@ from collections.abc import Callable
 
 import numpy as np
 
+from kfaas_gaps.hybrid_docs import document_ranks, fuse
 from kfaas_gaps.rerank import Scorer, rerank
 from kfaas_gaps.vector_index import BGE_PREFIX, Found, VectorIndex
 
 BUCKETS = ((10, "1-10"), (40, "11-40"), (100, "41-100"), (200, "101-200"))
 DEPTH = 200
 TOP_KS = (5, 10, 20)
-RRF_K = 60  # reciprocal rank fusion constant, as bench/system/units.py uses
-FUSION_DEPTH = 100  # ranks taken from each search before fusion
 POOL_SIZES = (25, 50, 100, 150, 200)  # keyword top N + vector top N, as the detector reads them
 
 
@@ -80,11 +79,6 @@ def keyword_ranks(hits: list) -> dict[str, int]:
     return ranks
 
 
-def document_ranks(hits: list) -> dict[str, int]:
-    """Each document ID's position among the distinct documents of the hit list."""
-    return {d: i for i, d in enumerate(dict.fromkeys(h.doc_id for h in hits), 1)}
-
-
 def summarise(worst: list[int | None]) -> dict[str, int]:
     counts = {name: 0 for _, name in BUCKETS} | {"beyond 200 or not found": 0}
     for r in worst:
@@ -105,19 +99,6 @@ def pool(keyword: dict[str, int], vector: dict[str, int], n: int) -> list[str]:
             if rank <= n and doc not in out:
                 out.append(doc)
     return out
-
-
-def fuse(keyword: dict[str, int], vector: dict[str, int], depth: int = FUSION_DEPTH) -> dict[str, int]:
-    """Hybrid ranks: documents by the sum of 1 / (RRF_K + rank) over the searches that rank them
-    `depth` or better. Ties go to the better keyword rank, then the better vector rank."""
-    score: dict[str, float] = {}
-    for ranks in (keyword, vector):
-        for doc, rank in ranks.items():
-            if rank <= depth:
-                score[doc] = score.get(doc, 0.0) + 1 / (RRF_K + rank)
-    far = depth + 1
-    order = sorted(score, key=lambda d: (-score[d], keyword.get(d, far), vector.get(d, far), d))
-    return {d: i for i, d in enumerate(order, 1)}
 
 
 def top_k_report(
