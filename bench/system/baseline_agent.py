@@ -86,6 +86,27 @@ Some questions also come with facts drafted from the company's documents, each w
 comes from and that document's exact words. Use a fact only when its quote supports it. When you
 use one, list its document's id among the document ids your answer relies on."""
 
+# fixed in kfaas #10 before the run (the prompt condition): replaces SYSTEM_PROMPT + UNITS_PROMPT when
+# units are served with units_prompt "facts-first", so the rules cover facts as well as documents
+FACTS_FIRST_PROMPT = f"""You answer questions about a company using only facts drafted from its
+internal documents and the documents themselves, given below.
+
+Rules:
+- Use only what the facts and documents state. Don't guess or use outside knowledge.
+- Each fact comes with the document it was drafted from and that document's exact words.
+  Use a fact when its quote supports it.
+- When a fact states the answer, answer with it directly, even if its document isn't among
+  the documents below.
+- Only if neither the facts nor the documents contain the answer, the answer is exactly:
+  "{NOT_FOUND}"
+- When sources disagree, prefer the most recent one and say what changed.
+- Be complete but concise.
+
+Reply with JSON only, no other text:
+{{"answer": "<your answer>",
+ "document_ids": ["<id of each document your answer relies on, including each used fact's document>"]}}"""
+UNITS_PROMPTS = ("default", "facts-first")
+
 # fixed in issue #60 before the run; changing it is a new condition
 REFLECT_PROMPT = """You check a draft answer to a question about a company against the internal documents it was written from, given below.
 
@@ -174,10 +195,12 @@ def _context(docs: list[Retrieved]) -> str:
 
 
 def build_messages(
-    question: str, docs: list[Retrieved], units: list[Unit] | None = None
+    question: str, docs: list[Retrieved], units: list[Unit] | None = None, facts_first: bool = False
 ) -> list[dict[str, str]]:
-    """With `units` (even none found), the system prompt gains UNITS_PROMPT; found units are listed
-    before the documents."""
+    """With `units` (even none found), the system prompt gains UNITS_PROMPT, or with `facts_first`
+    is FACTS_FIRST_PROMPT instead; found units are listed before the documents."""
+    if facts_first and units is None:
+        raise ValueError("facts_first needs units")
     if units is None:
         return [
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -185,7 +208,10 @@ def build_messages(
         ]
     facts = f"Facts:\n\n{_facts(units)}\n\n" if units else ""
     return [
-        {"role": "system", "content": SYSTEM_PROMPT + "\n" + UNITS_PROMPT},
+        {
+            "role": "system",
+            "content": FACTS_FIRST_PROMPT if facts_first else SYSTEM_PROMPT + "\n" + UNITS_PROMPT,
+        },
         {"role": "user", "content": f"{facts}Documents:\n\n{_context(docs)}\n\nQuestion: {question}"},
     ]
 
@@ -432,6 +458,7 @@ def run(
     units_max_bm25: float | None = None,
     units_k: int = UNITS_K,
     units_rank_id: str = "",
+    units_prompt: str = "default",
 ) -> dict:
     if units is not None and (reflect or extra_fields):
         raise ValueError("units, reflect and extra_fields are separate conditions: use one")
@@ -443,6 +470,10 @@ def run(
         raise ValueError("units_max_bm25 needs units")
     if units_max_bm25 is not None:
         check_max_bm25(units_max_bm25)  # before run.json records it, so a corrected retry can resume
+    if units_prompt not in UNITS_PROMPTS:
+        raise ValueError(f"units_prompt must be one of {UNITS_PROMPTS}, got {units_prompt!r}")
+    if units_prompt != "default" and units is None:
+        raise ValueError("units_prompt needs units")
     if not 1 <= units_k <= 20:
         raise ValueError(f"units_k must be 1 to 20, got {units_k}")
     if isinstance(units, HybridUnits) != bool(units_rank_id):
@@ -497,7 +528,11 @@ def run(
                     "units": {
                         "k": units_k,
                         "file": units_id,
-                        "prompt_sha256": hashlib.sha256(UNITS_PROMPT.encode()).hexdigest(),
+                        "prompt_sha256": hashlib.sha256(
+                            (FACTS_FIRST_PROMPT if units_prompt == "facts-first" else UNITS_PROMPT).encode()
+                        ).hexdigest(),
+                        # only when not the default, so earlier runs' records are unchanged
+                        **({"prompt": units_prompt} if units_prompt != "default" else {}),
                         # only with a floor, so a run without one records what condition 1 recorded
                         **({"max_bm25": units_max_bm25} if units_max_bm25 is not None else {}),
                         # only when hybrid, so a keyword run records what earlier runs recorded
@@ -541,7 +576,9 @@ def run(
                 if units is not None
                 else None
             )
-            messages = build_messages(item["question"], docs, served)
+            messages = build_messages(
+                item["question"], docs, served, facts_first=units_prompt == "facts-first"
+            )
             reply: Reply | None = None
             error: str | None = None
             steps: list[Step] = []
@@ -713,6 +750,7 @@ def run(
                 "units_k": units_k,
                 "units_max_bm25": units_max_bm25,
                 "units_rank": "hybrid-rrf" if units_rank_id else "keyword",
+                "units_prompt": units_prompt,
             }
             if units is not None
             else {}
@@ -753,7 +791,15 @@ def main(argv: list[str] | None = None) -> None:
         default="keyword",
         help="hybrid: fuse keyword and dense-vector rankings (local bge-small; kfaas #10)",
     )
+    parser.add_argument(
+        "--units-prompt",
+        choices=list(UNITS_PROMPTS),
+        default="default",
+        help="facts-first: rules that cover facts as well as documents (the prompt condition, kfaas #10)",
+    )
     args = parser.parse_args(argv)
+    if args.units_prompt != "default" and not args.units:
+        parser.error("--units-prompt needs --units")
     if args.units_max_bm25 is not None and not args.units:
         parser.error("--units-max-bm25 needs --units")
     if (args.units_rank != "keyword" or args.units_k != UNITS_K) and not args.units:
@@ -795,6 +841,7 @@ def main(argv: list[str] | None = None) -> None:
         units_max_bm25=args.units_max_bm25,
         units_k=args.units_k,
         units_rank_id=units_rank_id,
+        units_prompt=args.units_prompt,
     )
     json.dump(summary, sys.stdout, indent=1)
     print()

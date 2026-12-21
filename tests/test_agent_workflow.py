@@ -557,7 +557,9 @@ def test_hybrid_installs_the_model_only_when_asked_and_reaches_the_agent():
         block = agent[agent.index(f"- name: {step}") :]
         assert block.split("\n")[1].strip() == "if: inputs.units_rank == 'hybrid'"
     run_step = agent[agent.index("- name: Run the agent on the split's questions") :]
-    assert 'extra+=(--units-k "$UNITS_K" --units-rank "$UNITS_RANK")' in run_step
+    assert (
+        'extra+=(--units-k "$UNITS_K" --units-rank "$UNITS_RANK" --units-prompt "$UNITS_PROMPT")' in run_step
+    )
 
 
 @pytest.mark.parametrize(
@@ -579,6 +581,32 @@ def test_the_units_budget_floor_scales_with_k(k, budget, error):
         "UNITS_RUN": "123",
         "UNITS_K": k,
         "UNITS_RANK": "hybrid",
+    }
+    result = _run(_script("questions", "Check inputs"), env)
+    assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr
+
+
+@pytest.mark.parametrize(
+    ("units", "prompt", "error"),
+    [
+        ("123", "facts-first", None),
+        ("123", "default", None),
+        ("", "facts-first", "units_prompt needs units_run_id"),
+        ("123", "shouty", "default or facts-first"),
+    ],
+)
+def test_the_units_prompt_input_is_checked(units, prompt, error):
+    env = {
+        "LIMIT": "150",
+        "BUDGET": str(42_000 * 150),
+        "SPLIT": "tuning",
+        "CONFIRM": "",
+        "EXTRA_FIELDS": "0",
+        "REFLECT": "false",
+        "UNITS_RUN": units,
+        "UNITS_K": "10" if units else "5",
+        "UNITS_RANK": "hybrid" if units else "keyword",
+        "UNITS_PROMPT": prompt,
     }
     result = _run(_script("questions", "Check inputs"), env)
     assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr

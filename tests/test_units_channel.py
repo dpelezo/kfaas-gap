@@ -1,10 +1,19 @@
 """Knowledge Units served beside the documents (fix condition 1, kfaas #10)."""
 
+import hashlib
 import json
 
 import numpy as np
 import pytest
-from bench.system.baseline_agent import SYSTEM_PROMPT, UNITS_K, UNITS_PROMPT, build_messages, main, run
+from bench.system.baseline_agent import (
+    FACTS_FIRST_PROMPT,
+    SYSTEM_PROMPT,
+    UNITS_K,
+    UNITS_PROMPT,
+    build_messages,
+    main,
+    run,
+)
 from bench.system.units import RRF_K, HybridUnits, Unit, UnitIndex, file_id, load
 from tests.test_baseline_agent import _client, _questions, _transport, fetch, search
 
@@ -422,3 +431,72 @@ def test_hybrid_refuses_texts_over_the_token_limit():
         hybrid.search("Nebula", 5)
     ok = HybridUnits(UnitIndex(HYB), _vec_embed({}), PREFIX, lambda texts: [10] * len(texts))
     assert ok.search("Nebula", 2)
+
+
+# ---- the facts-first prompt (prompt condition, kfaas #10) ----
+
+
+def test_facts_first_replaces_the_system_prompt_and_still_lists_facts_first():
+    msgs = build_messages("What is the Nebula limit?", [], [U1], facts_first=True)
+    assert msgs[0]["content"] == FACTS_FIRST_PROMPT
+    assert SYSTEM_PROMPT not in msgs[0]["content"]
+    assert "When a fact states the answer, answer with it directly" in FACTS_FIRST_PROMPT
+    assert msgs[1]["content"].index("[fact 1]") < msgs[1]["content"].index("Documents:")
+    with pytest.raises(ValueError, match="facts_first needs units"):
+        build_messages("q", [], None, facts_first=True)
+
+
+def test_a_facts_first_run_records_its_prompt(tmp_path):
+    reply = json.dumps({"answer": "5000.", "document_ids": ["d1"]})
+    transport, seen = _transport([reply])
+    serve = tmp_path / "serve.jsonl"
+    serve.write_text("".join(json.dumps(u.__dict__) + "\n" for u in (U1, U2)))
+    out = tmp_path / "run"
+    summary = run(
+        _questions(tmp_path),
+        search,
+        fetch,
+        _client(transport),
+        str(out),
+        split="tuning",
+        units=UnitIndex(load(str(serve))),
+        units_id=file_id(str(serve)),
+        units_prompt="facts-first",
+    )
+    assert seen[0]["messages"][0]["content"] == FACTS_FIRST_PROMPT
+    recorded = json.loads((out / "run.json").read_text())["units"]
+    assert recorded["prompt"] == "facts-first"
+    assert recorded["prompt_sha256"] == hashlib.sha256(FACTS_FIRST_PROMPT.encode()).hexdigest()
+    assert summary["units_prompt"] == "facts-first"
+
+
+def test_a_default_run_records_what_earlier_runs_recorded(tmp_path):
+    reply = json.dumps({"answer": "6000.", "document_ids": ["d9"]})
+    _, _, out, _ = _units_run(tmp_path, reply)
+    assert "prompt" not in json.loads((out / "run.json").read_text())["units"]
+
+
+@pytest.mark.parametrize(
+    ("units", "prompt", "error"),
+    [(None, "facts-first", "units_prompt needs units"), ("yes", "shouty", "units_prompt must be one of")],
+)
+def test_bad_units_prompts_are_refused(tmp_path, units, prompt, error):
+    transport, _ = _transport([])
+    with pytest.raises(ValueError, match=error):
+        run(
+            _questions(tmp_path),
+            search,
+            fetch,
+            _client(transport),
+            str(tmp_path / "run"),
+            split="tuning",
+            units=UnitIndex([U1]) if units else None,
+            units_id="x" if units else "",
+            units_prompt=prompt,
+        )
+
+
+def test_the_cli_refuses_a_units_prompt_without_units(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        main([_questions(tmp_path), "index.sqlite", str(tmp_path / "run"), "--units-prompt", "facts-first"])
+    assert "--units-prompt needs --units" in capsys.readouterr().err
