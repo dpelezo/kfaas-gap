@@ -256,3 +256,13 @@ def test_an_answer_without_a_finish_reason_is_refused_not_read_as_uncut(tmp_path
     _traces(a, set(), IDS[1:], [_trace(IDS[0], metadata)])
     with pytest.raises(SystemExit, match=f"answer generation for {IDS[0]} has no finish_reason"):
         main([b, a, str(tmp_path / "compare.json"), "--traces"])
+
+
+def test_it_refuses_runs_that_each_mix_judge_versions(tmp_path):
+    dirs = [_run(tmp_path, "b", BEFORE, "1"), _run(tmp_path, "a", AFTER, "2")]
+    for d in dirs:
+        with open(f"{d}/eval/calls.jsonl", "a", encoding="utf-8") as fh:
+            call = {"call_id": "c2", "requested_model": JUDGE, "status": 200, "model": JUDGE + "-20261101"}
+            fh.write(json.dumps(call | {"input_tokens": 1, "output_tokens": 1}) + "\n")
+    with pytest.raises(SystemExit, match="different versions of the judge"):
+        main([*dirs, str(tmp_path / "compare.json")])
