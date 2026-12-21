@@ -266,3 +266,13 @@ def test_it_refuses_runs_that_each_mix_judge_versions(tmp_path):
             fh.write(json.dumps(call | {"input_tokens": 1, "output_tokens": 1}) + "\n")
     with pytest.raises(SystemExit, match="different versions of the judge"):
         main([*dirs, str(tmp_path / "compare.json")])
+
+
+def test_it_refuses_runs_whose_judge_replies_name_no_model(tmp_path):
+    dirs = [_run(tmp_path, "b", BEFORE, "1"), _run(tmp_path, "a", AFTER, "2")]
+    for d in dirs:
+        call = {"call_id": "c1", "requested_model": JUDGE, "status": 200}
+        with open(f"{d}/eval/calls.jsonl", "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(call | {"input_tokens": 1, "output_tokens": 1}) + "\n")
+    with pytest.raises(SystemExit, match="don't say which version answered"):
+        main([*dirs, str(tmp_path / "compare.json")])

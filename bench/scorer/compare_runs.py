@@ -226,6 +226,8 @@ def main(argv: list[str] | None = None) -> dict:
             "different versions of the judge answered: "
             f"{src_b['judge_versions']} and {src_a['judge_versions']}"
         )
+    if src_a["judge_versions"] == ["None"]:  # calls_report's text for a reply that named no model
+        raise SystemExit("the judge's replies don't say which version answered")
     result = {
         "split": src_a.get("split"),
         "before_agent_run": src_b.get("agent_run_id"),

@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from bench.scorer.reach import DEPTH
 
-from kfaas_gaps.hybrid_docs import FUSION_DEPTH, KEYWORD_HITS, HybridDocs, document_ranks, fuse
+from kfaas_gaps.hybrid_docs import FUSION_DEPTH, KEYWORD_HITS, RRF_K, HybridDocs, document_ranks, fuse
 from kfaas_gaps.keyword_index import KeywordIndex, build
 from kfaas_gaps.vector_index import BGE_PREFIX, VectorIndex
 
@@ -16,7 +16,7 @@ TEXTS = {
     "d3": "a throttle on the service",
     "d4": "holiday calendar",
 }
-VECTORS = {"d1": [0.1, 0.99], "d2": [0.9, 0.44], "d3": [1.0, 0.0], "d4": [0.0, 1.0]}
+VECTORS = {"d1": [0.1, 0.99], "d2": [0.9, 0.44], "d3": [1.0, 0.0], "d4": [0.0, 1.0], "d5": [0.5, 0.5]}
 
 
 def _indexes(tmp_path, vector_docs=("d1", "d2", "d3", "d4")):
@@ -98,10 +98,27 @@ def test_prefetched_questions_are_embedded_once(tmp_path):
     assert seen == [[BGE_PREFIX + "one", BGE_PREFIX + "two"]]
 
 
-def test_indexes_of_different_sizes_are_refused(tmp_path):
-    keyword, vectors = _indexes(tmp_path, vector_docs=("d1", "d2"))
-    with pytest.raises(ValueError, match="weren't built on the same corpus"):
+@pytest.mark.parametrize(
+    ("vector_docs", "error"),
+    [
+        (("d1", "d2"), "0 files are only in the vectors and 2 only in the keyword index"),
+        (("d1", "d2", "d3", "d5"), "1 files are only in the vectors and 1 only in the keyword index"),
+    ],
+)
+def test_indexes_of_different_files_are_refused_even_at_the_same_size(tmp_path, vector_docs, error):
+    keyword, vectors = _indexes(tmp_path, vector_docs=vector_docs)
+    with pytest.raises(ValueError, match=error):
         HybridDocs(keyword, vectors, _embedder()[0])
+
+
+def test_every_hit_carries_its_fused_score_in_order(tmp_path):
+    keyword, vectors = _indexes(tmp_path)
+    hits = HybridDocs(keyword, vectors, _embedder()[0]).search("nebula limit", 4)
+    scores = [h.score for h in hits]
+    assert scores == sorted(scores, reverse=True)
+    assert min(scores) > 0
+    best = {"d1": 1 / (RRF_K + 1) + 1 / (RRF_K + 3), "d2": 1 / (RRF_K + 2) + 1 / (RRF_K + 2)}
+    assert {h.doc_id: h.score for h in hits if h.doc_id in best} == pytest.approx(best)
 
 
 def test_the_agent_reads_as_deep_as_the_measurement_did():

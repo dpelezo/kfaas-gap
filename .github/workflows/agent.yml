@@ -90,6 +90,7 @@ on:
 
 permissions:
   contents: read
+  actions: read # to read the units and vectors runs and download their artifacts
 
 concurrency:
   group: agent

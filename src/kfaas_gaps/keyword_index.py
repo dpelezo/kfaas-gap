@@ -206,6 +206,10 @@ class KeywordIndex:
         """Files in the index."""
         return self._con.execute("SELECT COUNT(*) FROM doc_store").fetchone()[0]
 
+    def files(self) -> set[tuple[str, str]]:
+        """Every file's (doc_id, path)."""
+        return set(self._con.execute("SELECT doc_id, path FROM doc_store"))
+
     def paths(self, doc_id: str) -> list[str]:
         """Every file with this document ID (a few IDs belong to more than one file)."""
         rows = self._con.execute("SELECT path FROM doc_store WHERE doc_id = ? ORDER BY path", (doc_id,))

@@ -2,7 +2,7 @@ import hashlib
 import json
 
 import pytest
-from bench.system.baseline_agent import NOT_FOUND, parse_reply, run
+from bench.system.baseline_agent import NOT_FOUND, parse_reply, run, select
 
 from kfaas_gaps.keyword_index import Hit
 from kfaas_gaps.llm import ChatClient
@@ -843,3 +843,10 @@ def test_the_model_the_endpoint_reports_is_kept_beside_the_requested_one(tmp_pat
     generation = json.loads((out / "traces.jsonl").read_text())["observations"][1]
     assert generation["model"] == "test/model"
     assert generation["metadata"]["reported_model"] == kept
+
+
+def test_a_limit_takes_the_first_questions_of_the_split():
+    items = [{"id": i, "split": "tuning" if i % 2 else "held_out"} for i in range(6)]
+    assert [q["id"] for q in select(items, "tuning", 2)] == [1, 3]
+    assert [q["id"] for q in select(items, "held_out", 0)] == [0, 2, 4]
+    assert len(select(items, "all", 0)) == 6
