@@ -29,6 +29,13 @@ LLM_* environment variables, with LLM_TOKEN_BUDGET).
 `pool_sizes` reports, for each N in POOL_SIZES, how many questions have every gold document and
 how many have at least one in the pool, and the pool's mean size in documents. A document can
 have more than one file, so a detector reading the whole pool checks at least that many files.
+
+`top_k` reports, for each K in TOP_KS, how many questions have every gold document and how many
+have at least one in the top K of keyword search, vector search (query prefix) and hybrid search:
+reciprocal rank fusion of the two (kfaas_gaps.hybrid_docs). All three rank distinct documents.
+`keyword_files` is the keyword top K the agent reads today: K files, so fewer documents when one
+has several. `hybrid_vs_keyword` counts the questions whose gold documents are all in one top K
+and not in the other, over distinct documents.
 """
 
 from __future__ import annotations
@@ -41,11 +48,13 @@ from collections.abc import Callable
 
 import numpy as np
 
+from kfaas_gaps.hybrid_docs import document_ranks, fuse
 from kfaas_gaps.rerank import Scorer, rerank
 from kfaas_gaps.vector_index import BGE_PREFIX, Found, VectorIndex
 
 BUCKETS = ((10, "1-10"), (40, "11-40"), (100, "41-100"), (200, "101-200"))
 DEPTH = 200
+TOP_KS = (5, 10, 20)
 POOL_SIZES = (25, 50, 100, 150, 200)  # keyword top N + vector top N, as the detector reads them
 
 
@@ -90,6 +99,39 @@ def pool(keyword: dict[str, int], vector: dict[str, int], n: int) -> list[str]:
             if rank <= n and doc not in out:
                 out.append(doc)
     return out
+
+
+def top_k_report(
+    keyword_files: list[dict[str, int]],
+    keyword: list[dict[str, int]],
+    vector: list[dict[str, int]],
+    gold: list[set[str]],
+) -> dict:
+    """`keyword_files` ranks by position among files, the other two among distinct documents."""
+    searches = {
+        "keyword_files": keyword_files,
+        "keyword": keyword,
+        "vector": vector,
+        "hybrid": [fuse(k, v) for k, v in zip(keyword, vector, strict=True)],
+    }
+    report: dict = {}
+    for n in TOP_KS:
+        tops = {name: [{d for d, r in q.items() if r <= n} for q in qs] for name, qs in searches.items()}
+        every = {name: [g <= t for g, t in zip(gold, ts, strict=True)] for name, ts in tops.items()}
+        pairs = list(zip(every["hybrid"], every["keyword"], strict=True))
+        report[str(n)] = {
+            name: {
+                "every_gold_document": sum(every[name]),
+                "at_least_one_gold_document": sum(bool(g & t) for g, t in zip(gold, ts, strict=True)),
+            }
+            for name, ts in tops.items()
+        } | {
+            "hybrid_vs_keyword": {
+                "gained": sum(h and not k for h, k in pairs),
+                "lost": sum(k and not h for h, k in pairs),
+            }
+        }
+    return report
 
 
 def load_questions(answer_key_dir: str, split: str) -> tuple[list[dict], int]:
@@ -199,11 +241,13 @@ def main(
     if keyword_search is None:  # vector-only report
         _write(args.out, result)
         return result
-    keyword = [keyword_ranks(keyword_search(t, DEPTH)) for t in texts]
+    hits = [keyword_search(t, DEPTH) for t in texts]
+    keyword = [keyword_ranks(h) for h in hits]
     result["keyword"] = summarise([worst_rank(r, g) for r, g in zip(keyword, gold, strict=True)])
     result["best_of_keyword_and_vector_with_prefix"] = summarise(
         [worst_rank(best_of(k, v), g) for k, v, g in zip(keyword, prefixed, gold, strict=True)]
     )
+    result["top_k"] = top_k_report(keyword, [document_ranks(h) for h in hits], prefixed, gold)
     pools = [pool(k, v, args.pool) for k, v in zip(keyword, prefixed, strict=True)]
     result["pool"] = {
         "size": f"keyword top {args.pool} + vector top {args.pool}",
@@ -233,12 +277,6 @@ def main(
                 for d, ts in titles.items()
             ),
         }
-    if args.hyde:
-        hyde_result = _hyde(args, texts, gold, questions, keyword, prefixed, index, embed, chat)
-        result.update(hyde_result)
-        if "hyde_incomplete" in hyde_result:
-            _write(args.out, result)  # the free measurements and the usage so far, marked incomplete
-            raise SystemExit(f"HyDE stopped: {hyde_result['hyde_incomplete']['error']}")
     result["pool_sizes"] = {}
     for n in POOL_SIZES:
         sized = [set(pool(k, v, n)) for k, v in zip(keyword, prefixed, strict=True)]
@@ -261,6 +299,12 @@ def main(
         )
         result[f"reranked by {name}"]["seconds"] = round(time.monotonic() - started, 1)
         del score
+    if args.hyde:  # last: a stop here keeps every free measurement
+        hyde_result = _hyde(args, texts, gold, questions, keyword, prefixed, index, embed, chat)
+        result.update(hyde_result)
+        if "hyde_incomplete" in hyde_result:
+            _write(args.out, result)  # with the usage so far, marked incomplete
+            raise SystemExit(f"HyDE stopped: {hyde_result['hyde_incomplete']['error']}")
     _write(args.out, result)
     return result
 

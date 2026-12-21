@@ -139,7 +139,7 @@ def test_changed_question_wording_cannot_reuse_the_ids(tmp_path):
     make_split(str(key), str(system), KEY)
     text = (key / "questions.jsonl").read_text().replace("question 3?", "question three, reworded?")
     (key / "questions.jsonl").write_text(text)
-    with pytest.raises(SystemExit, match="made once"):
+    with pytest.raises(SystemExit, match="the key is right, so restore"):
         make_split(str(key), str(system), KEY)
 
 

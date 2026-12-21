@@ -68,6 +68,14 @@ def _hits(trace: dict) -> list[Hit]:
     raise SystemExit(f"trace {trace.get('id')} has no retrieval span")
 
 
+def _short_error(err: LLMError) -> str:
+    """The client's own words for what failed. In its messages, what the provider said comes after
+    the first ": ", and that isn't ours to publish. HTTP 0 is no reply: there the rest is the
+    Python error's name, such as TimeoutError."""
+    text, _, rest = str(err).partition(": ")
+    return f"{text}: {rest}" if text.endswith("HTTP 0") and rest.isidentifier() else text
+
+
 def _write(path: str, text: str) -> None:
     with open(path + ".tmp", "w", encoding="utf-8") as fh:
         fh.write(text)
@@ -130,7 +138,7 @@ def run(
                 stopped = str(err)
                 break
             except LLMError as err:
-                errors.append({"id": qid, "error": str(err)[:300]})
+                errors.append({"id": qid, "error": _short_error(err)})
                 continue
             labels.append({"id": qid, "cause": d.cause})
             details.append({"id": qid, **dataclasses.asdict(d)})

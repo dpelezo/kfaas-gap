@@ -24,6 +24,10 @@ that aren't already shown is added, and the question is answered again over all 
 trace's one retrieval span lists every document the final answer saw ("via": keyword or reflect);
 its generations are "draft" (only when it was replaced), "reflect" and "answer".
 
+Optional (`--vectors DIR --corpus-sha256 HASH`, off by default, tuning only; kfaas #10): the top-k
+documents come from keyword and vector search fused by reciprocal rank (kfaas_gaps.hybrid_docs),
+one file per document, instead of keyword search alone.
+
 Resumable: on start, answers and traces are reconciled to the questions that have both (so
 each answered question has exactly one trace), and only the rest are asked. A spent token
 budget stops the run cleanly with complete: false.
@@ -288,12 +292,14 @@ def make_trace(
     steps: tuple[Step, ...] = (),
     reflect_query: str | None = None,
     last: str = "answer",
+    index: str = "keyword-bm25",
 ) -> dict:
     """`steps` are the generations before the last one (the draft, the reflection); `reflect_query`
     is the reflection's query when reflection is on ("" for none). `last` names the last generation:
-    "answer", or the call that failed (an error trace for a failed reflection says "reflect")."""
+    "answer", or the call that failed (an error trace for a failed reflection says "reflect"). `index`
+    names the document search."""
     trace_id = str(uuid.uuid4())
-    query: dict[str, Any] = {"query": item["question"], "k": TOP_K, "index": "keyword-bm25"}
+    query: dict[str, Any] = {"query": item["question"], "k": TOP_K, "index": index}
     if extra:
         query["extra"] = {"k": extra, "index": "title-path-bm25"}
     if reflect_query is not None:
@@ -353,6 +359,7 @@ def _generation(
         "metadata": {
             "finish_reason": reply.finish_reason if reply else None,
             "provider": reply.provider if reply else None,
+            "reported_model": reply.model if reply else None,
             "seconds": reply.seconds if reply else None,
             "problems": problems,
         },
@@ -423,6 +430,20 @@ def _set_model(trace: dict, model: str) -> None:
             obs["model"] = model
 
 
+def _recording_settings(client: ChatClient) -> dict:
+    """How replies were made: live, record or replay. A replay names its recording, by content."""
+    made = {"mode": "live" if client.recording == "off" else client.recording}
+    if client.recording == "replay" and client.recording_path:
+        made["sha256"] = _sha256(client.recording_path)
+    return {"recording": made}
+
+
+def select(items: list[dict], split: str, limit: int) -> list[dict]:
+    """The questions a run answers: the split's, or its first `limit`."""
+    selected = [q for q in items if split == "all" or q["split"] == split]
+    return selected[:limit] if limit else selected
+
+
 def check_settings(path: str, settings: dict) -> None:
     """Record a new run's settings, or refuse to resume one that started with different settings."""
     if os.path.exists(path):
@@ -459,6 +480,8 @@ def run(
     units_k: int = UNITS_K,
     units_rank_id: str = "",
     units_prompt: str = "default",
+    doc_search: dict | None = None,
+    index_sha256: str = "",
 ) -> dict:
     if units is not None and (reflect or extra_fields):
         raise ValueError("units, reflect and extra_fields are separate conditions: use one")
@@ -470,6 +493,11 @@ def run(
         raise ValueError("units_max_bm25 needs units")
     if units_max_bm25 is not None:
         check_max_bm25(units_max_bm25)  # before run.json records it, so a corrected retry can resume
+    if doc_search is not None and split != "tuning":
+        raise ValueError("doc_search is a tuning experiment: held_out keeps the frozen condition")
+    if doc_search is not None and (reflect or extra_fields):
+        raise ValueError("doc_search, reflect and extra_fields are separate conditions: use one")
+    index_name = doc_search["kind"] if doc_search is not None else "keyword-bm25"
     if units_prompt not in UNITS_PROMPTS:
         raise ValueError(f"units_prompt must be one of {UNITS_PROMPTS}, got {units_prompt!r}")
     if units_prompt != "default" and units is None:
@@ -492,6 +520,10 @@ def run(
         raise ValueError("extra_fields is a tuning experiment: held_out keeps the frozen condition")
     if split not in ("all", "tuning", "held_out"):
         raise ValueError(f"split must be all, tuning or held_out, not {split!r}")
+    if bool(index_id) != bool(index_sha256):
+        raise ValueError(
+            "index_id and index_sha256 go together: a name and size can't tell two indexes apart"
+        )
     if limit < 0:
         raise ValueError(f"limit must be 0 (all) or more, got {limit}")
     os.makedirs(out_dir, exist_ok=True)
@@ -508,9 +540,12 @@ def run(
             "max_answer_tokens": MAX_ANSWER_TOKENS,
             "system_prompt_sha256": hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest(),
             "index": index_id,
+            **({"index_sha256": index_sha256} if index_sha256 else {}),
+            **_recording_settings(client),
             "questions_sha256": _sha256(questions_path),
             # recorded only when on, so a default run's settings are unchanged
             **({"extra_fields": extra_fields, "field_index": field_index_id} if extra_fields else {}),
+            **({"doc_search": doc_search} if doc_search is not None else {}),
             **(
                 {
                     "reflect": {
@@ -548,10 +583,9 @@ def run(
         os.unlink(summary_path)
     with open(questions_path, encoding="utf-8") as fh:
         items = [json.loads(line) for line in fh]
-    selected = [q for q in items if split == "all" or q["split"] == split]
-    if limit:
-        selected = selected[:limit]
+    selected = select(items, split, limit)
     done = reconcile(answers_path, traces_path)
+    _cut_unfinished(errors_path)  # appended to below, so a half-written last line would corrupt the next
     started = time.monotonic()
     answered = errors = parse_problems = empty_answers = reasoning_tokens = 0
     finish_reasons: Counter[str] = Counter()
@@ -606,9 +640,9 @@ def run(
                     else:
                         # the draft is final: it is the answer, not a step before it
                         steps, reply = steps[1:], draft
-            except BudgetExceededError:
+            except BudgetExceededError as err:  # the token budget or the cost cap: the message says which
                 stopped_by_budget = True
-                stopped_reason = "token budget spent"
+                stopped_reason = str(err)
                 break
             except BudgetUnenforceableError as err:
                 # the budget can't be kept: stop the run instead of sending the remaining questions
@@ -626,6 +660,7 @@ def run(
                     tuple(steps),
                     reflect_query,
                     last,
+                    index=index_name,
                 )
                 _set_model(trace, client.model)
                 error_log.write(json.dumps(trace, ensure_ascii=False) + "\n")
@@ -654,6 +689,7 @@ def run(
                 tuple(steps),
                 reflect_query,
                 last if error else "answer",
+                index=index_name,
             )
             _set_model(trace, client.model)
             if served is not None:
@@ -719,6 +755,7 @@ def run(
         "seconds": round(time.monotonic() - started, 1),
         "top_k": TOP_K,
         "max_doc_words": MAX_DOC_WORDS,
+        "doc_search": index_name,
         **({"extra_fields": extra_fields} if extra_fields else {}),
         **(
             {
@@ -797,7 +834,16 @@ def main(argv: list[str] | None = None) -> None:
         default="default",
         help="facts-first: rules that cover facts as well as documents (the prompt condition, kfaas #10)",
     )
+    parser.add_argument(
+        "--vectors",
+        default="",
+        help="the vectors workflow's shards: search documents by keyword and vector, fused (kfaas #10)",
+    )
+    parser.add_argument("--corpus-sha256", default="", help="the sealed corpus the shards belong to")
+    parser.add_argument("--vectors-run", default="", help="the vectors run, recorded with the settings")
     args = parser.parse_args(argv)
+    if bool(args.vectors) != bool(args.corpus_sha256):
+        parser.error("--vectors and --corpus-sha256 go together")
     if args.units_prompt != "default" and not args.units:
         parser.error("--units-prompt needs --units")
     if args.units_max_bm25 is not None and not args.units:
@@ -810,22 +856,44 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("--extra-fields needs --field-index")
     units: UnitIndex | HybridUnits | None = UnitIndex(load_units(args.units)) if args.units else None
     units_rank_id = ""
-    if units is not None and args.units_rank == "hybrid":
-        from kfaas_gaps.vector_index import BGE_PREFIX
+    embedder = None
+    if args.vectors or args.units_rank == "hybrid":
         from kfaas_gaps.vectors import MODEL, fastembed_embedder
 
         embedder = fastembed_embedder()  # before any paid call, so a missing model fails fast
-        units = HybridUnits(units, embedder.embed, BGE_PREFIX, embedder.count_tokens)
-        units_rank_id = f"{MODEL}:{embedder.model_sha256}"
+        if units is not None and args.units_rank == "hybrid":
+            from kfaas_gaps.vector_index import BGE_PREFIX
+
+            units = HybridUnits(units, embedder.embed, BGE_PREFIX, embedder.count_tokens)
+            units_rank_id = f"{MODEL}:{embedder.model_sha256}"
     index = KeywordIndex(args.index)
     index_id = f"{os.path.basename(args.index)}:{os.path.getsize(args.index)}"
+    search, doc_search = index.search, None
+    if args.vectors and embedder is not None:
+        from kfaas_gaps.hybrid_docs import FUSION_DEPTH, RRF_K, HybridDocs
+        from kfaas_gaps.vector_index import VectorIndex
+
+        vectors = VectorIndex.load(args.vectors, args.corpus_sha256, embedder.model_sha256)
+        docs = HybridDocs(index, vectors, embedder.embed)
+        with open(args.questions, encoding="utf-8") as fh:
+            rows = [json.loads(line) for line in fh]
+        docs.prefetch([q["question"] for q in select(rows, args.split, args.limit)])
+        search = docs.search
+        doc_search = {
+            "kind": "hybrid-rrf",
+            "rrf_k": RRF_K,
+            "depth": FUSION_DEPTH,
+            "vectors_run": args.vectors_run or None,
+            "corpus_sha256": args.corpus_sha256,
+            "embedding_model_sha256": embedder.model_sha256,
+        }
     fields = FieldIndex(args.index, args.field_index) if args.extra_fields else None
     field_index_id = (
         f"{os.path.basename(args.field_index)}:{os.path.getsize(args.field_index)}" if fields else ""
     )
     summary = run(
         args.questions,
-        index.search,
+        search,
         index.text,
         ChatClient.from_env(),
         args.out_dir,
@@ -842,6 +910,8 @@ def main(argv: list[str] | None = None) -> None:
         units_k=args.units_k,
         units_rank_id=units_rank_id,
         units_prompt=args.units_prompt,
+        doc_search=doc_search,
+        index_sha256=_sha256(args.index),
     )
     json.dump(summary, sys.stdout, indent=1)
     print()

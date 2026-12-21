@@ -1,7 +1,8 @@
+import hashlib
 import json
 
 import pytest
-from bench.system.baseline_agent import NOT_FOUND, parse_reply, run
+from bench.system.baseline_agent import NOT_FOUND, parse_reply, run, select
 
 from kfaas_gaps.keyword_index import Hit
 from kfaas_gaps.llm import ChatClient
@@ -124,6 +125,7 @@ def test_a_spent_budget_stops_cleanly(tmp_path):
     )
     assert len(seen) == 2  # 500,000 tokens after one call, 1,000,000 after two; the third is refused
     assert summary["stopped_by_budget"] is True
+    assert summary["stopped_reason"].startswith("token budget of 1000000 spent")
     assert summary["complete"] is False
 
 
@@ -170,12 +172,36 @@ def test_complete_means_every_selected_question_was_answered(tmp_path):
 def test_resuming_with_other_settings_is_refused(tmp_path):
     out = str(tmp_path / "r")
     transport, _ = _transport([GOOD] * 3)
-    run(_questions(tmp_path), search, fetch, _client(transport), out, index_id="keyword.sqlite:100")
+    run(
+        _questions(tmp_path),
+        search,
+        fetch,
+        _client(transport),
+        out,
+        index_id="keyword.sqlite:100",
+        index_sha256="a" * 64,
+    )
     other = ChatClient(model="other/model", api_key=FAKE_KEY, transport=transport, retries=0)
     with pytest.raises(SystemExit, match="model"):
-        run(_questions(tmp_path), search, fetch, other, out, index_id="keyword.sqlite:100")
+        run(
+            _questions(tmp_path),
+            search,
+            fetch,
+            other,
+            out,
+            index_id="keyword.sqlite:100",
+            index_sha256="a" * 64,
+        )
     with pytest.raises(SystemExit, match="index"):
-        run(_questions(tmp_path), search, fetch, _client(transport), out, index_id="keyword.sqlite:999")
+        run(
+            _questions(tmp_path),
+            search,
+            fetch,
+            _client(transport),
+            out,
+            index_id="keyword.sqlite:999",
+            index_sha256="a" * 64,
+        )
 
 
 def test_the_documented_command_starts_from_the_repo_root():
@@ -677,3 +703,180 @@ def test_reflection_counters_add_up_to_the_questions_answered(tmp_path):
     assert summary["answered_this_run"] == 3
     assert counts["queries"] + counts["empty_queries"] == 3
     assert (counts["queries"], counts["not_json"], counts["documents_added"]) == (1, 1, 2)
+
+
+def test_a_cost_cap_stop_says_so_and_not_that_the_tokens_ran_out(tmp_path):
+    def transport(url, headers, body, timeout):
+        usage = {"prompt_tokens": 100, "completion_tokens": 20, "cost": 0.06}
+        choice = {"message": {"content": GOOD}, "finish_reason": "stop"}
+        return 200, json.dumps({"choices": [choice], "usage": usage}).encode()
+
+    client = _client(transport, budget=1_000_000, cost_cap=0.05)
+    summary = run(_questions(tmp_path), search, fetch, client, str(tmp_path / "r"))
+    assert summary["stopped_by_budget"] is True
+    assert "cost cap of $0.05" in summary["stopped_reason"]
+    assert "token budget" not in summary["stopped_reason"]
+
+
+def test_a_half_written_error_row_is_cut_on_resume(tmp_path):
+    out = tmp_path / "run"
+    transport, _ = _transport([500, GOOD, GOOD])
+    run(_questions(tmp_path), search, fetch, _client(transport), str(out))
+    whole = (out / "errors.jsonl").read_text()
+    assert len(whole.splitlines()) == 1
+    (out / "errors.jsonl").write_text(whole + '{"id": "q_1", "err')  # a crash mid-write
+    transport, _ = _transport([500])
+    run(_questions(tmp_path), search, fetch, _client(transport), str(out))
+    rows = [json.loads(line) for line in (out / "errors.jsonl").read_text().splitlines()]
+    assert len(rows) == 2  # the first run's row and the resumed run's, both readable
+
+
+@pytest.mark.parametrize("name", ["answers.jsonl", "traces.jsonl"])
+def test_a_half_written_answer_or_trace_is_asked_again_on_resume(tmp_path, name):
+    out = tmp_path / "run"
+    transport, _ = _transport([GOOD] * 3)
+    run(_questions(tmp_path), search, fetch, _client(transport), str(out))
+    data = (out / name).read_text()
+    (out / name).write_text(data[: len(data) - 10])  # the last row loses its end
+    transport, seen = _transport([GOOD])
+    summary = run(_questions(tmp_path), search, fetch, _client(transport), str(out))
+    assert len(seen) == 1
+    assert (summary["answered_total"], summary["complete"]) == (3, True)
+
+
+HYBRID = {"kind": "hybrid-rrf", "vectors_run": "123", "corpus_sha256": "c" * 64}
+
+
+def test_the_document_search_is_recorded_only_when_it_is_on(tmp_path):
+    for doc_search, name in ((None, "keyword-bm25"), (HYBRID, "hybrid-rrf")):
+        transport, _ = _transport([GOOD])
+        out = tmp_path / name
+        summary = run(
+            _questions(tmp_path),
+            search,
+            fetch,
+            _client(transport),
+            str(out),
+            split="tuning",
+            doc_search=doc_search,
+        )
+        assert summary["doc_search"] == name
+        assert json.loads((out / "run.json").read_text()).get("doc_search") == doc_search
+        trace = json.loads((out / "traces.jsonl").read_text().splitlines()[0])
+        assert trace["observations"][0]["input"]["index"] == name
+
+
+def test_a_run_cant_resume_with_another_document_search(tmp_path):
+    out = str(tmp_path / "run")
+    transport, _ = _transport([GOOD])
+    run(_questions(tmp_path), search, fetch, _client(transport), out, split="tuning", doc_search=HYBRID)
+    other = {**HYBRID, "vectors_run": "456"}
+    for doc_search in (None, other):
+        with pytest.raises(SystemExit, match="doc_search"):
+            run(
+                _questions(tmp_path),
+                search,
+                fetch,
+                _client(transport),
+                out,
+                split="tuning",
+                doc_search=doc_search,
+            )
+
+
+@pytest.mark.parametrize("split", ["held_out", "all"])
+def test_hybrid_document_search_is_tuning_only(tmp_path, split):
+    transport, seen = _transport([])
+    with pytest.raises(ValueError, match="doc_search is a tuning experiment"):
+        run(
+            _questions(tmp_path),
+            search,
+            fetch,
+            _client(transport),
+            str(tmp_path / "r"),
+            split=split,
+            doc_search=HYBRID,
+        )
+    assert seen == []
+
+
+def test_hybrid_document_search_is_a_condition_of_its_own(tmp_path):
+    transport, _ = _transport([])
+    with pytest.raises(ValueError, match="separate conditions"):
+        run(
+            _questions(tmp_path),
+            search,
+            fetch,
+            _client(transport),
+            str(tmp_path / "r"),
+            split="tuning",
+            doc_search=HYBRID,
+            reflect=True,
+        )
+
+
+def test_a_run_cant_resume_on_an_index_with_other_content(tmp_path):
+    out = tmp_path / "run"
+    client = _client(_transport([GOOD] * 3)[0])
+
+    def once(content):  # the same name and size each time
+        questions, name = _questions(tmp_path), "keyword.sqlite:10"
+        run(questions, search, fetch, client, str(out), index_id=name, index_sha256=content)
+
+    once("a" * 64)
+    assert json.loads((out / "run.json").read_text())["index_sha256"] == "a" * 64
+    with pytest.raises(SystemExit, match="index_sha256"):
+        once("b" * 64)
+
+
+def test_a_replay_is_recorded_with_the_recording_it_used(tmp_path):
+    recording = tmp_path / "replies.jsonl"
+    transport, _ = _transport([GOOD] * 3)
+    live = _client(transport, recording="record", recording_path=str(recording))
+    run(_questions(tmp_path), search, fetch, live, str(tmp_path / "live"))
+    out = tmp_path / "replayed"
+    replay = _client(_transport([])[0], recording="replay", recording_path=str(recording))
+    summary = run(_questions(tmp_path), search, fetch, replay, str(out))
+    assert summary["complete"] is True
+    made = json.loads((out / "run.json").read_text())["recording"]
+    assert made == {"mode": "replay", "sha256": hashlib.sha256(recording.read_bytes()).hexdigest()}
+    with pytest.raises(SystemExit, match="recording"):  # a replay can't go on as a live run
+        run(_questions(tmp_path), search, fetch, _client(_transport([])[0]), str(out))
+
+
+def test_an_index_needs_its_content_hash(tmp_path):
+    client = _client(_transport([])[0])
+    with pytest.raises(ValueError, match="go together"):
+        run(_questions(tmp_path), search, fetch, client, str(tmp_path / "run"), index_id="keyword.sqlite:10")
+
+
+def test_a_live_run_says_so(tmp_path):
+    out = tmp_path / "run"
+    run(_questions(tmp_path), search, fetch, _client(_transport([GOOD] * 3)[0]), str(out))
+    assert json.loads((out / "run.json").read_text())["recording"] == {"mode": "live"}
+
+
+@pytest.mark.parametrize(
+    ("said", "kept"), [("test/model-20261201", "test/model-20261201"), (None, None), (7, None)]
+)
+def test_the_model_the_endpoint_reports_is_kept_beside_the_requested_one(tmp_path, said, kept):
+    def transport(url, headers, body, timeout):
+        reply = {
+            "choices": [{"message": {"content": GOOD}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            "model": said,
+        }
+        return 200, json.dumps(reply).encode()
+
+    out = tmp_path / "run"
+    run(_questions(tmp_path, 1), search, fetch, _client(transport), str(out))
+    generation = json.loads((out / "traces.jsonl").read_text())["observations"][1]
+    assert generation["model"] == "test/model"
+    assert generation["metadata"]["reported_model"] == kept
+
+
+def test_a_limit_takes_the_first_questions_of_the_split():
+    items = [{"id": i, "split": "tuning" if i % 2 else "held_out"} for i in range(6)]
+    assert [q["id"] for q in select(items, "tuning", 2)] == [1, 3]
+    assert [q["id"] for q in select(items, "held_out", 0)] == [0, 2, 4]
+    assert len(select(items, "all", 0)) == 6

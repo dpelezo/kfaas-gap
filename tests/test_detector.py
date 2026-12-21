@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from kfaas_gaps.detector import CARRY, CAUSES, DEEP_K, RETRIEVED_WORDS, diagnose
+from kfaas_gaps.detector import CARRY, CAUSES, CHECK_PROMPT, DEEP_K, RETRIEVED_WORDS, diagnose
 from kfaas_gaps.keyword_index import Hit
 from kfaas_gaps.llm import BudgetExceededError, LLMError
 
@@ -265,6 +265,50 @@ def test_files_sharing_an_id_with_a_retrieved_one_are_still_searched():
     deeper_paths = [m[1]["content"] for m in chat.calls[1:2]]
     assert "d3" in _shown(chat.calls[1])  # the other file with id d3 reached a deeper check
     assert deeper_paths
+
+
+def test_an_answer_in_another_file_with_a_retrieved_id_is_a_retrieval_failure():
+    twin = _hit(3, path="p/3-other.json")
+
+    class Chat(FakeChat):
+        def chat(self, messages, max_tokens=800):
+            self.calls.append(messages)
+            deeper = len(self.calls) > 1  # the first check reads the retrieved files
+            return _Reply(json.dumps({"contains_answer": deeper, "document_ids": ["d3"] if deeper else []}))
+
+    d = diagnose("q?", RETRIEVED, lambda q, k: [twin], fetch, Chat())
+    assert (d.cause, d.evidence) == ("retrieval", ["d3"])
+
+
+def test_an_added_file_with_a_retrieved_id_turns_model_into_retrieval():
+    twin = _hit(5, path="p/5-other.json")
+    d = diagnose("q?", RETRIEVED, lambda q, k: [twin], fetch, CompletingChat(adds=["d5"]))
+    assert (d.cause, d.evidence) == ("retrieval", ["d3", "d5"])
+
+
+def test_an_id_with_two_files_doesnt_push_another_partial_document_out():
+    partial = ["d10", "d11", "d12", "d13", "d14"]
+    assert len(partial) == CARRY
+    twin = _hit(10, path="p/10-other.json")
+    deeper = [_hit(10), twin, *[_hit(i) for i in range(11, 19)], *[_hit(i) for i in range(20, 30)]]
+
+    class Chat(FakeChat):
+        def chat(self, messages, max_tokens=800):
+            self.calls.append(messages)
+            shown = set(_shown(messages))
+            return _Reply(
+                json.dumps({"contains_answer": False, "partial_ids": [p for p in partial if p in shown]})
+            )
+
+    chat = Chat()
+    diagnose("q?", RETRIEVED, lambda q, k: deeper, fetch, chat)
+    assert _shown(chat.calls[2])[:CARRY] == partial  # carried into the second deeper check
+
+
+def test_the_check_prompt_keeps_its_two_rules():
+    prompt = " ".join(CHECK_PROMPT.split())
+    assert "don't use outside knowledge" in prompt
+    assert "merely on the same topic, without the specific facts asked for, doesn't count" in prompt
 
 
 def test_retrieved_documents_are_shown_as_the_agent_saw_them():
