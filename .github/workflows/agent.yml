@@ -398,11 +398,13 @@ jobs:
         env:
           LLM_COST_CAP_USD: ${{ inputs.max_usd }}
           LLM_MODEL: ${{ vars.LLM_MODEL }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          LLM_API_KEY: sk-test-not-a-real-key
+          LLM_BASE_URL: http://127.0.0.1:9099/v1
           LLM_TOKEN_BUDGET: ${{ inputs.token_budget }}
           LLM_EXTRA_BODY: ${{ steps.pin.outputs.extra_body }}
         run: |
           test -n "$LLM_MODEL" || { echo "set the LLM_MODEL repository variable"; exit 1; }
+          python3 -I tools/dry_run_stub.py & sleep 2
           extra=()
           if [ "$EXTRA_FIELDS" != "0" ]; then extra=(--extra-fields "$EXTRA_FIELDS" --field-index data/fields.sqlite); fi
           if [ "$REFLECT" = "true" ]; then extra+=(--reflect); fi
@@ -547,6 +549,27 @@ jobs:
           if recorded != actual:
               raise SystemExit(f"the agent ran on a different public file ({recorded[:12]}, expected {actual[:12]})")
           print("the agent's recorded question file matches:", actual[:12])
+          EOF
+      - name: Count questions with every gold document in the agent's top 10 (a count only)
+        run: |
+          python3 - <<'EOF'
+          import json
+          ids = {o: m["question_id"] for o, m in json.load(open("answer-key/split.json"))["questions"].items()}
+          gold = {}
+          for line in open("answer-key/questions.jsonl"):
+              q = json.loads(line)
+              gold[q["question_id"]] = set(q["expected_doc_ids"])
+          every = some = scored = 0
+          for line in open("run/traces.jsonl"):
+              t = json.loads(line)
+              want = gold[ids[t["input"]["question_id"]]]
+              if not want:
+                  continue
+              got = {d["doc_id"] for d in t["observations"][0]["output"]["documents"]}
+              scored += 1
+              every += want <= got
+              some += bool(want & got)
+          print(f"every gold document: {every}, at least one: {some}, of {scored}")
           EOF
       - name: Convert the answers
         run: |
