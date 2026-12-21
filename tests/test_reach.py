@@ -3,7 +3,19 @@ from dataclasses import dataclass
 
 import numpy as np
 import pytest
-from bench.scorer.reach import best_of, bucket, keyword_ranks, main, pool, summarise, worst_rank
+from bench.scorer.reach import (
+    FUSION_DEPTH,
+    RRF_K,
+    best_of,
+    bucket,
+    fuse,
+    keyword_ranks,
+    main,
+    pool,
+    summarise,
+    top_k_report,
+    worst_rank,
+)
 from tests.test_vector_index import CORPUS, MODEL, _shard
 
 
@@ -367,3 +379,54 @@ def test_hyde_needs_the_index_and_a_token_budget(tmp_path, monkeypatch):
             embedder=(_embed, MODEL),
             keyword_search=lambda q, k: [],
         )
+
+
+# ---- hybrid top K ----
+
+
+def test_fusion_ranks_a_document_both_searches_find_above_one_only_one_finds():
+    # b: 1/62 + 1/62 = 0.0323; a: 1/61 = 0.0164; c: 1/61, tied with a, so the keyword rank decides
+    assert fuse({"a": 1, "b": 2}, {"c": 1, "b": 2}) == {"b": 1, "a": 2, "c": 3}
+
+
+def test_fusion_ignores_ranks_past_its_depth():
+    assert fuse({"a": FUSION_DEPTH + 1}, {"b": FUSION_DEPTH}) == {"b": 1}
+    assert fuse({}, {}) == {}
+
+
+def test_fusion_uses_the_same_constant_as_the_units_ranking():
+    from bench.system import units
+
+    assert (RRF_K, FUSION_DEPTH) == (units.RRF_K, units.POOL)
+
+
+def test_top_k_counts_every_and_any_gold_and_the_questions_that_move():
+    filler = {f"k{i}": i for i in range(1, 11)}
+    keyword = [{**filler, "g1": 11}, {"g2": 10, **{f"k{i}": i for i in range(1, 10)}}, {"g3": 1}]
+    # g1: vector's first, so fusion lifts it into the top 10; g2: nine documents found by both rank
+    # above it, and it ties with x, which only vector finds, so its keyword rank keeps it at 10
+    both = {f"k{i}": i for i in range(1, 10)} | {"x": 10}
+    vector = [{"g1": 1}, {**both, "y": 11}, {"g3": 1}]
+    report = top_k_report(keyword, vector, [{"g1"}, {"g2"}, {"g3", "g4"}])["10"]
+    assert report["keyword"] == {"every_gold_document": 1, "at_least_one_gold_document": 2}
+    assert report["vector"]["every_gold_document"] == 1
+    assert report["hybrid"]["every_gold_document"] == 2
+    assert report["hybrid_vs_keyword"] == {"gained": 1, "lost": 0}
+
+
+def test_top_k_counts_a_question_hybrid_loses():
+    keyword = [{f"k{i}": i for i in range(1, 10)} | {"g": 10, "z": 11}]
+    vector = [{f"k{i}": i for i in range(1, 10)} | {"z": 10}]  # z is found by both, g by keyword only
+    report = top_k_report(keyword, vector, [{"g"}])["10"]
+    assert report["hybrid_vs_keyword"] == {"gained": 0, "lost": 1}
+
+
+def test_main_reports_top_k(tmp_path):
+    key = _key(tmp_path, [{"question_id": "qst_1", "question": "x", "expected_doc_ids": ["d2"]}])
+    result = main(
+        [key, _vec(tmp_path), str(tmp_path / "o.json"), "--corpus-sha256", CORPUS],
+        embedder=EMBED,
+        keyword_search=lambda q, k: [_Hit("d1"), _Hit("d2")],
+    )
+    assert result["top_k"]["5"]["hybrid"]["every_gold_document"] == 1
+    assert set(result["top_k"]) == {"5", "10", "20"}

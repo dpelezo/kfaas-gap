@@ -29,6 +29,12 @@ LLM_* environment variables, with LLM_TOKEN_BUDGET).
 `pool_sizes` reports, for each N in POOL_SIZES, how many questions have every gold document and
 how many have at least one in the pool, and the pool's mean size in documents. A document can
 have more than one file, so a detector reading the whole pool checks at least that many files.
+
+`top_k` reports, for each K in TOP_KS, how many questions have every gold document and how many
+have at least one in the top K of keyword search, vector search (query prefix) and hybrid search:
+reciprocal rank fusion of the two, FUSION_DEPTH of each. `hybrid_vs_keyword` counts the questions
+whose gold documents are all in one top K and not in the other. A keyword rank is a position among
+files, as the agent reads them; the other two rank distinct documents.
 """
 
 from __future__ import annotations
@@ -46,6 +52,9 @@ from kfaas_gaps.vector_index import BGE_PREFIX, Found, VectorIndex
 
 BUCKETS = ((10, "1-10"), (40, "11-40"), (100, "41-100"), (200, "101-200"))
 DEPTH = 200
+TOP_KS = (5, 10, 20)
+RRF_K = 60  # reciprocal rank fusion constant, as bench/system/units.py uses
+FUSION_DEPTH = 100  # ranks taken from each search before fusion
 POOL_SIZES = (25, 50, 100, 150, 200)  # keyword top N + vector top N, as the detector reads them
 
 
@@ -90,6 +99,45 @@ def pool(keyword: dict[str, int], vector: dict[str, int], n: int) -> list[str]:
             if rank <= n and doc not in out:
                 out.append(doc)
     return out
+
+
+def fuse(keyword: dict[str, int], vector: dict[str, int], depth: int = FUSION_DEPTH) -> dict[str, int]:
+    """Hybrid ranks: documents by the sum of 1 / (RRF_K + rank) over the searches that rank them
+    `depth` or better. Ties go to the better keyword rank, then the better vector rank."""
+    score: dict[str, float] = {}
+    for ranks in (keyword, vector):
+        for doc, rank in ranks.items():
+            if rank <= depth:
+                score[doc] = score.get(doc, 0.0) + 1 / (RRF_K + rank)
+    far = depth + 1
+    order = sorted(score, key=lambda d: (-score[d], keyword.get(d, far), vector.get(d, far), d))
+    return {d: i for i, d in enumerate(order, 1)}
+
+
+def top_k_report(keyword: list[dict[str, int]], vector: list[dict[str, int]], gold: list[set[str]]) -> dict:
+    searches = {
+        "keyword": keyword,
+        "vector": vector,
+        "hybrid": [fuse(k, v) for k, v in zip(keyword, vector, strict=True)],
+    }
+    report: dict = {}
+    for n in TOP_KS:
+        tops = {name: [{d for d, r in q.items() if r <= n} for q in qs] for name, qs in searches.items()}
+        every = {name: [g <= t for g, t in zip(gold, ts, strict=True)] for name, ts in tops.items()}
+        pairs = list(zip(every["hybrid"], every["keyword"], strict=True))
+        report[str(n)] = {
+            name: {
+                "every_gold_document": sum(every[name]),
+                "at_least_one_gold_document": sum(bool(g & t) for g, t in zip(gold, ts, strict=True)),
+            }
+            for name, ts in tops.items()
+        } | {
+            "hybrid_vs_keyword": {
+                "gained": sum(h and not k for h, k in pairs),
+                "lost": sum(k and not h for h, k in pairs),
+            }
+        }
+    return report
 
 
 def load_questions(answer_key_dir: str, split: str) -> tuple[list[dict], int]:
@@ -204,6 +252,7 @@ def main(
     result["best_of_keyword_and_vector_with_prefix"] = summarise(
         [worst_rank(best_of(k, v), g) for k, v, g in zip(keyword, prefixed, gold, strict=True)]
     )
+    result["top_k"] = top_k_report(keyword, prefixed, gold)
     pools = [pool(k, v, args.pool) for k, v in zip(keyword, prefixed, strict=True)]
     result["pool"] = {
         "size": f"keyword top {args.pool} + vector top {args.pool}",
