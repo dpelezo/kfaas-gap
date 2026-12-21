@@ -71,7 +71,7 @@ def test_a_failed_model_call_skips_that_question_and_the_rest_go_on(tmp_path):
     class Flaky(Usage):
         def chat(self, messages, max_tokens=800):
             if "question q_a?" in messages[-1]["content"]:
-                raise LLMError("provider error")
+                raise LLMError("model call failed with HTTP 502: the provider's own words")
             return super().chat(messages, max_tokens)
 
     out = tmp_path / "o"
@@ -80,7 +80,7 @@ def test_a_failed_model_call_skips_that_question_and_the_rest_go_on(tmp_path):
     )
     assert summary["complete"] is False
     assert summary["stopped_reason"] is None
-    assert summary["errors"] == [{"id": "q_a", "error": "provider error"}]
+    assert summary["errors"] == [{"id": "q_a", "error": "LLMError (HTTP 502)"}]
     assert [json.loads(line)["id"] for line in (out / "labels.jsonl").read_text().splitlines()] == ["q_b"]
 
 

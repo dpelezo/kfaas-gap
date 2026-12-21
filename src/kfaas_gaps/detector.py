@@ -393,7 +393,6 @@ def diagnose(
     search (kfaas_gaps.deep_search.HybridSearch); without one, the keyword ranking is read."""
     diagnosis = Diagnosis(cause="missing_knowledge")
     retrieved_keys = {_key(h) for h in retrieved}
-    retrieved_ids = {h.doc_id for h in retrieved}
 
     def fetch_any(doc_id: str, path: str) -> str:
         # retrieved files as the agent saw them; deeper ones as the deeper search shows them
@@ -416,12 +415,12 @@ def diagnose(
         if check.contains_answer:
             answered = batch
             diagnosis.evidence = check.evidence
-            # retrieval if any needed document is one the agent didn't retrieve
-            only_retrieved = all(e in retrieved_ids for e in check.evidence)
+            # retrieval if any needed file is one the agent didn't retrieve. The checker cites IDs, and
+            # an ID can belong to several files: every file shown under a cited ID must be retrieved
+            only_retrieved = all(_key(h) in retrieved_keys for h in batch if h.doc_id in check.evidence)
             diagnosis.cause = "model" if only_retrieved else "retrieval"
             return True
-        shown = {h.doc_id: h for h in batch}
-        carry = [shown[p] for p in check.partial if p in shown][:CARRY]
+        carry = [h for p in check.partial for h in batch if h.doc_id == p][:CARRY]
         return False
 
     seen = set(retrieved_keys)
@@ -440,10 +439,9 @@ def diagnose(
                 continue
             diagnosis.checks.append(check)
             diagnosis.problems += problems
-            added = [d for d in check.evidence if d not in retrieved_ids]
-            if added:
+            if check.evidence:  # IDs of the new files only, and none of those was retrieved
                 diagnosis.cause = "retrieval"
-                diagnosis.evidence = list(dict.fromkeys(diagnosis.evidence + added))
+                diagnosis.evidence = list(dict.fromkeys(diagnosis.evidence + check.evidence))
                 return
 
     for batch in _batches(retrieved):
