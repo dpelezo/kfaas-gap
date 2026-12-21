@@ -359,6 +359,7 @@ def _generation(
         "metadata": {
             "finish_reason": reply.finish_reason if reply else None,
             "provider": reply.provider if reply else None,
+            "reported_model": reply.model if reply else None,
             "seconds": reply.seconds if reply else None,
             "problems": problems,
         },
@@ -429,6 +430,14 @@ def _set_model(trace: dict, model: str) -> None:
             obs["model"] = model
 
 
+def _recording_settings(client: ChatClient) -> dict:
+    """How replies were made: live, record or replay. A replay names its recording, by content."""
+    made = {"mode": "live" if client.recording == "off" else client.recording}
+    if client.recording == "replay" and client.recording_path:
+        made["sha256"] = _sha256(client.recording_path)
+    return {"recording": made}
+
+
 def select(items: list[dict], split: str, limit: int) -> list[dict]:
     """The questions a run answers: the split's, or its first `limit`."""
     selected = [q for q in items if split == "all" or q["split"] == split]
@@ -472,6 +481,7 @@ def run(
     units_rank_id: str = "",
     units_prompt: str = "default",
     doc_search: dict | None = None,
+    index_sha256: str = "",
 ) -> dict:
     if units is not None and (reflect or extra_fields):
         raise ValueError("units, reflect and extra_fields are separate conditions: use one")
@@ -510,6 +520,10 @@ def run(
         raise ValueError("extra_fields is a tuning experiment: held_out keeps the frozen condition")
     if split not in ("all", "tuning", "held_out"):
         raise ValueError(f"split must be all, tuning or held_out, not {split!r}")
+    if bool(index_id) != bool(index_sha256):
+        raise ValueError(
+            "index_id and index_sha256 go together: a name and size can't tell two indexes apart"
+        )
     if limit < 0:
         raise ValueError(f"limit must be 0 (all) or more, got {limit}")
     os.makedirs(out_dir, exist_ok=True)
@@ -526,6 +540,8 @@ def run(
             "max_answer_tokens": MAX_ANSWER_TOKENS,
             "system_prompt_sha256": hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest(),
             "index": index_id,
+            **({"index_sha256": index_sha256} if index_sha256 else {}),
+            **_recording_settings(client),
             "questions_sha256": _sha256(questions_path),
             # recorded only when on, so a default run's settings are unchanged
             **({"extra_fields": extra_fields, "field_index": field_index_id} if extra_fields else {}),
@@ -895,6 +911,7 @@ def main(argv: list[str] | None = None) -> None:
         units_rank_id=units_rank_id,
         units_prompt=args.units_prompt,
         doc_search=doc_search,
+        index_sha256=_sha256(args.index),
     )
     json.dump(summary, sys.stdout, indent=1)
     print()
