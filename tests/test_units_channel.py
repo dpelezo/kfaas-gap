@@ -2,9 +2,10 @@
 
 import json
 
+import numpy as np
 import pytest
 from bench.system.baseline_agent import SYSTEM_PROMPT, UNITS_K, UNITS_PROMPT, build_messages, main, run
-from bench.system.units import Unit, UnitIndex, file_id, load
+from bench.system.units import RRF_K, HybridUnits, Unit, UnitIndex, file_id, load
 from tests.test_baseline_agent import _client, _questions, _transport, fetch, search
 
 U1 = Unit("u1", "d9", "wiki/limits.json", "The Nebula limit is 6000 requests per minute.", "Nebula: 6000 rpm")
@@ -289,3 +290,121 @@ def test_an_invalid_floor_is_refused_before_anything_is_recorded(tmp_path, bad):
     assert not (tmp_path / "run" / "run.json").exists()
     reply = json.dumps({"answer": "5000.", "document_ids": ["d1"]})
     _floor_run(tmp_path, -100.0, [reply])  # a corrected retry in the same folder runs
+
+
+# ---- hybrid ranking (selection condition, kfaas #10) ----
+
+
+PREFIX = "Q: "
+HYB = [U1, U2, *FILLER]
+
+
+def _vec_embed(mapping):
+    def embed(texts):
+        return np.asarray([mapping.get(t, [0.0, 0.0, 1.0]) for t in texts], dtype=np.float32)
+
+    return embed
+
+
+def test_hybrid_fuses_keyword_and_meaning_by_reciprocal_rank():
+    # meaning prefers filler unit f2 ("laptops") for this question; keyword prefers U1, then U2
+    mapping = {u.statement: [0.0, 1.0, 0.0] for u in HYB}
+    mapping[FILLER[2].statement] = [1.0, 0.0, 0.0]
+    mapping[U1.statement] = [0.6, 0.8, 0.0]
+    mapping[PREFIX + "What is the Nebula limit on day 1?"] = [1.0, 0.0, 0.0]
+    hybrid = HybridUnits(UnitIndex(HYB), _vec_embed(mapping), PREFIX)
+    got = hybrid.search("What is the Nebula limit on day 1?", 3)
+    # U1: keyword 1st + meaning 2nd; f2: meaning 1st only; U2: keyword 2nd + meaning (tied rest, after U1)
+    u1 = 1 / (RRF_K + 1) + 1 / (RRF_K + 2)
+    f2 = 1 / (RRF_K + 1)
+    assert u1 > f2
+    assert got[0] == U1
+    assert set(got) >= {U1, FILLER[2]}
+
+
+def test_hybrid_refuses_a_floor_bad_k_and_bad_vectors():
+    hybrid = HybridUnits(UnitIndex(HYB), _vec_embed({}), PREFIX)
+    with pytest.raises(ValueError, match="separate conditions"):
+        hybrid.search("Nebula", 5, max_bm25=-28)
+    with pytest.raises(ValueError, match="k must be at least 1"):
+        hybrid.search("Nebula", 0)
+    with pytest.raises(ValueError, match="different number of vectors"):
+        HybridUnits(UnitIndex(HYB), lambda texts: np.zeros((1, 3), dtype=np.float32) + 1, PREFIX)
+    with pytest.raises(ValueError, match="finite"):
+        HybridUnits(UnitIndex(HYB), lambda texts: np.full((len(texts), 3), np.nan, dtype=np.float32), PREFIX)
+
+
+def _hybrid_run(tmp_path, k, rank_id, replies, floor=None):
+    transport, seen = _transport(replies)
+    serve = tmp_path / "serve.jsonl"
+    serve.write_text("".join(json.dumps(u.__dict__) + "\n" for u in HYB))
+    out = tmp_path / "run"
+    summary = run(
+        _questions(tmp_path),
+        search,
+        fetch,
+        _client(transport),
+        str(out),
+        split="tuning",
+        units=HybridUnits(UnitIndex(load(str(serve))), _vec_embed({}), PREFIX),
+        units_id=file_id(str(serve)),
+        units_max_bm25=floor,
+        units_k=k,
+        units_rank_id=rank_id,
+    )
+    return summary, seen, out
+
+
+def test_a_hybrid_run_serves_k_units_and_records_the_ranking(tmp_path):
+    reply = json.dumps({"answer": "5000.", "document_ids": ["d1"]})
+    summary, seen, out = _hybrid_run(tmp_path, 10, "BAAI/bge-small-en-v1.5:" + "a" * 64, [reply])
+    user = seen[0]["messages"][1]["content"]
+    assert user.count("[fact ") == 10
+    recorded = json.loads((out / "run.json").read_text())["units"]
+    assert recorded["k"] == 10
+    assert recorded["rank"] == "hybrid-rrf"
+    assert recorded["model"].endswith("a" * 64)
+    assert summary["units_rank"] == "hybrid-rrf"
+
+
+@pytest.mark.parametrize(
+    ("k", "rank_id", "floor", "error"),
+    [
+        (10, "", None, "need units_rank_id"),
+        (10, "m:" + "a" * 64, -28.0, "separate conditions"),
+        (0, "m:" + "a" * 64, None, "units_k must be 1 to 20"),
+        (21, "m:" + "a" * 64, None, "units_k must be 1 to 20"),
+    ],
+)
+def test_a_hybrid_run_refuses_bad_settings(tmp_path, k, rank_id, floor, error):
+    with pytest.raises(ValueError, match=error):
+        _hybrid_run(tmp_path, k, rank_id, [], floor)
+
+
+def test_a_keyword_run_with_an_id_is_refused(tmp_path):
+    transport, _ = _transport([])
+    with pytest.raises(ValueError, match="need units_rank_id"):
+        run(
+            _questions(tmp_path),
+            search,
+            fetch,
+            _client(transport),
+            str(tmp_path / "run"),
+            split="tuning",
+            units=UnitIndex(HYB),
+            units_id="x",
+            units_rank_id="m:" + "a" * 64,
+        )
+
+
+@pytest.mark.parametrize(
+    ("args", "error"),
+    [
+        (["--units-k", "10"], "need --units"),
+        (["--units-rank", "hybrid"], "need --units"),
+    ],
+)
+def test_the_cli_refuses_ranking_options_without_units(tmp_path, capsys, args, error):
+    with pytest.raises(SystemExit):
+        main([_questions(tmp_path), "index.sqlite", str(tmp_path / "run"), *args])
+    assert error in capsys.readouterr().err

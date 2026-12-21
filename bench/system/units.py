@@ -12,7 +12,10 @@ import hashlib
 import json
 import math
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
+
+import numpy as np
 
 from kfaas_gaps.keyword_index import nfkc, to_match
 
@@ -86,3 +89,49 @@ class UnitIndex:
             (match, k),
         ).fetchall()
         return [self.units[r[0]] for r in rows if max_bm25 is None or r[1] <= max_bm25]
+
+
+RRF_K = 60  # reciprocal rank fusion constant (the usual default)
+POOL = 100  # candidates taken from each ranking before fusion
+
+
+class HybridUnits:
+    """Units ranked by reciprocal rank fusion of keyword bm25 (UnitIndex, top POOL) and cosine
+    similarity of dense vectors (question with the BGE query prefix against unit statements, top
+    POOL): score = sum of 1 / (RRF_K + rank) over the rankings a unit appears in; ties keep keyword
+    order first. The selection condition in kfaas #10; the same computation as its offline estimate."""
+
+    def __init__(self, index: UnitIndex, embed: Callable[[list[str]], np.ndarray], query_prefix: str):
+        self.index = index
+        self._embed = embed
+        self._prefix = query_prefix
+        vecs = np.asarray(embed([u.statement for u in index.units]), dtype=np.float32)
+        if vecs.shape[0] != len(index.units):
+            raise ValueError("the embedder returned a different number of vectors than units")
+        self._unit_vecs = _unit_rows(vecs)
+
+    def search(self, query: str, k: int, max_bm25: float | None = None) -> list[Unit]:
+        if k < 1:
+            raise ValueError(f"k must be at least 1, got {k}")
+        if max_bm25 is not None:
+            raise ValueError("a bm25 floor and hybrid ranking are separate conditions: use one")
+        keyword = self.index.search(query, POOL)
+        (q,) = _unit_rows(np.asarray(self._embed([self._prefix + query]), dtype=np.float32))
+        order = np.argsort(-(self._unit_vecs @ q), kind="stable")[:POOL]
+        meaning = [self.index.units[i] for i in order]
+        score: dict[str, float] = {}
+        by_id: dict[str, Unit] = {}
+        for ranking in (keyword, meaning):
+            for n, u in enumerate(ranking):
+                score[u.id] = score.get(u.id, 0.0) + 1 / (RRF_K + n + 1)
+                by_id[u.id] = u
+        return [by_id[i] for i in sorted(score, key=lambda i: -score[i])[:k]]
+
+
+def _unit_rows(vectors: np.ndarray) -> np.ndarray:
+    if vectors.ndim != 2 or not np.isfinite(vectors).all():
+        raise ValueError("embeddings must be a finite 2-D array")
+    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+    if (norms == 0).any():
+        raise ValueError("an embedding is all zeros")
+    return vectors / norms

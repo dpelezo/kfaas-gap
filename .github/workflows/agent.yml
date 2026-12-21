@@ -68,6 +68,14 @@ on:
       units_max_bm25:
         description: "With units_run_id: serve a unit only when its bm25 is at most this negative number (fix condition 2). Empty: top 5 always"
         default: ""
+      units_k:
+        description: "With units_run_id: units served per question (1 to 20)"
+        default: "5"
+      units_rank:
+        description: "With units_run_id: keyword (bm25), or hybrid (bm25 fused with local dense vectors; kfaas #10)"
+        type: choice
+        options: [keyword, hybrid]
+        default: keyword
       provider:
         description: "Pin every agent call to this one OpenRouter provider, no fallbacks (an OpenRouter slug, for example relace). Empty: the LLM_EXTRA_BODY routing"
         default: ""
@@ -100,6 +108,8 @@ jobs:
       UNITS_RUN: ${{ inputs.units_run_id }}
       UNITS_MAX_BM25: ${{ inputs.units_max_bm25 }}
       PROVIDER: ${{ inputs.provider }}
+      UNITS_K: ${{ inputs.units_k }}
+      UNITS_RANK: ${{ inputs.units_rank }}
     steps:
       - name: Check inputs
         run: |
@@ -151,6 +161,15 @@ jobs:
               raise SystemExit("units are unreviewed drafts: tuning only")
           if units and (extra != "0" or reflect == "true"):
               raise SystemExit("units, reflect and extra_fields are separate conditions: use one")
+          k, ranking = os.environ.get("UNITS_K", "5"), os.environ.get("UNITS_RANK", "keyword")
+          if not re.fullmatch(r"[1-9]|1[0-9]|20", k):
+              raise SystemExit(f"units_k must be 1 to 20, got {k!r}")
+          if ranking not in ("keyword", "hybrid"):
+              raise SystemExit(f"units_rank must be keyword or hybrid, got {ranking!r}")
+          if (k != "5" or ranking != "keyword") and not units:
+              raise SystemExit("units_k and units_rank need units_run_id")
+          if ranking == "hybrid" and os.environ.get("UNITS_MAX_BM25", ""):
+              raise SystemExit("units_max_bm25 and hybrid ranking are separate conditions: use one")
           provider = os.environ.get("PROVIDER", "")
           if provider and not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,39}(/[a-z0-9][a-z0-9._-]{0,39})?", provider):
               raise SystemExit(f"provider must be an OpenRouter provider slug like relace, got {provider!r}")
@@ -218,6 +237,7 @@ jobs:
     env:
       MAX_USD: ${{ inputs.max_usd }}
       PYTHONPATH: src
+      FASTEMBED_CACHE_PATH: /home/runner/.cache/fastembed
       LIMIT: ${{ inputs.limit }}
       SPLIT: ${{ inputs.split }}
       EXTRA_FIELDS: ${{ inputs.extra_fields }}
@@ -225,6 +245,8 @@ jobs:
       UNITS_RUN: ${{ inputs.units_run_id }}
       UNITS_MAX_BM25: ${{ inputs.units_max_bm25 }}
       PROVIDER: ${{ inputs.provider }}
+      UNITS_K: ${{ inputs.units_k }}
+      UNITS_RANK: ${{ inputs.units_rank }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -235,6 +257,18 @@ jobs:
           cache-dependency-glob: uv.lock
       - name: Install (fails if uv.lock is out of date)
         run: uv sync --locked --python 3.12
+      - name: Install the local embedding extra (only with units_rank hybrid)
+        if: inputs.units_rank == 'hybrid'
+        run: uv sync --locked --all-extras --python 3.12
+      - name: Cache the embedding model (only with units_rank hybrid)
+        if: inputs.units_rank == 'hybrid'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /home/runner/.cache/fastembed
+          key: fastembed-bge-small-en-v1.5
+      - name: Check the embedding model loads (free, before any paid step; only with units_rank hybrid)
+        if: inputs.units_rank == 'hybrid'
+        run: uv run python -c "from kfaas_gaps.vectors import fastembed_embedder; print('model', fastembed_embedder().model_sha256)"
       - name: Fetch the benchmark at the pinned commit (no checkout of its files)
         run: |
           git init -q bench-src
@@ -336,6 +370,7 @@ jobs:
           if [ "$REFLECT" = "true" ]; then extra+=(--reflect); fi
           if [ -n "$UNITS_RUN" ]; then extra+=(--units units/serve.jsonl); fi
           if [ -n "$UNITS_MAX_BM25" ]; then extra+=(--units-max-bm25 "$UNITS_MAX_BM25"); fi
+          if [ -n "$UNITS_RUN" ]; then extra+=(--units-k "$UNITS_K" --units-rank "$UNITS_RANK"); fi
           uv run python -m bench.system.baseline_agent system/public_questions.jsonl data/keyword.sqlite run \
             --split "$SPLIT" --limit "$LIMIT" "${extra[@]}"
       - name: Print the run summary
