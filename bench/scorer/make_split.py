@@ -58,7 +58,8 @@ def assign_split(rows: list[dict]) -> dict[str, str]:
 
 
 def _write_json_lines(path: str, items: list[dict]) -> None:
-    with open(path, "w", encoding="utf-8") as fh:
+    # "\n" on every system, so the recorded hash matches the file
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
         for item in items:
             fh.write(json.dumps(item, ensure_ascii=False) + "\n")
 
@@ -128,9 +129,14 @@ def make_split(answer_key_dir: str, system_dir: str, key: bytes) -> dict[str, di
                     "public file aside, and any outputs keyed by its ids, then make the split with a key"
                 )
             if existing != content:
+                if {k for k in content | existing if existing.get(k) != content.get(k)} == {"public_sha256"}:
+                    raise SystemExit(
+                        "split.json exists with the same ids and splits but other question wording; the "
+                        "key is right, so restore the answer key's original questions.jsonl"
+                    )
                 raise SystemExit(
-                    "split.json exists and this key doesn't reproduce it; the split is made once "
-                    "(use the key it was made with)"
+                    "split.json exists and this key and answer key don't reproduce it; the split is made "
+                    "once (use the key it was made with, and the original questions.jsonl)"
                 )
         public_tmp, split_tmp = f"{public_path}.tmp", f"{split_path}.tmp"
         try:

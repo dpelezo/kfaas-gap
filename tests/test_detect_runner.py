@@ -1,10 +1,10 @@
 import json
 
 import pytest
-from bench.system.detect import run
+from bench.system.detect import _short_error, run
 from tests.test_detector import FakeChat, fetch, search
 
-from kfaas_gaps.llm import BudgetExceededError, LLMError
+from kfaas_gaps.llm import BudgetExceededError, ChatClient, LLMError
 
 
 def _trace(qid, n=10):
@@ -71,7 +71,7 @@ def test_a_failed_model_call_skips_that_question_and_the_rest_go_on(tmp_path):
     class Flaky(Usage):
         def chat(self, messages, max_tokens=800):
             if "question q_a?" in messages[-1]["content"]:
-                raise LLMError("provider error")
+                raise LLMError("model call failed with HTTP 502: the provider's own words")
             return super().chat(messages, max_tokens)
 
     out = tmp_path / "o"
@@ -80,7 +80,7 @@ def test_a_failed_model_call_skips_that_question_and_the_rest_go_on(tmp_path):
     )
     assert summary["complete"] is False
     assert summary["stopped_reason"] is None
-    assert summary["errors"] == [{"id": "q_a", "error": "provider error"}]
+    assert summary["errors"] == [{"id": "q_a", "error": "model call failed with HTTP 502"}]
     assert [json.loads(line)["id"] for line in (out / "labels.jsonl").read_text().splitlines()] == ["q_b"]
 
 
@@ -129,3 +129,25 @@ def test_without_quotes_the_summary_is_as_before(tmp_path):
     )
     assert "quotes" not in summary["settings"]
     assert "unverified_citations" not in summary
+
+
+@pytest.mark.parametrize(
+    ("status", "raw", "stored"),
+    [
+        (502, b'{"error": {"message": "secret words"}}', "model call failed with HTTP 502"),
+        (200, b'{"error": {"message": "secret words"}}', "the endpoint returned an error"),
+        (200, b"<html>", "the endpoint returned a reply that isn't JSON"),
+        (200, b"{}", "the reply has no choices[0].message"),
+        (0, b"", "model call failed with HTTP 0: TimeoutError"),
+    ],
+)
+def test_a_stored_error_says_what_failed_without_the_providers_words(status, raw, stored):
+    def transport(url, headers, body, timeout):
+        if status == 0:
+            raise TimeoutError("secret words")
+        return status, raw
+
+    client = ChatClient(model="m", api_key="sk-test-not-a-real-key", transport=transport, retries=0)
+    with pytest.raises(LLMError) as caught:
+        client.chat([{"role": "user", "content": "q"}])
+    assert _short_error(caught.value) == stored

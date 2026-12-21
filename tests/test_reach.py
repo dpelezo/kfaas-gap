@@ -361,7 +361,23 @@ def test_a_hyde_failure_keeps_the_free_report_and_the_usage_marked_incomplete(tm
     assert written["hyde_incomplete"] == {"questions_done": 1, "of": 2, "error": "budget spent"}
     assert written["hyde_usage"]["calls"] == 2
     assert "keyword" in written
+    assert "pool_sizes" in written
     assert "hyde_pools" not in written
+
+
+def test_a_document_only_the_passage_finds_is_credited_to_the_passage(tmp_path):
+    key, vec = _hyde_setup(tmp_path)
+    # ten documents nearer the question than g1, so its own search never pools g1
+    near = [f"d{i}" for i in range(10)]
+    _shard(tmp_path / "vec", 0, [[1, 0]] * 10 + [[0, 1]], [*near, "g1"], shards=1)
+    result = main(
+        [key, vec, str(tmp_path / "out.json"), "--corpus-sha256", CORPUS, "--pool", "10", "--hyde"],
+        embedder=(_embed, MODEL),
+        keyword_search=lambda q, k: [],
+        chat=_ScriptedChat(["something else", "a passage"]),
+    )
+    assert result["pool"]["questions_with_every_gold_document_in_the_pool"] == 0
+    assert result["hyde_pools"]["keyword 10 + vector 10 + HyDE 10"]["every_gold_document"] == 1
 
 
 def test_hyde_needs_the_index_and_a_token_budget(tmp_path, monkeypatch):

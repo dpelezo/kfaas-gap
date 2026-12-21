@@ -277,12 +277,6 @@ def main(
                 for d, ts in titles.items()
             ),
         }
-    if args.hyde:
-        hyde_result = _hyde(args, texts, gold, questions, keyword, prefixed, index, embed, chat)
-        result.update(hyde_result)
-        if "hyde_incomplete" in hyde_result:
-            _write(args.out, result)  # the free measurements and the usage so far, marked incomplete
-            raise SystemExit(f"HyDE stopped: {hyde_result['hyde_incomplete']['error']}")
     result["pool_sizes"] = {}
     for n in POOL_SIZES:
         sized = [set(pool(k, v, n)) for k, v in zip(keyword, prefixed, strict=True)]
@@ -305,6 +299,12 @@ def main(
         )
         result[f"reranked by {name}"]["seconds"] = round(time.monotonic() - started, 1)
         del score
+    if args.hyde:  # last: a stop here keeps every free measurement
+        hyde_result = _hyde(args, texts, gold, questions, keyword, prefixed, index, embed, chat)
+        result.update(hyde_result)
+        if "hyde_incomplete" in hyde_result:
+            _write(args.out, result)  # with the usage so far, marked incomplete
+            raise SystemExit(f"HyDE stopped: {hyde_result['hyde_incomplete']['error']}")
     _write(args.out, result)
     return result
 
