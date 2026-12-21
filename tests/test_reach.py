@@ -8,6 +8,7 @@ from bench.scorer.reach import (
     RRF_K,
     best_of,
     bucket,
+    document_ranks,
     fuse,
     keyword_ranks,
     main,
@@ -407,7 +408,7 @@ def test_top_k_counts_every_and_any_gold_and_the_questions_that_move():
     # above it, and it ties with x, which only vector finds, so its keyword rank keeps it at 10
     both = {f"k{i}": i for i in range(1, 10)} | {"x": 10}
     vector = [{"g1": 1}, {**both, "y": 11}, {"g3": 1}]
-    report = top_k_report(keyword, vector, [{"g1"}, {"g2"}, {"g3", "g4"}])["10"]
+    report = top_k_report(keyword, keyword, vector, [{"g1"}, {"g2"}, {"g3", "g4"}])["10"]
     assert report["keyword"] == {"every_gold_document": 1, "at_least_one_gold_document": 2}
     assert report["vector"]["every_gold_document"] == 1
     assert report["hybrid"]["every_gold_document"] == 2
@@ -417,7 +418,7 @@ def test_top_k_counts_every_and_any_gold_and_the_questions_that_move():
 def test_top_k_counts_a_question_hybrid_loses():
     keyword = [{f"k{i}": i for i in range(1, 10)} | {"g": 10, "z": 11}]
     vector = [{f"k{i}": i for i in range(1, 10)} | {"z": 10}]  # z is found by both, g by keyword only
-    report = top_k_report(keyword, vector, [{"g"}])["10"]
+    report = top_k_report(keyword, keyword, vector, [{"g"}])["10"]
     assert report["hybrid_vs_keyword"] == {"gained": 0, "lost": 1}
 
 
@@ -430,3 +431,13 @@ def test_main_reports_top_k(tmp_path):
     )
     assert result["top_k"]["5"]["hybrid"]["every_gold_document"] == 1
     assert set(result["top_k"]) == {"5", "10", "20"}
+
+
+def test_a_document_with_several_files_takes_one_place_when_searches_are_compared():
+    hits = [_Hit("a"), _Hit("a"), _Hit("a"), _Hit("b"), _Hit("c"), _Hit("g")]
+    assert document_ranks(hits) == {"a": 1, "b": 2, "c": 3, "g": 4}
+    report = top_k_report([keyword_ranks(hits)], [document_ranks(hits)], [{}], [{"g"}])["5"]
+    assert report["keyword_files"]["every_gold_document"] == 0  # the sixth file
+    assert report["keyword"]["every_gold_document"] == 1  # the fourth document
+    assert report["hybrid"]["every_gold_document"] == 1
+    assert report["hybrid_vs_keyword"] == {"gained": 0, "lost": 0}  # so no gain is credited to fusion

@@ -32,9 +32,10 @@ have more than one file, so a detector reading the whole pool checks at least th
 
 `top_k` reports, for each K in TOP_KS, how many questions have every gold document and how many
 have at least one in the top K of keyword search, vector search (query prefix) and hybrid search:
-reciprocal rank fusion of the two, FUSION_DEPTH of each. `hybrid_vs_keyword` counts the questions
-whose gold documents are all in one top K and not in the other. A keyword rank is a position among
-files, as the agent reads them; the other two rank distinct documents.
+reciprocal rank fusion of the two, FUSION_DEPTH of each. All three rank distinct documents.
+`keyword_files` is the keyword top K the agent reads today: K files, so fewer documents when one
+has several. `hybrid_vs_keyword` counts the questions whose gold documents are all in one top K
+and not in the other, over distinct documents.
 """
 
 from __future__ import annotations
@@ -79,6 +80,11 @@ def keyword_ranks(hits: list) -> dict[str, int]:
     return ranks
 
 
+def document_ranks(hits: list) -> dict[str, int]:
+    """Each document ID's position among the distinct documents of the hit list."""
+    return {d: i for i, d in enumerate(dict.fromkeys(h.doc_id for h in hits), 1)}
+
+
 def summarise(worst: list[int | None]) -> dict[str, int]:
     counts = {name: 0 for _, name in BUCKETS} | {"beyond 200 or not found": 0}
     for r in worst:
@@ -114,8 +120,15 @@ def fuse(keyword: dict[str, int], vector: dict[str, int], depth: int = FUSION_DE
     return {d: i for i, d in enumerate(order, 1)}
 
 
-def top_k_report(keyword: list[dict[str, int]], vector: list[dict[str, int]], gold: list[set[str]]) -> dict:
+def top_k_report(
+    keyword_files: list[dict[str, int]],
+    keyword: list[dict[str, int]],
+    vector: list[dict[str, int]],
+    gold: list[set[str]],
+) -> dict:
+    """`keyword_files` ranks by position among files, the other two among distinct documents."""
     searches = {
+        "keyword_files": keyword_files,
         "keyword": keyword,
         "vector": vector,
         "hybrid": [fuse(k, v) for k, v in zip(keyword, vector, strict=True)],
@@ -247,12 +260,13 @@ def main(
     if keyword_search is None:  # vector-only report
         _write(args.out, result)
         return result
-    keyword = [keyword_ranks(keyword_search(t, DEPTH)) for t in texts]
+    hits = [keyword_search(t, DEPTH) for t in texts]
+    keyword = [keyword_ranks(h) for h in hits]
     result["keyword"] = summarise([worst_rank(r, g) for r, g in zip(keyword, gold, strict=True)])
     result["best_of_keyword_and_vector_with_prefix"] = summarise(
         [worst_rank(best_of(k, v), g) for k, v, g in zip(keyword, prefixed, gold, strict=True)]
     )
-    result["top_k"] = top_k_report(keyword, prefixed, gold)
+    result["top_k"] = top_k_report(keyword, [document_ranks(h) for h in hits], prefixed, gold)
     pools = [pool(k, v, args.pool) for k, v in zip(keyword, prefixed, strict=True)]
     result["pool"] = {
         "size": f"keyword top {args.pool} + vector top {args.pool}",
