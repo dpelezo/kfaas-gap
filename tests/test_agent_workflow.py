@@ -494,3 +494,23 @@ def test_a_regional_pin_is_checked_by_its_provider_name(tmp_path, providers, err
         tmp_path,
     )
     assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr
+
+
+# ---- rank-units.yml: free, tuning only, no answer key on the system side ----
+
+RANK = WORKFLOW.parent / "rank-units.yml"
+
+
+def test_rank_units_keeps_the_split_key_on_the_scorer_side_and_prints_only_hashes():
+    text = RANK.read_text(encoding="utf-8")
+    questions, rank_job = text.split("\n  rank:\n", 1)
+    assert "secrets.SPLIT_KEY" in questions
+    assert "SPLIT_KEY" not in rank_job
+    assert "OPENROUTER_API_KEY" not in text  # no model API calls
+    assert "LLM_" not in text
+    assert "bench.system.rank_units" in rank_job
+    assert "rm -rf units fix" in rank_job  # decrypted units don't outlive the job
+    # the rankings use the question IDs of the agent run the units were drafted for
+    assert "run-id: ${{ inputs.agent_run_id }}" in rank_job
+    assert "cmp system/public_questions.jsonl used/public_questions.jsonl" in rank_job
+    assert rank_job.index("cmp system/public_questions.jsonl") < rank_job.index("bench.system.rank_units")

@@ -1,0 +1,164 @@
+name: rank-units
+
+# Ranks a fix-units run's Knowledge Units by meaning for each tuning question (kfaas #10, fact
+# selection), to compare offline with keyword ranking. Free: a small local embedding model on the
+# CPU, no model API calls. On demand only.
+#
+# - questions (scorer side): has SPLIT_KEY; hands on only public_questions.jsonl.
+# - rank (system side): never gets SPLIT_KEY or the answer key. It decrypts the units, ranks them,
+#   and prints only hashes of unit IDs per opaque question ID: no unit text, no document IDs.
+#   Tuning split only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      units_run_id:
+        description: "Run of the fix-units workflow whose units to rank"
+        required: true
+      agent_run_id:
+        description: "The agent run whose questions those units were drafted for: the rankings must use its question IDs"
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: rank-units
+  cancel-in-progress: false
+
+env:
+  BENCHMARK_REPO: https://github.com/onyx-dot-app/EnterpriseRAG-Bench
+  BENCHMARK_COMMIT: d36685e273713975ee20299bbf1ab64165575b3c
+  QUESTIONS_SHA256: f9524b9157cd43aae36b99333a124738804306ea6d07f332d49faa6d3d147905
+
+jobs:
+  questions:
+    name: make the public question file (scorer side)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UNITS_RUN: ${{ inputs.units_run_id }}
+      AGENT_RUN: ${{ inputs.agent_run_id }}
+    steps:
+      - name: Check inputs
+        run: |
+          python3 - <<'EOF'
+          import os, re
+          for name in ("UNITS_RUN", "AGENT_RUN"):
+              if not re.fullmatch(r"[1-9][0-9]{0,19}", os.environ.get(name, "")):
+                  raise SystemExit(f"{name.lower().replace('_run', '_run_id')} must be a run number")
+          EOF
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Take the benchmark's questions at the pinned commit
+        run: |
+          git init -q bench-src
+          git -C bench-src fetch -q --depth 1 "$BENCHMARK_REPO" "$BENCHMARK_COMMIT"
+          test "$(git -C bench-src rev-parse FETCH_HEAD)" = "$BENCHMARK_COMMIT"
+          mkdir -p answer-key system
+          git -C bench-src show FETCH_HEAD:questions.jsonl > answer-key/questions.jsonl
+          echo "$QUESTIONS_SHA256  answer-key/questions.jsonl" | sha256sum -c -
+      - name: Make the split and the public file
+        env:
+          SPLIT_KEY: ${{ secrets.SPLIT_KEY }}
+        run: python3 -m bench.scorer.make_split answer-key system
+      - name: Show what the system side gets (no answer-key data)
+        run: |
+          python3 - <<'EOF'
+          import collections, hashlib, json
+          rows = [json.loads(line) for line in open("system/public_questions.jsonl")]
+          assert all(set(r) == {"id", "question", "split"} for r in rows), "unexpected fields"
+          print(json.dumps({
+              "questions": len(rows),
+              "by_split": dict(collections.Counter(r["split"] for r in rows)),
+              "public_sha256": hashlib.sha256(open("system/public_questions.jsonl", "rb").read()).hexdigest(),
+          }, indent=1))
+          EOF
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-questions
+          path: system/public_questions.jsonl
+          retention-days: 90
+          if-no-files-found: error
+
+  rank:
+    name: rank units by meaning (system side)
+    needs: questions
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PYTHONPATH: src:.
+      UNITS_RUN: ${{ inputs.units_run_id }}
+      AGENT_RUN: ${{ inputs.agent_run_id }}
+      FASTEMBED_CACHE_PATH: /home/runner/.cache/fastembed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install with the local embedding extra (fails if uv.lock is out of date)
+        run: uv sync --locked --all-extras --python 3.12
+      - name: Cache the embedding model
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /home/runner/.cache/fastembed
+          key: fastembed-bge-small-en-v1.5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: public-questions
+          path: system
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: public-questions
+          path: used
+          run-id: ${{ inputs.agent_run_id }}
+          github-token: ${{ github.token }}
+      - name: Check the question IDs are the ones the agent run used
+        run: cmp system/public_questions.jsonl used/public_questions.jsonl
+      - name: Check the units run is a successful fix-units run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, urllib.request
+          url = f"https://api.github.com/repos/{os.environ['REPO']}/actions/runs/{os.environ['UNITS_RUN']}"
+          request = urllib.request.Request(url, headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}"})
+          with urllib.request.urlopen(request, timeout=60) as r:
+              run = json.load(r)
+          if run.get("path") != ".github/workflows/fix-units.yml" or run.get("conclusion") != "success":
+              raise SystemExit(f"run {os.environ['UNITS_RUN']} is {run.get('path')} ({run.get('conclusion')}), not a successful fix-units.yml run")
+          print("fix-units.yml", os.environ["UNITS_RUN"], "on", run["head_sha"][:12])
+          EOF
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fix-units
+          path: fix
+          run-id: ${{ inputs.units_run_id }}
+          github-token: ${{ github.token }}
+      - name: Decrypt the units
+        env:
+          RESULTS_PASSPHRASE: ${{ secrets.RESULTS_PASSPHRASE }}
+        run: |
+          test "${#RESULTS_PASSPHRASE}" -ge 20 || { echo "set the RESULTS_PASSPHRASE secret (at least 20 characters)"; exit 1; }
+          mkdir -p units
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:RESULTS_PASSPHRASE -in fix/fix-units.enc \
+            | tar -xzf - -C units
+          test -s units/serve.jsonl || { echo "the fix-units run has no serve.jsonl"; exit 1; }
+          echo "$(wc -l < units/serve.jsonl) units to serve"
+      - name: Rank the units for each tuning question
+        run: uv run python -m bench.system.rank_units system/public_questions.jsonl units/serve.jsonl ranked.json
+      - name: Print the ranking (hashes of unit IDs only)
+        run: |
+          echo "=== BEGIN ranked.json"
+          cat ranked.json
+          echo  # keeps the end marker on its own line
+          echo "=== END"
+      - name: Delete the decrypted units
+        if: always()
+        run: rm -rf units fix
