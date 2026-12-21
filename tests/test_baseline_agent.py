@@ -124,6 +124,7 @@ def test_a_spent_budget_stops_cleanly(tmp_path):
     )
     assert len(seen) == 2  # 500,000 tokens after one call, 1,000,000 after two; the third is refused
     assert summary["stopped_by_budget"] is True
+    assert summary["stopped_reason"].startswith("token budget of 1000000 spent")
     assert summary["complete"] is False
 
 
@@ -677,3 +678,42 @@ def test_reflection_counters_add_up_to_the_questions_answered(tmp_path):
     assert summary["answered_this_run"] == 3
     assert counts["queries"] + counts["empty_queries"] == 3
     assert (counts["queries"], counts["not_json"], counts["documents_added"]) == (1, 1, 2)
+
+
+def test_a_cost_cap_stop_says_so_and_not_that_the_tokens_ran_out(tmp_path):
+    def transport(url, headers, body, timeout):
+        usage = {"prompt_tokens": 100, "completion_tokens": 20, "cost": 0.06}
+        choice = {"message": {"content": GOOD}, "finish_reason": "stop"}
+        return 200, json.dumps({"choices": [choice], "usage": usage}).encode()
+
+    client = _client(transport, budget=1_000_000, cost_cap=0.05)
+    summary = run(_questions(tmp_path), search, fetch, client, str(tmp_path / "r"))
+    assert summary["stopped_by_budget"] is True
+    assert "cost cap of $0.05" in summary["stopped_reason"]
+    assert "token budget" not in summary["stopped_reason"]
+
+
+def test_a_half_written_error_row_is_cut_on_resume(tmp_path):
+    out = tmp_path / "run"
+    transport, _ = _transport([500, GOOD, GOOD])
+    run(_questions(tmp_path), search, fetch, _client(transport), str(out))
+    whole = (out / "errors.jsonl").read_text()
+    assert len(whole.splitlines()) == 1
+    (out / "errors.jsonl").write_text(whole + '{"id": "q_1", "err')  # a crash mid-write
+    transport, _ = _transport([500])
+    run(_questions(tmp_path), search, fetch, _client(transport), str(out))
+    rows = [json.loads(line) for line in (out / "errors.jsonl").read_text().splitlines()]
+    assert len(rows) == 2  # the first run's row and the resumed run's, both readable
+
+
+@pytest.mark.parametrize("name", ["answers.jsonl", "traces.jsonl"])
+def test_a_half_written_answer_or_trace_is_asked_again_on_resume(tmp_path, name):
+    out = tmp_path / "run"
+    transport, _ = _transport([GOOD] * 3)
+    run(_questions(tmp_path), search, fetch, _client(transport), str(out))
+    data = (out / name).read_text()
+    (out / name).write_text(data[: len(data) - 10])  # the last row loses its end
+    transport, seen = _transport([GOOD])
+    summary = run(_questions(tmp_path), search, fetch, _client(transport), str(out))
+    assert len(seen) == 1
+    assert (summary["answered_total"], summary["complete"]) == (3, True)
