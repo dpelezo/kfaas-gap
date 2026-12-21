@@ -1,0 +1,51 @@
+{
+ "what": "drafting condition: keep exact values (dpelezo/kfaas#10), one fix-units run",
+ "verdict": "PASS",
+ "plan_comment": "https://github.com/dpelezo/kfaas/issues/10#issuecomment-7899739849",
+ "correction_before_the_run": "https://github.com/dpelezo/kfaas/issues/10#issuecomment-7899874912",
+ "run": "50716851361",
+ "kfaas_ref": "b559a294f849116d5fe5c618841056da4d863b81 (dpelezo/kfaas#23)",
+ "inputs": {
+  "detect_run": "50571786211",
+  "agent_run": "49186609528",
+  "model": "deepseek/deepseek-v4.1-flash"
+ },
+ "old": {
+  "run": "50584796513",
+  "kfaas_ref": "50c68dd",
+  "scored": "offline with the same specifics_kept on its units and the local corpus",
+  "specifics_sent": 5022,
+  "specifics_kept": 2670,
+  "specifics_kept_share": 0.5317,
+  "flagged_share": 0.7834,
+  "kept": 2285
+ },
+ "new": {
+  "pages": 65,
+  "sections": 274,
+  "skipped_short_sections": 4,
+  "calls": 384,
+  "proposed": 3400,
+  "kept": 3065,
+  "specifics_sent": 5022,
+  "specifics_kept": 3557,
+  "specifics_kept_share": 0.7083,
+  "flagged_share": 0.7341,
+  "complete": true,
+  "failures_citing_documents": 39,
+  "failures_with_units": 39,
+  "replies_cut_at_limit": 58,
+  "split_after_cut": 56,
+  "retried_with_more_room": 2,
+  "prompt_tokens": 416296,
+  "completion_tokens": 379750,
+  "cost_usd": 0.148,
+  "cost_cap_usd": 0.25
+ },
+ "bars": {
+  "complete_and_39_failures_with_units": true,
+  "share_at_least_0.65": true,
+  "flagged_share_at_most_0.83": true,
+  "kept_at_most_4570": true
+ }
+}
