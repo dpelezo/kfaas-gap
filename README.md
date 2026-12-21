@@ -47,7 +47,7 @@ The method is being proved on [EnterpriseRAG-Bench](https://github.com/onyx-dot-
 **What the results say:**
 - **The detector holds on tuning but not yet on held-out.** That miss is the main open problem.
 - **Facts drafted for the failures it finds beat the baseline in every run so far**, by 3 to 10 questions of 147. One run can't resolve differences of a few questions: answers changed between runs even at temperature 0 on one provider.
-- **The current bottleneck is choosing which facts to serve,** not drafting them or the size of the model.
+- **Choosing better facts isn't enough on its own.** Hybrid ranking served the right fact for 23 of 27 hand-labelled failures, against 16, but the total didn't move ([hybrid selection](bench/results/hybrid-selection-tuning.md)). When the right fact was served, the agent still answered wrong about half the time, so how the model uses the facts is the open problem now.
 
 Every test, including the misses, is in the [results history](bench/results/README.md).
 
