@@ -1,0 +1,111 @@
+{
+ "what": "answer condition: units drafted to keep exact values (dpelezo/kfaas#10)",
+ "verdict": "MISS",
+ "plan_comment": "https://github.com/dpelezo/kfaas/issues/10#issuecomment-7900889279",
+ "units_run": "50716851361",
+ "scored": 147,
+ "runs": [
+  {
+   "run": 1,
+   "agent_run": "50723454279",
+   "evaluate_run": "50725030232",
+   "correct": 88,
+   "ci": "52% to 67%",
+   "agent_cost_usd": 0.080685,
+   "judge_cost_usd": 0.126657,
+   "vs_condition_1_run_1": {
+    "gained": 3,
+    "lost": 5,
+    "p": 0.727,
+    "compare_run": "50730307744"
+   },
+   "vs_baseline": {
+    "gained": 11,
+    "lost": 3,
+    "p": 0.0574,
+    "compare_run": "50730434195"
+   }
+  },
+  {
+   "run": 2,
+   "agent_run": "50723478595",
+   "evaluate_run": "50728095983",
+   "correct": 89,
+   "ci": "52% to 68%",
+   "agent_cost_usd": 0.097953,
+   "judge_cost_usd": 0.128417,
+   "vs_condition_1_run_1": {
+    "gained": 3,
+    "lost": 4,
+    "p": 1.0,
+    "compare_run": "50730345783"
+   },
+   "vs_baseline": {
+    "gained": 11,
+    "lost": 2,
+    "p": 0.0225,
+    "compare_run": "50730484198"
+   }
+  },
+  {
+   "run": 3,
+   "agent_run": "50725043813",
+   "evaluate_run": "50726342870",
+   "correct": 87,
+   "ci": "51% to 67%",
+   "agent_cost_usd": 0.059568,
+   "judge_cost_usd": 0.128549,
+   "vs_condition_1_run_1": {
+    "gained": 3,
+    "lost": 6,
+    "p": 0.508,
+    "compare_run": "50730397823"
+   },
+   "vs_baseline": {
+    "gained": 11,
+    "lost": 4,
+    "p": 0.118,
+    "compare_run": "50730520361"
+   }
+  }
+ ],
+ "total_correct": 264,
+ "of": 441,
+ "mean": 88.0,
+ "bars": {
+  "all_complete": true,
+  "total_at_least_268": false,
+  "no_run_below_83": true
+ },
+ "for_comparison": {
+  "baseline_single_run": 80,
+  "condition_1": {
+   "runs": [
+    90,
+    86,
+    83
+   ],
+   "total": 259,
+   "mean": 86.3
+  },
+  "condition_2": {
+   "runs": [
+    89,
+    90,
+    88
+   ],
+   "total": 267,
+   "mean": 89.0
+  }
+ },
+ "the_26_from_the_free_check": {
+  "right_in_at_least_2_of_3": 3,
+  "right_in_any": 4,
+  "right_in_2_or_more": [
+   "q_48f66090ab72",
+   "q_b6a09cd23b3a",
+   "q_dc6967b70f14"
+  ]
+ },
+ "total_cost_usd": 0.621829
+}
