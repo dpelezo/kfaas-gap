@@ -431,10 +431,8 @@ def _set_model(trace: dict, model: str) -> None:
 
 
 def _recording_settings(client: ChatClient) -> dict:
-    """How replies were made, when not live: a replay also names the recording, by content."""
-    if client.recording == "off":
-        return {}
-    made: dict[str, str] = {"mode": client.recording}
+    """How replies were made: live, record or replay. A replay names its recording, by content."""
+    made = {"mode": "live" if client.recording == "off" else client.recording}
     if client.recording == "replay" and client.recording_path:
         made["sha256"] = _sha256(client.recording_path)
     return {"recording": made}
@@ -522,6 +520,10 @@ def run(
         raise ValueError("extra_fields is a tuning experiment: held_out keeps the frozen condition")
     if split not in ("all", "tuning", "held_out"):
         raise ValueError(f"split must be all, tuning or held_out, not {split!r}")
+    if bool(index_id) != bool(index_sha256):
+        raise ValueError(
+            "index_id and index_sha256 go together: a name and size can't tell two indexes apart"
+        )
     if limit < 0:
         raise ValueError(f"limit must be 0 (all) or more, got {limit}")
     os.makedirs(out_dir, exist_ok=True)

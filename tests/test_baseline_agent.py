@@ -172,12 +172,36 @@ def test_complete_means_every_selected_question_was_answered(tmp_path):
 def test_resuming_with_other_settings_is_refused(tmp_path):
     out = str(tmp_path / "r")
     transport, _ = _transport([GOOD] * 3)
-    run(_questions(tmp_path), search, fetch, _client(transport), out, index_id="keyword.sqlite:100")
+    run(
+        _questions(tmp_path),
+        search,
+        fetch,
+        _client(transport),
+        out,
+        index_id="keyword.sqlite:100",
+        index_sha256="a" * 64,
+    )
     other = ChatClient(model="other/model", api_key=FAKE_KEY, transport=transport, retries=0)
     with pytest.raises(SystemExit, match="model"):
-        run(_questions(tmp_path), search, fetch, other, out, index_id="keyword.sqlite:100")
+        run(
+            _questions(tmp_path),
+            search,
+            fetch,
+            other,
+            out,
+            index_id="keyword.sqlite:100",
+            index_sha256="a" * 64,
+        )
     with pytest.raises(SystemExit, match="index"):
-        run(_questions(tmp_path), search, fetch, _client(transport), out, index_id="keyword.sqlite:999")
+        run(
+            _questions(tmp_path),
+            search,
+            fetch,
+            _client(transport),
+            out,
+            index_id="keyword.sqlite:999",
+            index_sha256="a" * 64,
+        )
 
 
 def test_the_documented_command_starts_from_the_repo_root():
@@ -820,10 +844,16 @@ def test_a_replay_is_recorded_with_the_recording_it_used(tmp_path):
         run(_questions(tmp_path), search, fetch, _client(_transport([])[0]), str(out))
 
 
-def test_a_live_run_records_no_recording(tmp_path):
+def test_an_index_needs_its_content_hash(tmp_path):
+    client = _client(_transport([])[0])
+    with pytest.raises(ValueError, match="go together"):
+        run(_questions(tmp_path), search, fetch, client, str(tmp_path / "run"), index_id="keyword.sqlite:10")
+
+
+def test_a_live_run_says_so(tmp_path):
     out = tmp_path / "run"
     run(_questions(tmp_path), search, fetch, _client(_transport([GOOD] * 3)[0]), str(out))
-    assert "recording" not in json.loads((out / "run.json").read_text())
+    assert json.loads((out / "run.json").read_text())["recording"] == {"mode": "live"}
 
 
 @pytest.mark.parametrize(
