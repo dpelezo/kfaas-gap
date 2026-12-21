@@ -429,6 +429,12 @@ def _set_model(trace: dict, model: str) -> None:
             obs["model"] = model
 
 
+def select(items: list[dict], split: str, limit: int) -> list[dict]:
+    """The questions a run answers: the split's, or its first `limit`."""
+    selected = [q for q in items if split == "all" or q["split"] == split]
+    return selected[:limit] if limit else selected
+
+
 def check_settings(path: str, settings: dict) -> None:
     """Record a new run's settings, or refuse to resume one that started with different settings."""
     if os.path.exists(path):
@@ -561,9 +567,7 @@ def run(
         os.unlink(summary_path)
     with open(questions_path, encoding="utf-8") as fh:
         items = [json.loads(line) for line in fh]
-    selected = [q for q in items if split == "all" or q["split"] == split]
-    if limit:
-        selected = selected[:limit]
+    selected = select(items, split, limit)
     done = reconcile(answers_path, traces_path)
     _cut_unfinished(errors_path)  # appended to below, so a half-written last line would corrupt the next
     started = time.monotonic()
@@ -857,7 +861,7 @@ def main(argv: list[str] | None = None) -> None:
         docs = HybridDocs(index, vectors, embedder.embed)
         with open(args.questions, encoding="utf-8") as fh:
             rows = [json.loads(line) for line in fh]
-        docs.prefetch([q["question"] for q in rows if args.split in ("all", q["split"])])
+        docs.prefetch([q["question"] for q in select(rows, args.split, args.limit)])
         search = docs.search
         doc_search = {
             "kind": "hybrid-rrf",

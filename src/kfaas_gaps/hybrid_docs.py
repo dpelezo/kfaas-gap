@@ -15,6 +15,7 @@ the scorer's free measurement (bench/scorer/reach.py), so both rank documents th
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 
 import numpy as np
 
@@ -31,8 +32,10 @@ def document_ranks(hits: list) -> dict[str, int]:
     return {d: i for i, d in enumerate(dict.fromkeys(h.doc_id for h in hits), 1)}
 
 
-def fuse(keyword: dict[str, int], vector: dict[str, int], depth: int = FUSION_DEPTH) -> dict[str, int]:
-    """Hybrid ranks, from each search's document ranks."""
+def fused_scores(
+    keyword: dict[str, int], vector: dict[str, int], depth: int = FUSION_DEPTH
+) -> dict[str, float]:
+    """Each document's fused score, best first, from each search's document ranks."""
     score: dict[str, float] = {}
     for ranks in (keyword, vector):
         for doc, rank in ranks.items():
@@ -40,17 +43,23 @@ def fuse(keyword: dict[str, int], vector: dict[str, int], depth: int = FUSION_DE
                 score[doc] = score.get(doc, 0.0) + 1 / (RRF_K + rank)
     far = depth + 1
     order = sorted(score, key=lambda d: (-score[d], keyword.get(d, far), vector.get(d, far), d))
-    return {d: i for i, d in enumerate(order, 1)}
+    return {d: score[d] for d in order}
+
+
+def fuse(keyword: dict[str, int], vector: dict[str, int], depth: int = FUSION_DEPTH) -> dict[str, int]:
+    """Hybrid ranks, from each search's document ranks."""
+    return {d: i for i, d in enumerate(fused_scores(keyword, vector, depth), 1)}
 
 
 class HybridDocs:
     def __init__(
         self, keyword: KeywordIndex, vectors: VectorIndex, embed: Callable[[list[str]], np.ndarray]
     ) -> None:
-        if vectors.documents() != keyword.count():
+        in_vectors, in_keyword = vectors.files(), keyword.files()
+        if in_vectors != in_keyword:
             raise ValueError(
-                f"the vector index has {vectors.documents()} files and the keyword index {keyword.count()}; "
-                "they weren't built on the same corpus"
+                f"the indexes weren't built on the same corpus: {len(in_vectors - in_keyword)} files are "
+                f"only in the vectors and {len(in_keyword - in_vectors)} only in the keyword index"
             )
         self.keyword, self.vectors, self.embed = keyword, vectors, embed
         self._found: dict[str, list[Found]] = {}
@@ -63,19 +72,19 @@ class HybridDocs:
             self._found.update(zip(new, found, strict=True))
 
     def search(self, question: str, k: int = 10) -> list[Hit]:
-        """The top k documents, each as one file: its best keyword file, else its best vector file."""
+        """The top k documents, each as one file: its best keyword file, else its best vector file.
+        Each hit's score is the fused one."""
         if not 1 <= k <= FUSION_DEPTH:
             raise ValueError(f"k must be from 1 to {FUSION_DEPTH}, got {k}")
         self.prefetch([question])
         found = self._found[question]
         hits = self.keyword.search(question, KEYWORD_HITS)
-        ranks = fuse(document_ranks(hits), document_ranks(found))
+        scores = fused_scores(document_ranks(hits), document_ranks(found))
         file_of: dict[str, Hit] = {}
         for h in hits:
             file_of.setdefault(h.doc_id, h)
         path_of = {f.doc_id: f.path for f in found}
         return [
-            file_of[d] if d in file_of else self.keyword.hit(d, path_of[d])
-            for d, rank in ranks.items()
-            if rank <= k
+            replace(file_of[d] if d in file_of else self.keyword.hit(d, path_of[d]), score=score)
+            for d, score in list(scores.items())[:k]
         ]
