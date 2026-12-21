@@ -49,7 +49,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from bench.system.units import Unit, UnitIndex, check_max_bm25
+from bench.system.units import HybridUnits, Unit, UnitIndex, check_max_bm25
 from bench.system.units import file_id as units_file_id
 from bench.system.units import load as load_units
 from kfaas_gaps.field_index import FieldIndex
@@ -427,9 +427,11 @@ def run(
     extra_fields: int = 0,
     field_index_id: str = "",
     reflect: bool = False,
-    units: UnitIndex | None = None,
+    units: UnitIndex | HybridUnits | None = None,
     units_id: str = "",
     units_max_bm25: float | None = None,
+    units_k: int = UNITS_K,
+    units_rank_id: str = "",
 ) -> dict:
     if units is not None and (reflect or extra_fields):
         raise ValueError("units, reflect and extra_fields are separate conditions: use one")
@@ -441,6 +443,12 @@ def run(
         raise ValueError("units_max_bm25 needs units")
     if units_max_bm25 is not None:
         check_max_bm25(units_max_bm25)  # before run.json records it, so a corrected retry can resume
+    if not 1 <= units_k <= 20:
+        raise ValueError(f"units_k must be 1 to 20, got {units_k}")
+    if isinstance(units, HybridUnits) != bool(units_rank_id):
+        raise ValueError("hybrid units need units_rank_id (the embedding model's identity), and only they")
+    if isinstance(units, HybridUnits) and units_max_bm25 is not None:
+        raise ValueError("a bm25 floor and hybrid ranking are separate conditions: use one")
     if reflect and extra_fields:
         raise ValueError("reflect and extra_fields are separate conditions: use one")
     if reflect and split != "tuning":
@@ -487,11 +495,13 @@ def run(
             **(
                 {
                     "units": {
-                        "k": UNITS_K,
+                        "k": units_k,
                         "file": units_id,
                         "prompt_sha256": hashlib.sha256(UNITS_PROMPT.encode()).hexdigest(),
                         # only with a floor, so a run without one records what condition 1 recorded
                         **({"max_bm25": units_max_bm25} if units_max_bm25 is not None else {}),
+                        # only when hybrid, so a keyword run records what earlier runs recorded
+                        **({"rank": "hybrid-rrf", "model": units_rank_id} if units_rank_id else {}),
                     }
                 }
                 if units is not None
@@ -527,7 +537,7 @@ def run(
                 continue
             docs = retrieve(item["question"], search, fetch, extra_search=extra_search, extra=extra_fields)
             served = (
-                units.search(item["question"], UNITS_K, max_bm25=units_max_bm25)
+                units.search(item["question"], units_k, max_bm25=units_max_bm25)
                 if units is not None
                 else None
             )
@@ -700,8 +710,9 @@ def run(
                         "answers_citing_a_unit_only_document",
                     )
                 },
-                "units_k": UNITS_K,
+                "units_k": units_k,
                 "units_max_bm25": units_max_bm25,
+                "units_rank": "hybrid-rrf" if units_rank_id else "keyword",
             }
             if units is not None
             else {}
@@ -735,11 +746,31 @@ def main(argv: list[str] | None = None) -> None:
         default=None,
         help="serve a unit only when its bm25 is at most this (negative; fix condition 2, kfaas #10)",
     )
+    parser.add_argument("--units-k", type=int, default=UNITS_K, help="units served per question (1 to 20)")
+    parser.add_argument(
+        "--units-rank",
+        choices=["keyword", "hybrid"],
+        default="keyword",
+        help="hybrid: fuse keyword and dense-vector rankings (local bge-small; kfaas #10)",
+    )
     args = parser.parse_args(argv)
     if args.units_max_bm25 is not None and not args.units:
         parser.error("--units-max-bm25 needs --units")
+    if (args.units_rank != "keyword" or args.units_k != UNITS_K) and not args.units:
+        parser.error("--units-rank and --units-k need --units")
+    if args.units_rank == "hybrid" and args.units_max_bm25 is not None:
+        parser.error("--units-max-bm25 and --units-rank hybrid are separate conditions: use one")
     if args.extra_fields and not args.field_index:
         parser.error("--extra-fields needs --field-index")
+    units: UnitIndex | HybridUnits | None = UnitIndex(load_units(args.units)) if args.units else None
+    units_rank_id = ""
+    if units is not None and args.units_rank == "hybrid":
+        from kfaas_gaps.vector_index import BGE_PREFIX
+        from kfaas_gaps.vectors import MODEL, fastembed_embedder
+
+        embedder = fastembed_embedder()  # before any paid call, so a missing model fails fast
+        units = HybridUnits(units, embedder.embed, BGE_PREFIX, embedder.count_tokens)
+        units_rank_id = f"{MODEL}:{embedder.model_sha256}"
     index = KeywordIndex(args.index)
     index_id = f"{os.path.basename(args.index)}:{os.path.getsize(args.index)}"
     fields = FieldIndex(args.index, args.field_index) if args.extra_fields else None
@@ -759,9 +790,11 @@ def main(argv: list[str] | None = None) -> None:
         extra_fields=args.extra_fields,
         field_index_id=field_index_id,
         reflect=args.reflect,
-        units=UnitIndex(load_units(args.units)) if args.units else None,
+        units=units,
         units_id=units_file_id(args.units) if args.units else "",
         units_max_bm25=args.units_max_bm25,
+        units_k=args.units_k,
+        units_rank_id=units_rank_id,
     )
     json.dump(summary, sys.stdout, indent=1)
     print()

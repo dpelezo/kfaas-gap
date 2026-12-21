@@ -514,3 +514,71 @@ def test_rank_units_keeps_the_split_key_on_the_scorer_side_and_prints_only_hashe
     assert "run-id: ${{ inputs.agent_run_id }}" in rank_job
     assert "cmp system/public_questions.jsonl used/public_questions.jsonl" in rank_job
     assert rank_job.index("cmp system/public_questions.jsonl") < rank_job.index("bench.system.rank_units")
+
+
+@pytest.mark.parametrize(
+    ("units", "k", "rank", "floor", "error"),
+    [
+        ("123", "10", "hybrid", "", None),
+        ("123", "5", "keyword", "", None),
+        ("", "5", "keyword", "", None),
+        ("", "10", "keyword", "", "need units_run_id"),
+        ("", "5", "hybrid", "", "need units_run_id"),
+        ("123", "21", "hybrid", "", "units_k must be 1 to 20"),
+        ("123", "0", "keyword", "", "units_k must be 1 to 20"),
+        ("123", "10", "dense", "", "keyword or hybrid"),
+        ("123", "10", "hybrid", "-28", "separate conditions"),
+    ],
+)
+def test_the_units_ranking_inputs_are_checked(units, k, rank, floor, error):
+    env = {
+        "LIMIT": "150",
+        "BUDGET": str(42_000 * 150),  # enough for 20 units a question
+        "SPLIT": "tuning",
+        "CONFIRM": "",
+        "EXTRA_FIELDS": "0",
+        "REFLECT": "false",
+        "UNITS_RUN": units,
+        "UNITS_MAX_BM25": floor,
+        "UNITS_K": k,
+        "UNITS_RANK": rank,
+    }
+    result = _run(_script("questions", "Check inputs"), env)
+    assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr
+
+
+def test_hybrid_installs_the_model_only_when_asked_and_reaches_the_agent():
+    agent = jobs()["agent"]
+    for step in (
+        "Install the local embedding extra",
+        "Cache the embedding model",
+        "Check the embedding model loads",
+    ):
+        block = agent[agent.index(f"- name: {step}") :]
+        assert block.split("\n")[1].strip() == "if: inputs.units_rank == 'hybrid'"
+    run_step = agent[agent.index("- name: Run the agent on the split's questions") :]
+    assert 'extra+=(--units-k "$UNITS_K" --units-rank "$UNITS_RANK")' in run_step
+
+
+@pytest.mark.parametrize(
+    ("k", "budget", "error"),
+    [
+        ("5", str(33_000 * 150), None),
+        ("20", str(33_000 * 150), "allow at least 42,000 per question"),
+        ("20", str(42_000 * 150), None),
+    ],
+)
+def test_the_units_budget_floor_scales_with_k(k, budget, error):
+    env = {
+        "LIMIT": "150",
+        "BUDGET": budget,
+        "SPLIT": "tuning",
+        "CONFIRM": "",
+        "EXTRA_FIELDS": "0",
+        "REFLECT": "false",
+        "UNITS_RUN": "123",
+        "UNITS_K": k,
+        "UNITS_RANK": "hybrid",
+    }
+    result = _run(_script("questions", "Check inputs"), env)
+    assert (result.returncode == 0) if error is None else (error in result.stderr), result.stderr
