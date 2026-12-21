@@ -25,6 +25,7 @@ from kfaas_gaps.vector_index import BGE_PREFIX
 
 TOP = 100  # units listed per question
 HASH_CHARS = 12
+MAX_TOKENS = 512  # bge-small-en-v1.5's input limit: a longer text would be ranked by its start only
 
 
 def unit_hash(unit_id: str) -> str:
@@ -32,6 +33,8 @@ def unit_hash(unit_id: str) -> str:
 
 
 def _normalise(vectors: np.ndarray) -> np.ndarray:
+    if not np.isfinite(vectors).all():
+        raise ValueError("an embedding has a NaN or infinite value")
     norms = np.linalg.norm(vectors, axis=1, keepdims=True)
     if (norms == 0).any():
         raise ValueError("an embedding is all zeros")
@@ -43,8 +46,11 @@ def rank(
     units: Sequence[Unit],
     embed: Callable[[list[str]], np.ndarray],
     top: int = TOP,
+    count_tokens: Callable[[list[str]], list[int]] | None = None,
 ) -> dict[str, list[str]]:
-    """Question ID -> the hashes of its `top` nearest units, nearest first (ties by unit order)."""
+    """Question ID -> the hashes of its `top` nearest units, nearest first (ties by unit order).
+    With `count_tokens` (the embedder's untruncated counter), a text over MAX_TOKENS is refused,
+    not ranked by its start."""
     if top < 1:
         raise ValueError(f"top must be at least 1, got {top}")
     if not units:
@@ -52,6 +58,11 @@ def rank(
     hashes = [unit_hash(u.id) for u in units]
     if len(set(hashes)) != len(hashes):
         raise ValueError("two unit IDs share a hash prefix; lengthen HASH_CHARS")
+    if count_tokens is not None:
+        texts = [u.statement for u in units] + [BGE_PREFIX + q["question"] for q in questions]
+        longest = max(count_tokens(texts))
+        if longest > MAX_TOKENS:
+            raise ValueError(f"a text has {longest} tokens, over the model's {MAX_TOKENS}")
     unit_vecs = _normalise(np.asarray(embed([u.statement for u in units]), dtype=np.float32))
     question_vecs = _normalise(
         np.asarray(embed([BGE_PREFIX + q["question"] for q in questions]), dtype=np.float32)
@@ -94,7 +105,7 @@ def main(argv: list[str] | None = None) -> None:
     from kfaas_gaps.vectors import fastembed_embedder
 
     embedder = fastembed_embedder()
-    ranked = rank(questions, units, embedder.embed, args.top)
+    ranked = rank(questions, units, embedder.embed, args.top, embedder.count_tokens)
     tmp = args.out + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump({"model_sha256": embedder.model_sha256, "units": len(units), "ranked": ranked}, fh)

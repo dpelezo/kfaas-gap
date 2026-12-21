@@ -105,3 +105,33 @@ def test_the_command_line_writes_hashes_with_the_model_identity(tmp_path, monkey
         "units": 3,
         "ranked": {"q_1": [unit_hash("u-limit")], "q_2": [unit_hash("u-endpoint")]},
     }
+
+
+def test_a_hash_collision_is_refused(monkeypatch):
+    import bench.system.rank_units as rank_units
+
+    monkeypatch.setattr(rank_units, "HASH_CHARS", 0)  # every hash is "", so all collide
+    with pytest.raises(ValueError, match="share a hash prefix"):
+        rank(QUESTIONS, UNITS, fake_embed, top=1)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_a_non_finite_embedding_is_refused(bad):
+    def broken(texts):
+        vecs = fake_embed(texts)
+        vecs[0, 0] = bad
+        return vecs
+
+    with pytest.raises(ValueError, match="NaN or infinite"):
+        rank(QUESTIONS, UNITS, broken, top=1)
+
+
+def test_a_text_over_the_token_limit_is_refused_not_truncated():
+    from bench.system.rank_units import MAX_TOKENS
+
+    def counts(texts):
+        return [MAX_TOKENS + 1 if t == UNITS[2].statement else 10 for t in texts]
+
+    with pytest.raises(ValueError, match=f"over the model's {MAX_TOKENS}"):
+        rank(QUESTIONS, UNITS, fake_embed, top=1, count_tokens=counts)
+    assert rank(QUESTIONS, UNITS, fake_embed, top=1, count_tokens=lambda texts: [10] * len(texts))

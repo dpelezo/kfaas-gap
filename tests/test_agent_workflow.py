@@ -510,3 +510,7 @@ def test_rank_units_keeps_the_split_key_on_the_scorer_side_and_prints_only_hashe
     assert "LLM_" not in text
     assert "bench.system.rank_units" in rank_job
     assert "rm -rf units fix" in rank_job  # decrypted units don't outlive the job
+    # the rankings use the question IDs of the agent run the units were drafted for
+    assert "run-id: ${{ inputs.agent_run_id }}" in rank_job
+    assert "cmp system/public_questions.jsonl used/public_questions.jsonl" in rank_job
+    assert rank_job.index("cmp system/public_questions.jsonl") < rank_job.index("bench.system.rank_units")
