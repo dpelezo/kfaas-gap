@@ -4,12 +4,8 @@ from dataclasses import dataclass
 import numpy as np
 import pytest
 from bench.scorer.reach import (
-    FUSION_DEPTH,
-    RRF_K,
     best_of,
     bucket,
-    document_ranks,
-    fuse,
     keyword_ranks,
     main,
     pool,
@@ -18,6 +14,8 @@ from bench.scorer.reach import (
     worst_rank,
 )
 from tests.test_vector_index import CORPUS, MODEL, _shard
+
+from kfaas_gaps.hybrid_docs import FUSION_DEPTH, RRF_K, document_ranks, fuse
 
 
 @dataclass

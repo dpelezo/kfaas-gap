@@ -717,3 +717,74 @@ def test_a_half_written_answer_or_trace_is_asked_again_on_resume(tmp_path, name)
     summary = run(_questions(tmp_path), search, fetch, _client(transport), str(out))
     assert len(seen) == 1
     assert (summary["answered_total"], summary["complete"]) == (3, True)
+
+
+HYBRID = {"kind": "hybrid-rrf", "vectors_run": "123", "corpus_sha256": "c" * 64}
+
+
+def test_the_document_search_is_recorded_only_when_it_is_on(tmp_path):
+    for doc_search, name in ((None, "keyword-bm25"), (HYBRID, "hybrid-rrf")):
+        transport, _ = _transport([GOOD])
+        out = tmp_path / name
+        summary = run(
+            _questions(tmp_path),
+            search,
+            fetch,
+            _client(transport),
+            str(out),
+            split="tuning",
+            doc_search=doc_search,
+        )
+        assert summary["doc_search"] == name
+        assert json.loads((out / "run.json").read_text()).get("doc_search") == doc_search
+        trace = json.loads((out / "traces.jsonl").read_text().splitlines()[0])
+        assert trace["observations"][0]["input"]["index"] == name
+
+
+def test_a_run_cant_resume_with_another_document_search(tmp_path):
+    out = str(tmp_path / "run")
+    transport, _ = _transport([GOOD])
+    run(_questions(tmp_path), search, fetch, _client(transport), out, split="tuning", doc_search=HYBRID)
+    other = {**HYBRID, "vectors_run": "456"}
+    for doc_search in (None, other):
+        with pytest.raises(SystemExit, match="doc_search"):
+            run(
+                _questions(tmp_path),
+                search,
+                fetch,
+                _client(transport),
+                out,
+                split="tuning",
+                doc_search=doc_search,
+            )
+
+
+@pytest.mark.parametrize("split", ["held_out", "all"])
+def test_hybrid_document_search_is_tuning_only(tmp_path, split):
+    transport, seen = _transport([])
+    with pytest.raises(ValueError, match="doc_search is a tuning experiment"):
+        run(
+            _questions(tmp_path),
+            search,
+            fetch,
+            _client(transport),
+            str(tmp_path / "r"),
+            split=split,
+            doc_search=HYBRID,
+        )
+    assert seen == []
+
+
+def test_hybrid_document_search_is_a_condition_of_its_own(tmp_path):
+    transport, _ = _transport([])
+    with pytest.raises(ValueError, match="separate conditions"):
+        run(
+            _questions(tmp_path),
+            search,
+            fetch,
+            _client(transport),
+            str(tmp_path / "r"),
+            split="tuning",
+            doc_search=HYBRID,
+            reflect=True,
+        )

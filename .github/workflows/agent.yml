@@ -81,6 +81,9 @@ on:
         type: choice
         options: [default, facts-first]
         default: default
+      vectors_run_id:
+        description: "Search documents by keyword and vector, fused, with this vectors run's shards (kfaas #10; tuning only). Empty: keyword only"
+        default: ""
       provider:
         description: "Pin every agent call to this one OpenRouter provider, no fallbacks (an OpenRouter slug, for example relace). Empty: the LLM_EXTRA_BODY routing"
         default: ""
@@ -116,6 +119,7 @@ jobs:
       UNITS_K: ${{ inputs.units_k }}
       UNITS_RANK: ${{ inputs.units_rank }}
       UNITS_PROMPT: ${{ inputs.units_prompt }}
+      VECTORS_RUN: ${{ inputs.vectors_run_id }}
     steps:
       - name: Check inputs
         run: |
@@ -174,6 +178,13 @@ jobs:
               raise SystemExit(f"units_rank must be keyword or hybrid, got {ranking!r}")
           if (k != "5" or ranking != "keyword") and not units:
               raise SystemExit("units_k and units_rank need units_run_id")
+          vectors = os.environ.get("VECTORS_RUN", "")
+          if vectors and not re.fullmatch(r"[1-9][0-9]{0,19}", vectors):
+              raise SystemExit(f"vectors_run_id must be a run number or empty, got {vectors!r}")
+          if vectors and split != "tuning":
+              raise SystemExit("vectors_run_id is a tuning experiment: held_out keeps the frozen condition")
+          if vectors and (extra != "0" or reflect == "true"):
+              raise SystemExit("vectors_run_id, reflect and extra_fields are separate conditions: use one")
           units_prompt = os.environ.get("UNITS_PROMPT", "default")
           if units_prompt not in ("default", "facts-first"):
               raise SystemExit(f"units_prompt must be default or facts-first, got {units_prompt!r}")
@@ -264,6 +275,7 @@ jobs:
       UNITS_K: ${{ inputs.units_k }}
       UNITS_RANK: ${{ inputs.units_rank }}
       UNITS_PROMPT: ${{ inputs.units_prompt }}
+      VECTORS_RUN: ${{ inputs.vectors_run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -274,17 +286,17 @@ jobs:
           cache-dependency-glob: uv.lock
       - name: Install (fails if uv.lock is out of date)
         run: uv sync --locked --python 3.12
-      - name: Install the local embedding extra (only with units_rank hybrid)
-        if: inputs.units_rank == 'hybrid'
+      - name: Install the local embedding extra (only with units_rank hybrid or vectors_run_id)
+        if: inputs.units_rank == 'hybrid' || inputs.vectors_run_id != ''
         run: uv sync --locked --all-extras --python 3.12
-      - name: Cache the embedding model (only with units_rank hybrid)
-        if: inputs.units_rank == 'hybrid'
+      - name: Cache the embedding model (only with units_rank hybrid or vectors_run_id)
+        if: inputs.units_rank == 'hybrid' || inputs.vectors_run_id != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /home/runner/.cache/fastembed
           key: fastembed-bge-small-en-v1.5
-      - name: Check the embedding model loads (free, before any paid step; only with units_rank hybrid)
-        if: inputs.units_rank == 'hybrid'
+      - name: Check the embedding model loads (free, before any paid step; only with units_rank hybrid or vectors_run_id)
+        if: inputs.units_rank == 'hybrid' || inputs.vectors_run_id != ''
         run: uv run python -c "from kfaas_gaps.vectors import fastembed_embedder; print('model', fastembed_embedder().model_sha256)"
       - name: Fetch the benchmark at the pinned commit (no checkout of its files)
         run: |
@@ -353,6 +365,14 @@ jobs:
             | tar -xzf - -C units
           test -s units/serve.jsonl || { echo "the fix-units run has no serve.jsonl"; exit 1; }
           echo "$(wc -l < units/serve.jsonl) units to serve"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.vectors_run_id != ''
+        with:
+          pattern: vectors-shard-*
+          merge-multiple: true
+          path: vectors
+          run-id: ${{ inputs.vectors_run_id }}
+          github-token: ${{ github.token }}
       - name: Print current prices (a guide; the cost cap stops the run)
         env:
           BUDGET: ${{ inputs.token_budget }}
@@ -388,6 +408,10 @@ jobs:
           if [ -n "$UNITS_RUN" ]; then extra+=(--units units/serve.jsonl); fi
           if [ -n "$UNITS_MAX_BM25" ]; then extra+=(--units-max-bm25 "$UNITS_MAX_BM25"); fi
           if [ -n "$UNITS_RUN" ]; then extra+=(--units-k "$UNITS_K" --units-rank "$UNITS_RANK" --units-prompt "$UNITS_PROMPT"); fi
+          if [ -n "$VECTORS_RUN" ]; then
+            corpus=$(python3 -c 'import json; print(json.load(open("data/corpus.jsonl.manifest.json"))["corpus_sha256"])')
+            extra+=(--vectors vectors --corpus-sha256 "$corpus" --vectors-run "$VECTORS_RUN")
+          fi
           uv run python -m bench.system.baseline_agent system/public_questions.jsonl data/keyword.sqlite run \
             --split "$SPLIT" --limit "$LIMIT" "${extra[@]}"
       - name: Print the run summary
