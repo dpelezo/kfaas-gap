@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 import pytest
@@ -788,3 +789,57 @@ def test_hybrid_document_search_is_a_condition_of_its_own(tmp_path):
             doc_search=HYBRID,
             reflect=True,
         )
+
+
+def test_a_run_cant_resume_on_an_index_with_other_content(tmp_path):
+    out = tmp_path / "run"
+    client = _client(_transport([GOOD] * 3)[0])
+
+    def once(content):  # the same name and size each time
+        questions, name = _questions(tmp_path), "keyword.sqlite:10"
+        run(questions, search, fetch, client, str(out), index_id=name, index_sha256=content)
+
+    once("a" * 64)
+    assert json.loads((out / "run.json").read_text())["index_sha256"] == "a" * 64
+    with pytest.raises(SystemExit, match="index_sha256"):
+        once("b" * 64)
+
+
+def test_a_replay_is_recorded_with_the_recording_it_used(tmp_path):
+    recording = tmp_path / "replies.jsonl"
+    transport, _ = _transport([GOOD] * 3)
+    live = _client(transport, recording="record", recording_path=str(recording))
+    run(_questions(tmp_path), search, fetch, live, str(tmp_path / "live"))
+    out = tmp_path / "replayed"
+    replay = _client(_transport([])[0], recording="replay", recording_path=str(recording))
+    summary = run(_questions(tmp_path), search, fetch, replay, str(out))
+    assert summary["complete"] is True
+    made = json.loads((out / "run.json").read_text())["recording"]
+    assert made == {"mode": "replay", "sha256": hashlib.sha256(recording.read_bytes()).hexdigest()}
+    with pytest.raises(SystemExit, match="recording"):  # a replay can't go on as a live run
+        run(_questions(tmp_path), search, fetch, _client(_transport([])[0]), str(out))
+
+
+def test_a_live_run_records_no_recording(tmp_path):
+    out = tmp_path / "run"
+    run(_questions(tmp_path), search, fetch, _client(_transport([GOOD] * 3)[0]), str(out))
+    assert "recording" not in json.loads((out / "run.json").read_text())
+
+
+@pytest.mark.parametrize(
+    ("said", "kept"), [("test/model-20261201", "test/model-20261201"), (None, None), (7, None)]
+)
+def test_the_model_the_endpoint_reports_is_kept_beside_the_requested_one(tmp_path, said, kept):
+    def transport(url, headers, body, timeout):
+        reply = {
+            "choices": [{"message": {"content": GOOD}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            "model": said,
+        }
+        return 200, json.dumps(reply).encode()
+
+    out = tmp_path / "run"
+    run(_questions(tmp_path, 1), search, fetch, _client(transport), str(out))
+    generation = json.loads((out / "traces.jsonl").read_text())["observations"][1]
+    assert generation["model"] == "test/model"
+    assert generation["metadata"]["reported_model"] == kept

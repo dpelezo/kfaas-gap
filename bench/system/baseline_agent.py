@@ -359,6 +359,7 @@ def _generation(
         "metadata": {
             "finish_reason": reply.finish_reason if reply else None,
             "provider": reply.provider if reply else None,
+            "reported_model": reply.model if reply else None,
             "seconds": reply.seconds if reply else None,
             "problems": problems,
         },
@@ -429,6 +430,16 @@ def _set_model(trace: dict, model: str) -> None:
             obs["model"] = model
 
 
+def _recording_settings(client: ChatClient) -> dict:
+    """How replies were made, when not live: a replay also names the recording, by content."""
+    if client.recording == "off":
+        return {}
+    made: dict[str, str] = {"mode": client.recording}
+    if client.recording == "replay" and client.recording_path:
+        made["sha256"] = _sha256(client.recording_path)
+    return {"recording": made}
+
+
 def check_settings(path: str, settings: dict) -> None:
     """Record a new run's settings, or refuse to resume one that started with different settings."""
     if os.path.exists(path):
@@ -466,6 +477,7 @@ def run(
     units_rank_id: str = "",
     units_prompt: str = "default",
     doc_search: dict | None = None,
+    index_sha256: str = "",
 ) -> dict:
     if units is not None and (reflect or extra_fields):
         raise ValueError("units, reflect and extra_fields are separate conditions: use one")
@@ -520,6 +532,8 @@ def run(
             "max_answer_tokens": MAX_ANSWER_TOKENS,
             "system_prompt_sha256": hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest(),
             "index": index_id,
+            **({"index_sha256": index_sha256} if index_sha256 else {}),
+            **_recording_settings(client),
             "questions_sha256": _sha256(questions_path),
             # recorded only when on, so a default run's settings are unchanged
             **({"extra_fields": extra_fields, "field_index": field_index_id} if extra_fields else {}),
@@ -891,6 +905,7 @@ def main(argv: list[str] | None = None) -> None:
         units_rank_id=units_rank_id,
         units_prompt=args.units_prompt,
         doc_search=doc_search,
+        index_sha256=_sha256(args.index),
     )
     json.dump(summary, sys.stdout, indent=1)
     print()

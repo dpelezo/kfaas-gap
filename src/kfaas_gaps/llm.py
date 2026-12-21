@@ -92,6 +92,7 @@ class Reply:
     finish_reason: str | None
     provider: str | None
     seconds: float
+    model: str | None = None  # the model the endpoint says answered, which can be a dated version
 
     @property
     def truncated(self) -> bool:
@@ -417,6 +418,7 @@ class ChatClient:
             choice.get("finish_reason"),
             provider if isinstance(provider, str) else None,
             round(seconds, 3),
+            data["model"] if isinstance(data.get("model"), str) else None,
         )
 
 
