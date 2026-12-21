@@ -420,7 +420,9 @@ def diagnose(
             only_retrieved = all(_key(h) in retrieved_keys for h in batch if h.doc_id in check.evidence)
             diagnosis.cause = "model" if only_retrieved else "retrieval"
             return True
-        carry = [h for p in check.partial for h in batch if h.doc_id == p][:CARRY]
+        # one file for each partial ID first, so an ID with several files can't crowd out another
+        files = [[h for h in batch if h.doc_id == p] for p in check.partial]
+        carry = ([f[0] for f in files] + [h for f in files for h in f[1:]])[:CARRY]
         return False
 
     seen = set(retrieved_keys)

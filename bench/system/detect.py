@@ -23,7 +23,6 @@ import argparse
 import dataclasses
 import json
 import os
-import re
 import sys
 from collections import Counter
 from typing import Any, Protocol
@@ -70,10 +69,11 @@ def _hits(trace: dict) -> list[Hit]:
 
 
 def _short_error(err: LLMError) -> str:
-    """The error's type and HTTP status. Its message can quote the provider's reply, which isn't
-    ours to publish."""
-    status = re.search(r"\bHTTP (\d{1,3})\b", str(err))
-    return type(err).__name__ + (f" (HTTP {status[1]})" if status else "")
+    """The client's own words for what failed. In its messages, what the provider said comes after
+    the first ": ", and that isn't ours to publish. HTTP 0 is no reply: there the rest is the
+    Python error's name, such as TimeoutError."""
+    text, _, rest = str(err).partition(": ")
+    return f"{text}: {rest}" if text.endswith("HTTP 0") and rest.isidentifier() else text
 
 
 def _write(path: str, text: str) -> None:

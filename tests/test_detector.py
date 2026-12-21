@@ -286,6 +286,25 @@ def test_an_added_file_with_a_retrieved_id_turns_model_into_retrieval():
     assert (d.cause, d.evidence) == ("retrieval", ["d3", "d5"])
 
 
+def test_an_id_with_two_files_doesnt_push_another_partial_document_out():
+    partial = ["d10", "d11", "d12", "d13", "d14"]
+    assert len(partial) == CARRY
+    twin = _hit(10, path="p/10-other.json")
+    deeper = [_hit(10), twin, *[_hit(i) for i in range(11, 19)], *[_hit(i) for i in range(20, 30)]]
+
+    class Chat(FakeChat):
+        def chat(self, messages, max_tokens=800):
+            self.calls.append(messages)
+            shown = set(_shown(messages))
+            return _Reply(
+                json.dumps({"contains_answer": False, "partial_ids": [p for p in partial if p in shown]})
+            )
+
+    chat = Chat()
+    diagnose("q?", RETRIEVED, lambda q, k: deeper, fetch, chat)
+    assert _shown(chat.calls[2])[:CARRY] == partial  # carried into the second deeper check
+
+
 def test_the_check_prompt_keeps_its_two_rules():
     prompt = " ".join(CHECK_PROMPT.split())
     assert "don't use outside knowledge" in prompt
