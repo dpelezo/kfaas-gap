@@ -109,6 +109,59 @@ Chosen on tuning (`bench/results/t1-tuning.md`) and frozen here; held-out runs o
 - **The run:** baseline against baseline plus fixes, on held-out, scored by the official evaluator, per question type, with intervals and the list of questions that went from pass to fail.
 - **Pass:** the overall score rises with a paired interval above zero; nothing in Info Not Found or Conflicting gets worse; every pass-to-fail question is explained. No point target is promised.
 
+#### Facts on held-out: the condition, fixed before the runs
+
+Do drafted facts add right answers beyond better search on questions nothing was tuned on? On tuning, facts on top of hybrid document search passed exactly at their bar (272 against 257 of 441, p = 0.116 by question; `bench/results/hybrid-facts-answers-tuning.md`), with facts and settings built on those same questions. This is that comparison on held-out, run once. It is not T8, whose mark is unchanged.
+
+**Frozen, exactly as on tuning:**
+
+- **Failures:** the answers judged wrong in the held-out baseline (agent run 49440961511, evaluate run 49462965836). Neither is rerun.
+- **Detector:** `deepseek/deepseek-v4.1-flash` with quotes on, keyword and vector deeper search (vectors run 49050926700, pool 50, deep_k 100, no reranker), as in the settings of detect run 50571786211. The earlier held-out detector run (49466820793) isn't reused: it had another checker model and no quotes.
+- **Facts:** drafted by dpelezo/kfaas at b559a294f849116d5fe5c618841056da4d863b81, the compiler of fix-units run 50716851361.
+- **H:** 10 documents from hybrid search, no facts. **H+F:** the same, plus the top 5 facts by keyword, default prompt.
+- **Runs:** 3 of each on all 350 held-out questions, alternating H, H+F, on one commit of main. Agent and judge (Claude Haiku 5.5) as on tuning, unpinned.
+
+**Pass, both needed:**
+
+1. All six runs complete.
+2. H+F's 3-run total is above H's, and a sign-flip test on each question's difference over the 3 runs gives p < 0.05 (two-sided, 200,000 draws, seed 1).
+
+Runs of one question aren't independent, so the test is by question. From tuning's spread, that takes about 27 more right answers out of 1,026 (342 scored questions, 3 runs).
+
+**What it can miss:** if facts help as much as on tuning, this passes about 72% of the time. If the true effect is half that, about 23%. So a miss would mean "not shown", not "facts don't help".
+
+**Reported beside it, no bar:**
+
+- each run with its 95% interval, the total difference with a 95% bootstrap interval over questions, and questions right in at least 2 of 3 runs;
+- the same split by questions the baseline failed and questions it got right, since facts could harm the second group;
+- Info Not Found and Conflicting questions on their own, with every question facts lose in a majority of runs listed by opaque ID;
+- a review by the owner of 30 served facts, drawn with seed 68 and judged before the scores are shown to them, as on the Zulip drafts.
+
+**How it will be read:**
+
+- **Pass:** facts add right answers beyond better search, on held-out questions, when they are drafted from an agent's own failures. The facts are unreviewed drafts, and every statement of the result says so.
+- **Miss:** the claim isn't made. Recorded as a miss, not rerun, and the bar isn't moved.
+
+**What it can't show:** that facts help on questions the agent hasn't failed yet, that approved facts do better than drafts, or that customer data behaves like this benchmark.
+
+**Cost, from tuning's runs scaled to 350 questions and 145 failures:**
+
+| Step | Expected | Cap |
+| --- | --- | --- |
+| Detector, once | $1.23 | $1.75 |
+| Drafting, once | $0.32 | $0.45 |
+| Agent, 6 runs | $1.36 | $3.90 (6 x $0.65) |
+| Judge, 6 runs | $1.91 | $2.70 (6 x $0.45) |
+| **Total** | **$4.82** | **$8.80** |
+
+A step that stops at a cap or an outage is incomplete, not a miss. Its result is recorded, and the owner decides whether to finish it.
+
+**Needed first, with no paid call:**
+
+1. The owner's decision on dpelezo/kfaas's rule that unreviewed facts never reach a held-out run. This condition needs a one-time exception, in its own pull request there. Without it, this doesn't run.
+2. The workflows refuse facts and hybrid search on held-out today. A pull request lets through exactly this condition and nothing else.
+3. A dry run of the whole path with a stand-in model.
+
 ## Runs and their status
 
 | Test | Needs | Status |
@@ -121,3 +174,4 @@ Chosen on tuning (`bench/results/t1-tuning.md`) and frozen here; held-out runs o
 | T4 | baseline agent run, verifier | Not run |
 | T5 | baseline agent run, detector | Not run |
 | T8 | T1 to T5, the fixes, your fact reviews | Not run |
+| Facts on held-out | the owner's exception for unreviewed facts, workflow changes, a dry run | Not run |
