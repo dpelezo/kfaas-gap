@@ -165,6 +165,10 @@ class KeywordIndex:
         # as_uri() percent-encodes the path, so a "?" or "#" in a file name can't drop mode=ro.
         self._con = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, check_same_thread=False)
 
+    def close(self) -> None:
+        """Release the file, so it can be deleted (Windows refuses while it's open)."""
+        self._con.close()
+
     def search(self, query: str, k: int = 10) -> list[Hit]:
         if k < 1:
             raise ValueError(f"k must be at least 1, got {k}")
