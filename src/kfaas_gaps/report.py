@@ -352,7 +352,8 @@ def render(report: Report) -> str:
         f'<meta http-equiv="Content-Security-Policy" content="{_POLICY}">',
         '<meta name="viewport" content="width=device-width,initial-scale=1"><title>Gap report</title>',
         f"<style>{_STYLE}</style></head><body><main><h1>{_e(_headline(report))}</h1>",
-        f'<p class="soft">{count(len(report.rows), "question")} diagnosed against {count(report.pages, "page")} of docs.</p>',
+        f'<p class="soft">{count(len(report.rows), "question")} diagnosed against '
+        f"{count(report.pages, 'page')} of docs.</p>",
     ]
     if report.sample:
         out.append(
