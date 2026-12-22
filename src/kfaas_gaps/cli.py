@@ -88,7 +88,7 @@ def report(args: argparse.Namespace) -> int:
     _describe(plan)
     if not plan.questions:
         raise SystemExit("nothing to diagnose: see the reasons above")
-    _say(f"At most {plan.most_calls()} model calls.")
+    _say(f"At most {plan.most_checks()} model calls, plus retries of any that fail.")
     if args.dry_run:
         return 0
     try:

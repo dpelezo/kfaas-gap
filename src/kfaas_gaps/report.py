@@ -46,11 +46,14 @@ CAUSE_TEXT = {
         "Write the missing page, once you've checked that it isn't there under other words.",
     ),
 }
-# bench/results/t1-held-out.md, "T1: where the detector went wrong"
+# bench/results/t1-held-out.md, "T1: where the detector went wrong"; its settings are in bench/plan.md
 ACCURACY = (
-    "In our benchmark's final test, kfaas-gap named the right cause for 81 of 140 failures (58%). When it "
-    "said search missed the page, it was right 73 of 90 times. When it said the agent had the page, it "
-    "was right 8 of 32 times. That test had no failures whose answer was missing from the docs."
+    "This report's own setup hasn't been measured. In our benchmark's final test, kfaas-gap named the right "
+    "cause for 81 of 140 failures (58%; 95% CI 50% to 66%). When it said search missed the page, it was "
+    "right 73 of 90 times (81%; 72% to 88%). When it said the agent had the page, it was right 8 of 32 "
+    "times (25%; 13% to 42%). That test searched by keyword and by meaning, 100 documents deep. This "
+    "report searches by keyword only, 40 deep, so it can miss more. That test also had no failures whose "
+    "answer was missing from the docs."
 )
 SKIP_REASONS = {
     "skipped_without_an_id": "its trace has no ID",
@@ -77,9 +80,9 @@ class Plan:
     prefix: str
     pages: list[Page]
 
-    def most_calls(self) -> int:
-        """The most model calls the detector can make: every retrieved part, the deeper search, the
-        rewrite and its results, for every question."""
+    def most_checks(self) -> int:
+        """The most model calls the detector can make, not counting retries: for every
+        question, every retrieved part, the deeper search, the rewrite and its results."""
         after = -(-DEEP_K // BATCH) + 1 + -(-REWRITES * REWRITE_K // BATCH)
         return sum(-(-sum(len(p.parts) for p in q.retrieved) // BATCH) + after for q in self.questions)
 
@@ -212,8 +215,15 @@ def diagnose_all(
 ) -> Report:
     """Run the detector on every question. A spent budget or Ctrl-C stops the run and keeps what was
     done; a question whose model call fails is left out and the rest go on. `keep` gets the report
-    after every diagnosis, marked incomplete, so a crash doesn't lose what was paid for."""
+    after every question, with its cost so far and marked incomplete, so a crash doesn't lose what was
+    paid for."""
     report = Report(left_out=list(plan.left_out), stopped=CUT_SHORT, pages=len(plan.pages))
+    usage = getattr(client, "usage_report", None)
+
+    def save() -> None:
+        report.usage = usage() if usage else {}
+        keep(report)
+
     page_of = {i: p for p in plan.pages for i in p.part_ids()}
     with tempfile.TemporaryDirectory(prefix="kfaas-gap-") as tmp:
         corpus, db = os.path.join(tmp, "corpus.jsonl"), os.path.join(tmp, "index.sqlite")
@@ -245,6 +255,7 @@ def diagnose_all(
                     break
                 except LLMError as err:
                     report.left_out.append({"id": q.id, "question": q.text, "reason": _short(err)})
+                    save()
                     continue
                 report.rows.append(
                     {
@@ -256,7 +267,7 @@ def diagnose_all(
                         "problems": d.problems,
                     }
                 )
-                keep(report)
+                save()
             else:
                 report.stopped = None
         finally:
@@ -268,7 +279,6 @@ def diagnose_all(
             for q in plan.questions
             if q.id not in done
         ]
-    usage = getattr(client, "usage_report", None)
     report.usage = usage() if usage else {}
     return report
 

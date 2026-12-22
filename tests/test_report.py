@@ -5,9 +5,11 @@ import subprocess
 import sys
 
 import pytest
+from bench.scorer.stats import wilson
 from tests.test_detector import FakeChat
 
 from kfaas_gaps import cli
+from kfaas_gaps.detector import DEEP_K
 from kfaas_gaps.docs_folder import Page
 from kfaas_gaps.llm import BudgetExceededError, LLMError
 from kfaas_gaps.report import ACCURACY, CUT_SHORT, diagnose_all, prepare, render, source_of, write
@@ -104,11 +106,11 @@ def test_causes_and_evidence_are_reported_by_page():
     assert report.counts() == {"retrieval": 1, "model": 1, "missing_knowledge": 0}
 
 
-def test_the_most_calls_is_never_passed():
+def test_the_most_checks_is_never_passed():
     plan = prepare([_langfuse("t1"), _langfuse("t2", docs=("b.md",))], PAGES, None)
     for chat in (FakeChat(), FakeChat(needed=["a.md"]), FakeChat(broken=True)):
         diagnose_all(plan, chat)
-        assert 0 < len(chat.calls) <= plan.most_calls()
+        assert 0 < len(chat.calls) <= plan.most_checks()
 
 
 @pytest.mark.parametrize(
@@ -144,11 +146,27 @@ def test_a_failed_call_leaves_out_one_question_without_the_providers_words():
     assert report.stopped is None
 
 
-def test_every_diagnosis_is_kept_as_its_made_and_marked_incomplete():
+def test_every_question_is_kept_as_its_done_with_what_it_cost():
+    class Flaky(FakeChat):
+        def chat(self, messages, max_tokens=800):
+            if "first" in messages[1]["content"].partition("\n")[0]:
+                self.calls.append(messages)
+                raise LLMError("model call failed with HTTP 502: x")
+            return super().chat(messages, max_tokens)
+
+        def usage_report(self):
+            return {"calls": len(self.calls)}
+
     seen = []
-    plan = prepare([_langfuse("t1"), _langfuse("t2")], PAGES, None)
-    diagnose_all(plan, FakeChat(needed=["a.md"]), keep=lambda r: seen.append((len(r.rows), r.stopped)))
-    assert seen == [(1, CUT_SHORT), (2, CUT_SHORT)]
+    plan = prepare([_langfuse(t, f"{t} topic?") for t in ("first", "second")], PAGES, None)
+    report = diagnose_all(
+        plan,
+        Flaky(needed=["a.md"]),
+        keep=lambda r: seen.append((len(r.rows), len(r.left_out), r.stopped, r.usage["calls"])),
+    )
+    assert seen[0] == (0, 1, CUT_SHORT, 1)
+    assert seen[1][:3] == (1, 1, CUT_SHORT)
+    assert seen[1][3] == report.usage["calls"] > 1
 
 
 def test_the_page_escapes_everything_and_loads_nothing(tmp_path):
@@ -172,8 +190,20 @@ def test_the_accuracy_note_matches_the_recorded_result():
     assert sum(cells.values()) == 140
     assert f"{cells['retrieval → retrieval']} of {said('retrieval')} times" in ACCURACY
     assert f"{cells['model → model']} of {said('model')} times" in ACCURACY
-    assert "81 of 140 failures (58%)" in ACCURACY
+    for right, n in ((81, 140), (cells["retrieval → retrieval"], said("retrieval")), (8, said("model"))):
+        low, high = wilson(right, n)
+        assert f"({right / n:.0%}; " in ACCURACY
+        assert f"{low:.0%} to {high:.0%})" in ACCURACY
     assert cells["retrieval → retrieval"] + cells["model → model"] == 81
+
+
+def test_the_accuracy_note_says_the_setup_differs_and_how():
+    assert "own setup hasn't been measured" in ACCURACY
+    plan = (ROOT / "bench/plan.md").read_text()
+    assert "keyword and vector deeper search" in plan
+    assert "deep_k 100" in plan
+    assert "100 documents deep" in ACCURACY
+    assert f"keyword only, {DEEP_K} deep" in ACCURACY
 
 
 def test_the_sample_runs_from_a_clone_with_no_key(tmp_path):

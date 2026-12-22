@@ -100,3 +100,30 @@ def test_the_id_is_used_when_the_path_fits_nothing():
     pages = [_page("a.md")]
     matched, _ = match([("s3-object-9", "a.md")], pages)
     assert matched == {("s3-object-9", "a.md"): pages[0]}
+
+
+def test_equally_supported_prefixes_that_disagree_match_nothing():
+    matched, _ = match([("/docs/a.md", "b.md")], [_page("a.md"), _page("b.md")])
+    assert matched == {}
+    nested = [_page("setup.md"), _page("guides/setup.md")]
+    assert match([("/docs/guides/setup.md",)], nested)[0] == {}
+    # one more document settles it
+    names = [("/docs/guides/setup.md",), ("/docs/setup.md",)]
+    assert match(names, nested)[0] == {names[0]: nested[1], names[1]: nested[0]}
+
+
+def test_a_front_page_doesnt_make_other_pages_ambiguous():
+    pages = [_page("index.md"), _page("a.md")]
+    names = [("https://h.example/docs/a",), ("https://h.example/docs/",)]
+    assert match(names[:1], pages)[0] == {names[0]: pages[1]}
+    assert match(names, pages)[0] == {names[0]: pages[1], names[1]: pages[0]}
+
+
+def test_a_file_of_another_type_or_another_site_isnt_the_page():
+    pages = [_page("guide.md"), _page("a.md")]
+    assert match([("guide.txt",)], pages)[0] == {}
+    assert match([("https://h.example/guide.html",)], pages)[0]
+    names = [("https://help.example/a",), ("https://help.example/guide",), ("https://other.example/guide",)]
+    matched, prefix = match(names, pages)
+    assert prefix == "help.example"
+    assert set(matched) == set(names[:2])

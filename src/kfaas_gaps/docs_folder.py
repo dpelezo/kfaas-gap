@@ -8,7 +8,8 @@ reported by page.
 `match` ties each document in a trace to a page. Traces name documents by file path or URL, usually
 with something in front of the folder's own paths ("/srv/app/docs/", "https://help.example.com/").
 One such prefix is chosen for the whole export: the one that ties the most documents to pages. A
-document that fits no page, or more than one, is left unmatched. It's never guessed.
+document that fits no page, or more than one, is left unmatched. It's never guessed. A URL's host is part
+of the prefix, so two sites' pages aren't mixed up.
 """
 
 from __future__ import annotations
@@ -124,7 +125,8 @@ def _title(text: str, path: str) -> str:
 
 def load(folder: str) -> tuple[list[Page], Counter]:
     """Every readable page under the folder, by path, and counts of what was left out. Hidden files
-    and folders are skipped, and links are never followed, so nothing outside the folder is read."""
+    and folders are skipped. Links inside the folder are never followed. The folder you name may be a
+    link itself: you chose it."""
     if not os.path.isdir(folder):
         raise SystemExit(f"{folder} is not a folder")
     pages: list[Page] = []
@@ -163,44 +165,59 @@ def load(folder: str) -> tuple[list[Page], Counter]:
     return pages, left_out
 
 
-def _key(name: str) -> str:
-    """A path or URL in one comparable form: no host, query, fragment, extension or index page."""
-    name = urlsplit(name).path if "://" in name else name.split("#")[0].split("?")[0]
-    steps = [s for s in unquote(name).replace("\\", "/").split("/") if s not in ("", ".")]
+Steps = tuple[str, ...]
+
+
+def _steps(name: str) -> tuple[Steps, str]:
+    """A path or URL in one comparable form, and the file extension it has to agree with.
+
+    A URL's steps start with its host, so pages of another site don't match by path alone. Queries,
+    fragments, known extensions and index pages are dropped. A file path's extension has to be the
+    page's; a URL's doesn't, as sites serve guide.md at /guide or /guide.html."""
+    url = urlsplit(name) if "://" in name else None
+    path = url.path if url else name.split("#")[0].split("?")[0]
+    steps = [s for s in unquote(path).replace("\\", "/").split("/") if s not in ("", ".")]
+    ext = ""
     if steps:
-        stem, ext = os.path.splitext(steps[-1])
-        if ext.lower() in EXTENSIONS:
-            steps[-1] = stem
+        stem, found = os.path.splitext(steps[-1])
+        if found.lower() in EXTENSIONS:
+            steps[-1], ext = stem, "" if url else found.lower()
         if steps[-1].lower() == "index":
             steps.pop()
-    return "/".join(steps).casefold()
+    host = [url.hostname] if url and url.hostname else []
+    return tuple(s.casefold() for s in host + steps), ext
 
 
 def match(names: Iterable[tuple[str, ...]], pages: list[Page]) -> tuple[dict[tuple[str, ...], Page], str]:
     """The page each document is, and the prefix taken off its name. `names` holds one tuple per
     document: what the trace calls it, best first (its path, then its ID)."""
-    by_key: dict[str, Page | None] = {}
+    by_steps: dict[Steps, Page | None] = {}
     for page in pages:
-        key = _key(page.path)
-        by_key[key] = None if key in by_key else page  # two pages with one name: ambiguous
-    wanted = {doc: [_key(n) for n in doc] for doc in names}
+        key = _steps(page.path)[0]
+        by_steps[key] = None if key in by_steps else page  # two pages with one name: ambiguous
+
+    def page_at(steps: Steps, ext: str) -> Page | None:
+        page = by_steps.get(steps)
+        return page if page and (not ext or page.path.lower().endswith(ext)) else None
+
+    def under(prefix: Steps, doc: list[tuple[Steps, str]]) -> Page | None:
+        n = len(prefix)
+        found = (page_at(steps[n:], ext) for steps, ext in doc if steps[:n] == prefix)
+        return next((page for page in found if page), None)
+
+    wanted = {doc: [_steps(n) for n in doc] for doc in names}
     votes: Counter = Counter()
-    for keys in wanted.values():
-        prefixes = set()
-        for key in keys:
-            steps = key.split("/")
-            prefixes |= {"/".join(steps[:i]) for i in range(len(steps)) if "/".join(steps[i:]) in by_key}
-        votes.update(prefixes)
+    for doc in wanted.values():
+        votes.update({steps[:i] for steps, ext in doc for i in range(len(steps)) if page_at(steps[i:], ext)})
     if not votes:
         return {}, ""
-    # most documents first; then the shortest prefix, so more of each name has to agree
-    prefix = min(votes, key=lambda p: (-votes[p], len(p), p))
-    start = prefix + "/" if prefix else ""
+    most = max(votes.values())
+    tied = sorted((p for p, n in votes.items() if n == most), key=lambda p: (len(p), p))
+    prefix = tied[0]
     matched: dict[tuple[str, ...], Page] = {}
-    for doc, keys in wanted.items():
-        for key in keys:
-            page = by_key.get(key[len(start) :]) if key.startswith(start) else None
-            if page is not None:
-                matched[doc] = page
-                break
-    return matched, prefix
+    for name, doc in wanted.items():
+        page = under(prefix, doc)
+        # equally supported prefixes that disagree about this document settle nothing
+        if page and all(under(p, doc) in (None, page) for p in tied):
+            matched[name] = page
+    return matched, "/".join(prefix)

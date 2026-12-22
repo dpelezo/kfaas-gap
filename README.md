@@ -85,10 +85,10 @@ The report is one web page, plus `report.json`. It shows each question's likely 
 
 **Before you rely on it:**
 - **Where your data goes:** it runs on your computer. The questions and text from your docs go to the model provider you choose, and nowhere else. The report holds your users' questions, so share it with care.
-- **How often it's right:** 58% of the time on our held-out test, so treat each cause as likely, not certain. It was right 73 of 90 times when it blamed search, and 8 of 32 times when it blamed the agent.
+- **How often it's right:** this command's own setup isn't measured yet, so treat each cause as likely, not certain. On our held-out test the detector was right for 81 of 140 failures (58%; 95% CI 50% to 66%): 73 of 90 when it blamed search (81%; 72% to 88%) and 8 of 32 when it blamed the agent (25%; 13% to 42%).
+- **What's different here:** that test searched by keyword and vectors, 100 documents deep. This command searches by keyword only, 40 deep, and splits long pages into parts. On tuning, an early version scored 14 of 67 with keyword search (21%; 13% to 32%) and 23 of 67 with both (34%; 24% to 46%), so expect it to miss more.
 - **It works by page.** If the agent got the right page but the wrong passage, that counts as the agent having the page.
 - **Nothing is guessed.** If a document the agent retrieved isn't in the folder, that question is listed as not diagnosed, with the reason.
-- **What isn't tested yet:** the report splits long pages into parts, which the benchmark runs didn't do.
 
 ## Run the steps yourself
 
