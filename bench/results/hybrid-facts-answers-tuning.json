@@ -1,0 +1,176 @@
+{
+ "what": "do facts still help on hybrid document search (dpelezo/kfaas#10)",
+ "verdict": "PASS, exactly at the bar",
+ "plan_comment": "https://github.com/dpelezo/kfaas/issues/10#issuecomment-7927424566",
+ "units_run": "50716851361",
+ "vectors_run": "49050926700",
+ "commit": "4c9ad40",
+ "scored": 147,
+ "runs": [
+  {
+   "arm": "H",
+   "run": 1,
+   "agent_run": "50917321079",
+   "evaluate_run": "50919863756",
+   "correct": 87,
+   "ci": "51% to 67%",
+   "agent_cost_usd": 0.229012,
+   "judge_cost_usd": 0.139325,
+   "vs_baseline": {
+    "gained": 15,
+    "lost": 8,
+    "p": 0.21,
+    "compare_run": "50933951916"
+   },
+   "vs_condition_1_run_1": {
+    "compare_run": "50933852982"
+   }
+  },
+  {
+   "arm": "H",
+   "run": 2,
+   "agent_run": "50922648237",
+   "evaluate_run": "50924872845",
+   "correct": 85,
+   "ci": "50% to 66%",
+   "agent_cost_usd": 0.028615,
+   "judge_cost_usd": 0.138754,
+   "vs_baseline": {
+    "gained": 12,
+    "lost": 7,
+    "p": 0.359,
+    "compare_run": "50933987067"
+   },
+   "vs_condition_1_run_1": {
+    "compare_run": "50933884132"
+   }
+  },
+  {
+   "arm": "H",
+   "run": 3,
+   "agent_run": "50927232283",
+   "evaluate_run": "50929705780",
+   "correct": 85,
+   "ci": "50% to 66%",
+   "agent_cost_usd": 0.025926,
+   "judge_cost_usd": 0.141546,
+   "vs_baseline": {
+    "gained": 12,
+    "lost": 7,
+    "p": 0.359,
+    "compare_run": "50934021247"
+   },
+   "vs_condition_1_run_1": {
+    "compare_run": "50933915884"
+   }
+  },
+  {
+   "arm": "H+F",
+   "run": 1,
+   "agent_run": "50919884363",
+   "evaluate_run": "50922625736",
+   "correct": 89,
+   "ci": "52% to 68%",
+   "agent_cost_usd": 0.232967,
+   "judge_cost_usd": 0.134874,
+   "vs_baseline": {
+    "gained": 17,
+    "lost": 8,
+    "p": 0.108,
+    "compare_run": "50933969071"
+   },
+   "vs_condition_1_run_1": {
+    "compare_run": "50933868672"
+   }
+  },
+  {
+   "arm": "H+F",
+   "run": 2,
+   "agent_run": "50924894533",
+   "evaluate_run": "50927213007",
+   "correct": 91,
+   "ci": "54% to 69%",
+   "agent_cost_usd": 0.030413,
+   "judge_cost_usd": 0.129256,
+   "vs_baseline": {
+    "gained": 18,
+    "lost": 7,
+    "p": 0.0433,
+    "compare_run": "50934003747"
+   },
+   "vs_condition_1_run_1": {
+    "compare_run": "50933899462"
+   }
+  },
+  {
+   "arm": "H+F",
+   "run": 3,
+   "agent_run": "50929725075",
+   "evaluate_run": "50931936275",
+   "correct": 92,
+   "ci": "55% to 70%",
+   "agent_cost_usd": 0.037652,
+   "judge_cost_usd": 0.133797,
+   "vs_baseline": {
+    "gained": 19,
+    "lost": 7,
+    "p": 0.029,
+    "compare_run": "50934037847"
+   },
+   "vs_condition_1_run_1": {
+    "compare_run": "50933934164"
+   }
+  }
+ ],
+ "totals_of_441": {
+  "H": 257,
+  "H+F": 272
+ },
+ "difference": 15,
+ "bar": 15,
+ "question_level": {
+  "note": "each question's right answers over 3 runs, H+F minus H",
+  "better_with_facts": 13,
+  "worse_with_facts": 4,
+  "difference_counts": {
+   "-3": 2,
+   "-2": 1,
+   "-1": 1,
+   "1": 7,
+   "2": 1,
+   "3": 5
+  },
+  "sign_flip_p_two_sided": 0.116,
+  "bootstrap_95_of_total_difference": [
+   -2,
+   33
+  ],
+  "right_in_at_least_2_of_3": {
+   "H": 87,
+   "H+F": 91
+  },
+  "majority_gained": [
+   "q_3c458e6909e3",
+   "q_48f66090ab72",
+   "q_4dc084f8ef90",
+   "q_b6a09cd23b3a",
+   "q_dc9889ef40ad",
+   "q_e7203bf7a35c",
+   "q_f3671dbfaa0f"
+  ],
+  "majority_lost": [
+   "q_12eff55ac800",
+   "q_55de19b9250e",
+   "q_b4aa1aada60e"
+  ]
+ },
+ "for_comparison": {
+  "baseline_keyword_single_run": 80,
+  "keyword_plus_same_units": [
+   88,
+   89,
+   87
+  ]
+ },
+ "total_cost_usd": 1.402137
+}
