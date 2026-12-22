@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""Runs kfaas-gap from a clone, with nothing to install: python kfaas-gap sample"""
+
+import os
+import sys
+
+if sys.version_info < (3, 11):  # noqa: UP036 - said before the imports below fail on old syntax
+    sys.exit("kfaas-gap needs Python 3.11 or later")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src"))
+
+from kfaas_gaps.cli import main  # noqa: E402
+
+sys.exit(main())

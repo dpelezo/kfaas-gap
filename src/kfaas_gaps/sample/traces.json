@@ -1,0 +1,206 @@
+{
+ "data": [
+  {
+   "id": "sample-1",
+   "input": {
+    "question": "How long do I have to get back a notebook I deleted?"
+   },
+   "observations": [
+    {
+     "id": "sample-1-r",
+     "type": "RETRIEVER",
+     "name": "search_docs",
+     "startTime": "2026-12-01T09:01:00Z",
+     "output": [
+      {
+       "page_content": "",
+       "metadata": {
+        "source": "https://help.example.com/lumo/guides/sharing"
+       }
+      },
+      {
+       "page_content": "",
+       "metadata": {
+        "source": "https://help.example.com/lumo/guides/export"
+       }
+      },
+      {
+       "page_content": "",
+       "metadata": {
+        "source": "https://help.example.com/lumo/getting-started"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sample-2",
+   "input": {
+    "question": "I paid for a year by mistake. Can I get my money back?"
+   },
+   "observations": [
+    {
+     "id": "sample-2-r",
+     "type": "RETRIEVER",
+     "name": "search_docs",
+     "startTime": "2026-12-01T09:02:00Z",
+     "output": [
+      {
+       "page_content": "",
+       "metadata": {
+        "source": "https://help.example.com/lumo/billing/plans"
+       }
+      },
+      {
+       "page_content": "",
+       "metadata": {
+        "source": "https://help.example.com/lumo/billing/invoices"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sample-3",
+   "input": {
+    "question": "Why am I not getting the invoices?"
+   },
+   "observations": [
+    {
+     "id": "sample-3-r",
+     "type": "RETRIEVER",
+     "name": "search_docs",
+     "startTime": "2026-12-01T09:03:00Z",
+     "output": [
+      {
+       "page_content": "",
+       "metadata": {
+        "source": "https://help.example.com/lumo/billing/plans"
+       }
+      },
+      {
+       "page_content": "",
+       "metadata": {
+        "source": "https://help.example.com/lumo/getting-started"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sample-4",
+   "input": {
+    "question": "How many notebooks can I open without internet?"
+   },
+   "observations": [
+    {
+     "id": "sample-4-r",
+     "type": "RETRIEVER",
+     "name": "search_docs",
+     "startTime": "2026-12-01T09:04:00Z",
+     "output": [
+      {
+       "page_content": "",
+       "metadata": {
+        "source": "https://help.example.com/lumo/billing/plans"
+       }
+      },
+      {
+       "page_content": "",
+       "metadata": {
+        "source": "https://help.example.com/lumo/getting-started"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sample-5",
+   "input": {
+    "question": "Who is allowed to export all our notebooks?"
+   },
+   "observations": [
+    {
+     "id": "sample-5-r",
+     "type": "RETRIEVER",
+     "name": "search_docs",
+     "startTime": "2026-12-01T09:05:00Z",
+     "output": [
+      {
+       "page_content": "",
+       "metadata": {
+        "source": "https://help.example.com/lumo/guides/export"
+       }
+      },
+      {
+       "page_content": "",
+       "metadata": {
+        "source": "https://help.example.com/lumo/guides/sharing"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sample-6",
+   "input": {
+    "question": "Can I sign in to Lumo with Google?"
+   },
+   "observations": [
+    {
+     "id": "sample-6-r",
+     "type": "RETRIEVER",
+     "name": "search_docs",
+     "startTime": "2026-12-01T09:06:00Z",
+     "output": [
+      {
+       "page_content": "",
+       "metadata": {
+        "source": "https://help.example.com/lumo/getting-started"
+       }
+      },
+      {
+       "page_content": "",
+       "metadata": {
+        "source": "https://help.example.com/lumo/guides/sharing"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sample-7",
+   "input": {
+    "question": "Does Lumo have a phone app?"
+   },
+   "observations": [
+    {
+     "id": "sample-7-r",
+     "type": "RETRIEVER",
+     "name": "search_docs",
+     "startTime": "2026-12-01T09:07:00Z",
+     "output": [
+      {
+       "page_content": "",
+       "metadata": {
+        "source": "https://help.example.com/lumo/guides/offline"
+       }
+      },
+      {
+       "page_content": "",
+       "metadata": {
+        "source": "https://help.example.com/lumo/getting-started"
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
