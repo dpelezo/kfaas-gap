@@ -258,7 +258,16 @@ def from_langfuse(traces: list[dict], importer: Importer, retrieval_name: str) -
     return out
 
 
-def from_langsmith(runs: list[dict], importer: Importer) -> list[dict]:
+def is_search_run(run: dict, name_part: str = "") -> bool:
+    """Whether a LangSmith run is a retrieval step: by its type, or, when the user names their
+    agent's search, by that name alone. A named tool often holds a retriever run inside it, and
+    reading both would count one search twice."""
+    if name_part:
+        return name_part.lower() in str(run.get("name") or "").lower()
+    return run.get("run_type") == "retriever"
+
+
+def from_langsmith(runs: list[dict], importer: Importer, retrieval_name: str = "") -> list[dict]:
     by_trace: dict[str, list[dict]] = {}
     for r in runs:
         trace_id = r.get("trace_id") or (r.get("id") if not r.get("parent_run_id") else None)
@@ -273,7 +282,7 @@ def from_langsmith(runs: list[dict], importer: Importer) -> list[dict]:
             importer.counts["traces_read"] += 1
             importer.counts["skipped_without_one_root_run"] += 1
             continue
-        steps = [r.get("outputs") for r in _by_start(group, "start_time") if r.get("run_type") == "retriever"]
+        steps = [r.get("outputs") for r in _by_start(group, "start_time") if is_search_run(r, retrieval_name)]
         made = importer.trace(trace_id, roots[0].get("inputs"), steps)
         if made:
             out.append(made)

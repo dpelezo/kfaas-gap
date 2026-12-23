@@ -4,6 +4,8 @@
     python kfaas-gap report --traces export.json --docs ./docs --failed wrong.txt
     python kfaas-gap report --from langfuse --docs ./docs --wrong "user_feedback<1"
 
+Without --docs, `report` uses the document text in your traces: what the agent has found before.
+
 `sample` needs no key and makes no network call. `report` reads your files, or your Langfuse or
 LangSmith project, says what it can diagnose and what it will send where, and asks before the first
 paid call (`--yes` skips the question; `--dry-run` stops there).
@@ -21,16 +23,30 @@ from urllib.parse import urlsplit
 from kfaas_gaps.connect import (
     ConnectError,
     Fetched,
+    Step,
     Wrong,
     fetch_langfuse,
     fetch_langsmith,
     langfuse_api,
+    langfuse_steps,
     langsmith_api,
+    langsmith_steps,
 )
 from kfaas_gaps.docs_folder import load
-from kfaas_gaps.import_traces import load_records
+from kfaas_gaps.import_traces import is_search_run, load_records
 from kfaas_gaps.llm import ChatClient, LLMError
-from kfaas_gaps.report import Plan, Report, count, diagnose_all, prepare, write
+from kfaas_gaps.report import (
+    LANGFUSE_NAME,
+    SKIP_REASONS,
+    Plan,
+    Report,
+    count,
+    diagnose_all,
+    prepare,
+    prepare_from_traces,
+    steps_seen,
+    write,
+)
 from kfaas_gaps.sample_chat import SAMPLE, SampleChat
 
 OUT = "kfaas-gap-report"
@@ -56,15 +72,28 @@ def _say(text: str) -> None:
     print(text, flush=True)
 
 
-def _describe(plan: Plan) -> None:
-    _say(f"{count(len(plan.pages), 'page')} of docs read.")
+def _describe(plan: Plan, from_traces: bool, records: list[dict]) -> None:
+    if from_traces:
+        newest = "the newest " if plan.cut else ""
+        found = f"{count(len(plan.pages), 'document')} in {newest}{count(plan.searches, 'search')}"
+        _say(f"No --docs, so this uses the text in your traces: {found}.")
+        if plan.unread:
+            _say(f"Skipped {count(plan.unread, 'other trace')} exported without full observations.")
+    else:
+        _say(f"{count(len(plan.pages), 'page')} of docs read.")
     if plan.prefix:
         _say(f'Matched your traces to the folder by ignoring "{plan.prefix}/" at the start of each path.')
     _say(f"{count(len(plan.questions), 'question')} can be diagnosed, {len(plan.left_out)} can't.")
     for row in plan.left_out[:5]:
         _say(f"  {row['id']}: {row['reason']}")
     if len(plan.left_out) > 5:
-        _say(f"  and {len(plan.left_out) - 5} more, listed in the report.")
+        _say(f"  and {len(plan.left_out) - 5} more" + (", listed in the report." if plan.questions else "."))
+    why = SKIP_REASONS["skipped_without_a_retrieval_step"]
+    no_search = {r["id"] for r in plan.left_out if r["reason"] == why}
+    if no_search:
+        _say(f"Steps in the {count(len(no_search), 'trace')} with no retrieval step:")
+        _say(f"  {steps_seen(records, no_search)}")
+        _say("If one of them is your agent's search, run this again with --retrieval-name and its name.")
 
 
 def _keep(report: Report, out: str) -> None:
@@ -90,17 +119,18 @@ def sample(args: argparse.Namespace) -> int:
     return _finish(report, args.out)
 
 
-def _fetch(args: argparse.Namespace, failed: list[str] | None) -> Fetched:
-    """The wrong answers' traces, read from the user's own project."""
+def _fetch(args: argparse.Namespace, failed: list[str] | None) -> tuple[Fetched, list[Step], bool]:
+    """The wrong answers' traces, read from the user's own project. Without --docs, also what its
+    retrieval steps returned, and whether there were more than were read."""
     wrong = Wrong.parse(args.wrong) if args.wrong else None
     since = datetime.now(UTC) - timedelta(days=args.days)
+    project = args.project or os.environ.get("LANGSMITH_PROJECT") or "default"
     if args.source == "langfuse":
         api = langfuse_api()
         _say(f"Reading from {api.host}.")
         got = fetch_langfuse(api, wrong, failed, since, args.limit)
     else:
         api = langsmith_api()
-        project = args.project or os.environ.get("LANGSMITH_PROJECT") or "default"
         _say(f'Reading project "{project}" from {api.host}.')
         got = fetch_langsmith(api, project, wrong, failed, since, args.limit)
     if not got.matched:
@@ -111,7 +141,13 @@ def _fetch(args: argparse.Namespace, failed: list[str] | None) -> Fetched:
         _say(f"{found} wrong answers found. Using the {which} {args.limit}: --limit changes that.")
     if not got.records:
         raise SystemExit(f"none of the {count(got.matched, 'trace')} could be read: try more --days")
-    return got
+    if args.docs:
+        return got, [], False
+    if args.source == "langfuse":
+        return got, *langfuse_steps(api, since, args.retrieval_name or LANGFUSE_NAME)
+    name = args.retrieval_name
+    types = {r["run_type"] for r in got.records if name and is_search_run(r, name)}
+    return got, *langsmith_steps(api, project, since, name, types)
 
 
 def _check(args: argparse.Namespace) -> None:
@@ -128,22 +164,30 @@ def _check(args: argparse.Namespace) -> None:
 def report(args: argparse.Namespace) -> int:
     _check(args)
     failed = read_failed(args.failed) if args.failed else None
-    pages, left_out = load(args.docs)
+    pages, left_out = load(args.docs) if args.docs else ([], {})
     for what, n in sorted(left_out.items()):
         _say(f"Skipped {n} {what}.")
+    names = args.retrieval_name, args.question_key
     if args.source:
         if failed is not None and not failed:
             raise SystemExit("the list of wrong answers is empty")
         try:
-            got = _fetch(args, failed)
+            got, steps, cut = _fetch(args, failed)
         except ConnectError as err:
             raise SystemExit(str(err)) from None
-        plan = prepare(got.records, pages, None, args.retrieval_name, args.question_key)
+        records = got.records
+        if args.docs:
+            plan = prepare(got.records, pages, None, *names)
+        else:
+            plan = prepare_from_traces(got.records, None, steps, cut, *names)
         plan.left_out += got.missing
     else:
         records = load_records(args.traces)
-        plan = prepare(records, pages, failed, args.retrieval_name, args.question_key)
-    _describe(plan)
+        if args.docs:
+            plan = prepare(records, pages, failed, *names)
+        else:
+            plan = prepare_from_traces(records, failed, None, False, *names)
+    _describe(plan, not args.docs, records)
     if not plan.questions:
         raise SystemExit("nothing to diagnose: see the reasons above")
     _say(f"At most {plan.most_checks()} model calls, plus retries of any that fail.")
@@ -156,7 +200,8 @@ def report(args: argparse.Namespace) -> int:
     except ValueError:
         raise SystemExit("LLM_TOKEN_BUDGET must be a whole number") from None
     host = urlsplit(client.base_url).hostname or "the endpoint in LLM_BASE_URL"
-    _say(f"This sends the questions and text from your docs to {host} ({client.model}), on your key.")
+    what = "text from your docs" if args.docs else "the text your agent found"
+    _say(f"This sends the questions and {what} to {host} ({client.model}), on your key.")
     if client.budget is None and client.cost_cap is None:
         _say("No spending limit is set. LLM_COST_CAP_USD or LLM_TOKEN_BUDGET sets one.")
     if not args.yes:
@@ -185,7 +230,9 @@ def main(argv: list[str] | None = None) -> int:
     where.add_argument(
         "--from", dest="source", choices=("langfuse", "langsmith"), help="read your project directly instead"
     )
-    r.add_argument("--docs", required=True, metavar="FOLDER", help="the docs your agent searches")
+    r.add_argument(
+        "--docs", metavar="FOLDER", help="the docs your agent searches (default: the text in its traces)"
+    )
     which = r.add_mutually_exclusive_group(required=True)
     which.add_argument(
         "--failed", metavar="FILE", help="trace IDs the agent got wrong: a JSON list, or one per line"
@@ -203,7 +250,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     r.add_argument("--yes", action="store_true", help="don't ask before the paid calls")
     r.add_argument(
-        "--retrieval-name", default="retriev", help="Langfuse: a retrieval step's name contains this"
+        "--retrieval-name",
+        default="",
+        metavar="NAME",
+        help="your agent's search step, if it's logged as a tool",
     )
     r.add_argument("--question-key", default="", help="the input field that holds the question")
     r.set_defaults(run=report)

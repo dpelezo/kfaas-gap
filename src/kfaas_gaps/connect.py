@@ -34,7 +34,9 @@ from http.client import HTTPException
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 
+from kfaas_gaps.import_traces import is_search_run
 from kfaas_gaps.llm import _OPENER, RETRY_STATUS
+from kfaas_gaps.trace_docs import parsed
 
 # (method, url, headers, body, timeout) -> (status, Retry-After, reply). Swapped out in tests.
 Transport = Callable[[str, str, dict[str, str], bytes | None, float], tuple[int, str, bytes]]
@@ -42,6 +44,7 @@ Transport = Callable[[str, str, dict[str, str], bytes | None, float], tuple[int,
 SCORED_LATER = timedelta(days=90)  # a score can be given this long after the answer
 RETRIES = 4
 LONGEST_WAIT = 60.0
+MOST_STEPS = 2000  # retrieval steps read for their documents when there's no docs folder
 MOST_PAGES = 100  # of one list: 10,000 Langfuse scores, or 100,000 LangSmith answers
 _LOCAL = ("localhost", "127.0.0.1", "::1")
 
@@ -244,18 +247,6 @@ def _missing(trace_id: str, reason: str) -> dict[str, str]:
 # Langfuse
 
 
-def _parsed(value: Any) -> Any:
-    """An observation's input or output. The API returns it as text: JSON is read, and anything else,
-    including a lone number, stays the text it is."""
-    if isinstance(value, str):
-        try:
-            data = json.loads(value)
-        except ValueError:
-            return value
-        return data if isinstance(data, (dict, list, str)) else value
-    return value
-
-
 def _langfuse_wrong(api: Api, wrong: Wrong, since: datetime) -> tuple[list[str], int]:
     """The traces a score marks wrong, newest first, and how many scores have that name."""
 
@@ -313,8 +304,8 @@ def _langfuse_trace(api: Api, trace_id: str, since: datetime, until: datetime) -
     return {
         "id": trace_id,
         # with no single root there's no telling which input is the question: it's left out later
-        "input": _parsed(roots[0].get("input")) if len(roots) == 1 else None,
-        "observations": [{**r, "output": _parsed(r.get("output"))} for r in rows],
+        "input": parsed(roots[0].get("input")) if len(roots) == 1 else None,
+        "observations": [{**r, "output": parsed(r.get("output"))} for r in rows],
     }
 
 
@@ -324,6 +315,62 @@ def _langfuse_old_trace(api: Api, trace_id: str) -> dict | None:
     except NotFoundError:
         return None
     return trace if trace.get("id") == trace_id else None
+
+
+Step = tuple[str, Any]  # a retrieval step's ID, and what it returned
+
+
+def _newest(steps: Iterator[Any], most: int) -> tuple[list[Any], bool]:
+    """The first `most` of a list that comes newest first, and whether there were more."""
+    out: list[Any] = []
+    for step in steps:
+        if len(out) == most:
+            return out, True
+        out.append(step)
+    return out, False
+
+
+def langfuse_steps(
+    api: Api, since: datetime, name_part: str, most: int = MOST_STEPS
+) -> tuple[list[Step], bool]:
+    """What the agent's retrieval steps returned, newest first. Steps are found by their type
+    and by their name, as in an export."""
+    until = datetime.now(UTC) + timedelta(minutes=5)
+
+    def page(cursor: str | None, **which: str) -> tuple[Any, Any]:
+        data = api.get(
+            "/api/public/v2/observations",
+            **which,
+            fields="core,basic,io",
+            fromStartTime=_time(since),
+            toStartTime=_time(until),
+            limit=100,
+            cursor=cursor,
+        )
+        return data.get("data"), (data.get("meta") or {}).get("cursor")
+
+    named = json.dumps([{"type": "string", "column": "name", "operator": "contains", "value": name_part}])
+    ways: list[dict[str, str]] = [{"type": "RETRIEVER"}, *([{"filter": named}] if name_part else [])]
+    rows: dict[str, dict] = {}
+    more = False
+    try:
+        for which in ways:
+            try:
+                got, cut = _newest(_pages(lambda cursor, which=which: page(cursor, **which)), most)
+            except NotFoundError:
+                raise
+            except ConnectError:
+                if not rows:
+                    raise
+                continue  # the steps found by type are still good
+            rows |= {str(r.get("id")): r for r in got}
+            more = more or cut
+    except NotFoundError:
+        raise ConnectError(
+            "this Langfuse can't list retrieval steps (self-hosted needs v4). Add your docs with --docs"
+        ) from None
+    newest = sorted(rows.items(), key=lambda r: str(r[1].get("startTime") or ""), reverse=True)
+    return [(i, parsed(r.get("output"))) for i, r in newest[:most]], more or len(newest) > most
 
 
 def fetch_langfuse(
@@ -359,10 +406,10 @@ def fetch_langfuse(
 # LangSmith
 
 
-def _runs(api: Api, body: dict[str, Any]) -> Iterator[dict]:
+def _runs(api: Api, body: dict[str, Any], size: int = 1000) -> Iterator[dict]:
     def page(cursor: str | None) -> tuple[Any, Any]:
         data = api.post(
-            "/api/v2/runs/query", {**body, "page_size": 1000, **({"cursor": cursor} if cursor else {})}
+            "/api/v2/runs/query", {**body, "page_size": size, **({"cursor": cursor} if cursor else {})}
         )
         return data.get("items"), data.get("next_cursor")
 
@@ -395,11 +442,64 @@ def _feedback_holds(wrong: Wrong, stats: Any) -> bool:
     return wrong.holds(row.get("avg"))
 
 
+def langsmith_steps(
+    api: Api,
+    project: str,
+    since: datetime,
+    name_part: str = "",
+    types: set[str] | None = None,
+    most: int = MOST_STEPS,
+) -> tuple[list[Step], bool]:
+    """What the agent's searches returned, newest first. `name_part` is the user's name for the
+    search, and `types` the run types it has in the wrong answers' traces, so only those are read."""
+    where = {"project_ids": [_project(api, project)], "min_start_time": _time(since)}
+    selects = ["ID", "NAME", "RUN_TYPE", "START_TIME", "OUTPUTS"]
+    rows: list[dict] = []
+    more = False
+    for run_type in sorted(types) if name_part and types else ["retriever"]:
+        # few to a page: each holds whole documents
+        runs = _runs(api, {**where, "run_type": run_type.upper(), "selects": selects}, 100)
+        got, cut = _newest((r for r in runs if not name_part or is_search_run(r, name_part)), most)
+        rows += got
+        more = more or cut
+    rows.sort(key=lambda r: str(r.get("start_time") or ""), reverse=True)
+    return [(str(r.get("id")), r.get("outputs")) for r in rows[:most]], more or len(rows) > most
+
+
 def _count(n: int, thing: str) -> str:
     return f"{n} {thing}" if n == 1 else f"{n} {thing}s"
 
 
-def _why_none(name: str, answers: int, names: Counter) -> str:
+@dataclass
+class _Feedback:
+    """What one feedback name holds over many answers."""
+
+    answers: int = 0
+    scored: int = 0
+    total: float = 0.0
+    labels: Counter = field(default_factory=Counter)
+
+    def add(self, row: Any) -> None:
+        self.answers += 1
+        if not isinstance(row, dict):
+            return
+        n, average, labels = row.get("n"), row.get("avg"), row.get("values")
+        if isinstance(n, int) and isinstance(average, (int, float)):
+            self.scored += n
+            self.total += n * average
+        if isinstance(labels, dict):
+            self.labels.update({str(k): v for k, v in labels.items() if isinstance(v, int)})
+
+    def __str__(self) -> str:
+        parts = [str(self.answers)]
+        if self.scored:
+            parts.append(f"average {self.total / self.scored:.2g}")
+        if self.labels:
+            parts.append("labels " + ", ".join(f"{json.dumps(k)} {n}" for k, n in self.labels.most_common(5)))
+        return "; ".join(parts)
+
+
+def _why_none(name: str, answers: int, names: dict[str, _Feedback]) -> str:
     """Why no answer matched, so the user knows what to change. Names come from the project, so
     they're quoted, which also keeps control characters out of the terminal."""
     if not answers:
@@ -409,10 +509,11 @@ def _why_none(name: str, answers: int, names: Counter) -> str:
             f"It has {_count(answers, 'answer')}, and none has feedback. Add some in LangSmith, or use "
             "--failed with a file of trace IDs."
         )
-    if names[name]:
-        have = f"{names[name]} of {_count(answers, 'answer')} have {json.dumps(name)}"
-        return f"{have}, and none is wrong by that rule."
-    seen = ", ".join(f"{json.dumps(n)} ({k})" for n, k in names.most_common(10))
+    if name in names:
+        have = f"{names[name].answers} of {_count(answers, 'answer')} have {json.dumps(name)}"
+        return f"{have}, and none is wrong by that rule. What it holds: {names[name]}."
+    most = sorted(names.items(), key=lambda n: -n[1].answers)[:10]
+    seen = ", ".join(f"{json.dumps(n)} ({f})" for n, f in most)
     return f"It has {_count(answers, 'answer')}, and none has {json.dumps(name)}. Feedback found: {seen}."
 
 
@@ -421,7 +522,8 @@ def fetch_langsmith(
 ) -> Fetched:
     where: dict[str, Any] = {"project_ids": [_project(api, project)], "min_start_time": _time(since)}
     marked = list(failed or [])
-    answers, names = 0, Counter()
+    answers = 0
+    names: dict[str, _Feedback] = {}
     if wrong:
         roots = _runs(api, {**where, "is_root": True, "selects": ["ID", "TRACE_ID", "FEEDBACK_STATS"]})
         # newest first, so reading stops once there are more than enough
@@ -429,7 +531,8 @@ def fetch_langsmith(
             trace_id = str(run.get("trace_id") or run.get("id"))
             stats = run.get("feedback_stats")
             answers += 1
-            names.update(list(stats) if isinstance(stats, dict) else ())
+            for key, row in (stats if isinstance(stats, dict) else {}).items():
+                names.setdefault(str(key), _Feedback()).add(row)
             if _feedback_holds(wrong, stats) and trace_id not in marked:
                 marked.append(trace_id)
                 if len(marked) > limit:
@@ -437,7 +540,7 @@ def fetch_langsmith(
     out = Fetched([], [], len(set(marked)), more=bool(wrong) and len(marked) > limit)
     if wrong and not marked:
         out.note = _why_none(wrong.name, answers, names)
-    selects = ["ID", "TRACE_ID", "PARENT_RUN_IDS", "RUN_TYPE", "START_TIME", "INPUTS", "OUTPUTS"]
+    selects = ["ID", "NAME", "TRACE_ID", "PARENT_RUN_IDS", "RUN_TYPE", "START_TIME", "INPUTS", "OUTPUTS"]
     for trace_id in _choose(marked, limit):
         runs = [
             {

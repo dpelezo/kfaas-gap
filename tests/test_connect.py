@@ -17,12 +17,14 @@ from kfaas_gaps.connect import (
     RETRIES,
     ConnectError,
     Wrong,
-    _parsed,
     fetch_langfuse,
     fetch_langsmith,
     langfuse_api,
+    langfuse_steps,
     langsmith_api,
+    langsmith_steps,
 )
+from kfaas_gaps.trace_docs import parsed
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SINCE = datetime(2026, 12, 1, tzinfo=UTC)
@@ -155,12 +157,14 @@ def test_self_hosted_langfuse_v3_is_read_through_its_own_endpoint():
     ("text", "value"), [('{"a": 1}', {"a": 1}), ('"hi"', "hi"), ("hi", "hi"), ("42", "42"), (None, None)]
 )
 def test_text_from_langfuse_is_read_as_json_only_when_it_is(text, value):
-    assert _parsed(text) == value
+    assert parsed(text) == value
 
 
 def _langsmith(path, asked):
     if path == "/api/v2/sessions":
         return {"items": [{"id": "p1", "name": "my agent"}] if asked["name"] == "my agent" else []}
+    if asked.get("run_type") == "RETRIEVER":
+        return {"items": [{"id": "s", "outputs": {"documents": DOCS}}]}
     if asked.get("is_root"):
         if "cursor" in asked:
             return {"items": [{"id": "t3", "trace_id": "t3"}], "next_cursor": None}
@@ -292,6 +296,8 @@ def server():
             asked = body if body is not None else {k: v[0] for k, v in parse_qs(url.query).items()}
             if url.path == "/api/public/v3/scores":
                 data = {"data": [_score("t1", 0), _score("t2", 1)]}
+            elif url.path == "/api/public/v2/observations" and "traceId" not in asked:
+                data = {"data": [{"id": "s", "output": json.dumps(DOCS)}]}
             elif url.path == "/api/public/v2/observations":
                 data = {"data": _observations(asked["traceId"])}
             else:
@@ -388,9 +394,12 @@ def test_a_list_without_an_end_is_refused_and_not_cut():
         ([None, {}], "It has 2 answers, and none has feedback"),
         (
             [{"thumbs\x1b[2J": {"n": 1, "avg": 0}}, {}],
-            r'none has "good"\. Feedback found: "thumbs\\u001b\[2J" \(1\)',
+            r'none has "good"\. Feedback found: "thumbs\\u001b\[2J" \(1; average 0\)',
         ),
-        ([{"good": {"n": 1, "avg": 1}}, {}], r'1 of 2 answers have "good", and none is wrong'),
+        (
+            [{"good": {"n": 1, "avg": 1}}, {}],
+            r'1 of 2 answers have "good", and none is wrong by that rule. What it holds: 1; average 1',
+        ),
     ],
 )
 def test_when_nothing_matches_langsmith_says_what_was_there(stats, said):
@@ -424,3 +433,115 @@ def test_an_old_python_is_told_what_to_run():
     assert done.returncode == 1
     assert "this is 3.9" in done.stderr
     assert "uv run --no-project --python 3.12 python kfaas-gap sample" in done.stderr
+
+
+def test_the_command_needs_no_docs_folder(server, monkeypatch, capsys):
+    monkeypatch.setenv("LANGFUSE_BASE_URL", server)
+    monkeypatch.setenv("LANGSMITH_ENDPOINT", server)
+    for args in (
+        ["--from", "langfuse", "--wrong", "user_feedback<1"],
+        ["--from", "langsmith", "--project", "my agent", "--wrong", "good<1"],
+    ):
+        assert cli.main(["report", "--dry-run", *args]) == 0
+        said = capsys.readouterr().out
+        assert "uses the text in your traces: 1 document in 1 search." in said
+        assert "1 question can be diagnosed, 0 can't" in said
+
+
+def test_steps_are_read_newest_first_up_to_a_limit():
+    def reply(path, asked):
+        if path == "/api/v2/sessions":
+            return _langsmith(path, asked)
+        n = int(asked.get("cursor") or 0)
+        rows = [
+            {"id": f"{n}-{i}", "output": "x", "outputs": "x", "startTime": str(9 - 2 * n - i)} for i in (0, 1)
+        ]
+        return {"data": rows, "meta": {"cursor": str(n + 1)}, "items": rows, "next_cursor": str(n + 1)}
+
+    fake = Fake(reply)
+    want = ([("0-0", "x"), ("0-1", "x"), ("1-0", "x")], True)
+    assert langsmith_steps(langsmith_api(transport=fake), "my agent", SINCE, most=3) == want
+    assert langfuse_steps(langfuse_api(transport=fake), SINCE, "retriev", 3) == want
+    assert len(fake.calls) == 7
+
+
+def test_langfuse_steps_are_found_by_type_and_by_name():
+    typed = [{"id": "b", "startTime": "2", "output": '["b"]'}]
+    named = [{"id": "c", "startTime": "3", "output": '["c"]'}, *typed, {"id": "a", "startTime": "1"}]
+    fake = Fake(lambda _, asked: {"data": typed if "type" in asked else named})
+    steps, more = langfuse_steps(langfuse_api(transport=fake), SINCE, "find")
+    assert (steps, more) == ([("c", ["c"]), ("b", ["b"]), ("a", None)], False)
+    assert json.loads(fake.calls[1][2]["filter"])[0]["value"] == "find"
+    # the name search failing doesn't lose the steps found by type
+    half = Fake(lambda _, asked: {"data": typed} if "type" in asked else 400)
+    assert langfuse_steps(langfuse_api(transport=half), SINCE, "find")[0] == [("b", ["b"])]
+    with pytest.raises(ConnectError, match="--docs"):
+        langfuse_steps(langfuse_api(transport=Fake(lambda *_: 404)), SINCE, "find")
+
+
+def test_feedback_values_are_shown_so_the_rule_can_be_fixed():
+    stats = [{"n": 1, "avg": 1}, {"n": 3, "avg": 0}, {"n": 1, "avg": None, "values": {"yes": 1}}, None]
+
+    def reply(path, asked):
+        if path == "/api/v2/sessions":
+            return _langsmith(path, asked)
+        return {"items": [{"id": f"t{i}", "feedback_stats": {"made_up": s}} for i, s in enumerate(stats)]}
+
+    api = langsmith_api(transport=Fake(reply))
+    got = fetch_langsmith(api, "my agent", Wrong.parse("good<1"), None, SINCE, 5)
+    assert 'Feedback found: "made_up" (4; average 0.25; labels "yes" 1).' in got.note
+
+
+def test_traces_with_no_search_say_which_steps_they_have(tmp_path, capsys):
+    def run(i, kind, name, parent=None):
+        return {"id": f"{i}{name}", "trace_id": i, "run_type": kind, "name": name, "parent_run_id": parent}
+
+    runs = [run(i, "chain", "agent") | {"inputs": {"question": "q?"}} for i in ("a", "b")]
+    runs += [run("a", "tool", "find\x1b", "aagent"), run("a", "tool", "find\x1b", "aagent")]
+    (tmp_path / "t.json").write_text(json.dumps(runs))
+    with pytest.raises(SystemExit, match="nothing to diagnose"):
+        cli.main(["report", "--traces", str(tmp_path / "t.json"), "--all-failed"])
+    said = capsys.readouterr().out
+    assert "Steps in the 2 traces with no retrieval step:" in said
+    assert 'chain "agent" (2), tool "find\\u001b" (1)' in said
+
+
+def test_a_search_logged_as_a_tool_is_read_by_its_name(monkeypatch, capsys):
+    def reply(path, asked):
+        if path == "/api/v2/sessions" or asked.get("is_root"):
+            return _langsmith(path, asked)
+        found = json.dumps([{"title": "Refunds", "answer": "You get a refund within 14 days."}])
+        tool = {"id": "k", "run_type": "tool", "name": "search_kb", "outputs": {"output": {"content": found}}}
+        tool["outputs"]["output"]["tool_call_id"] = "c1"
+        if asked.get("run_type"):
+            assert asked["run_type"] == "TOOL"
+            other = {
+                "id": "o",
+                "run_type": "tool",
+                "name": "refund",
+                "outputs": {"output": "Refunded the order."},
+            }
+            plain = {
+                "id": "p",
+                "run_type": "tool",
+                "name": "search_kb",
+                "outputs": {"output": "Some plain text."},
+            }
+            return {"items": [plain, other, tool]}
+        t = asked["trace_id"]
+        root = {"id": t, "trace_id": t, "run_type": "chain", "name": "agent", "inputs": {"question": "q?"}}
+        inner = {
+            "id": "i",
+            "trace_id": t,
+            "run_type": "retriever",
+            "name": "store",
+            "parent_run_ids": [t, "k"],
+        }
+        return {"items": [root, {**tool, "trace_id": t, "parent_run_ids": [t]}, inner]}
+
+    monkeypatch.setattr(cli, "langsmith_api", lambda: langsmith_api(transport=Fake(reply)))
+    args = ["report", "--from", "langsmith", "--project", "my agent", "--wrong", "good<1", "--dry-run"]
+    assert cli.main([*args, "--retrieval-name", "search_kb"]) == 0
+    said = capsys.readouterr().out
+    assert "2 documents in 2 searches" in said
+    assert "1 question can be diagnosed, 0 can't" in said

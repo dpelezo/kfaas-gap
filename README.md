@@ -66,9 +66,9 @@ If your Python is older, [uv](https://docs.astral.sh/uv/) can fetch a newer one 
 
 This is for agents that answer from documents. An agent that only calls tools or looks up orders has no search to check.
 
-You need three things:
+What it reads:
 - **Traces:** your Langfuse or LangSmith project, or an export from it. Either has to include the retrieval steps.
-- **Docs:** the folder your agent searches (Markdown, text, reStructuredText or HTML).
+- **Docs (optional):** the folder your agent searches (Markdown, text, reStructuredText or HTML). [Without it](#with-no-docs-folder), the report uses the document text in your traces.
 - **Wrong answers:** the score that marks one, or a file with the trace IDs the agent got wrong (one per line, or a JSON list).
 
 ### Connect to Langfuse or LangSmith
@@ -77,17 +77,27 @@ Set your key the way each tool's own SDK does, and say which score means "wrong"
 
 ```bash
 export LANGFUSE_PUBLIC_KEY=... LANGFUSE_SECRET_KEY=...   # and LANGFUSE_BASE_URL outside the EU cloud
-python3 kfaas-gap report --from langfuse --docs ./docs --wrong "user_feedback<1" --dry-run
+python3 kfaas-gap report --from langfuse --wrong "user_feedback<1" --dry-run
 
 export LANGSMITH_API_KEY=...                             # and LANGSMITH_ENDPOINT outside the US cloud
-python3 kfaas-gap report --from langsmith --project my-agent --docs ./docs --wrong "correctness=false" --dry-run
+python3 kfaas-gap report --from langsmith --project my-agent --wrong "correctness=false" --dry-run
 ```
 
 - **The rule** compares one score with `<`, `<=`, `>`, `>=` or `=`. True counts as 1 and false as 0. Keep the quotes, or your shell reads `<` as a file. For LangSmith, it reads feedback on the whole trace, not on a step inside it.
 - **It only reads,** and it keeps the traces in memory. Your keys go to that tool's address and nowhere else.
 - **It looks back 7 days and reads up to 50 questions.** `--days` and `--limit` change that.
+- **If your agent's search is logged as an ordinary tool,** name it: `--retrieval-name search_kb`. When no search is found, the report lists the steps your traces have.
 - **If nothing is scored,** use `--failed` with a file of trace IDs instead of `--wrong`.
-- **Self-hosted:** Langfuse v3.179 or later for `--wrong`, and LangSmith v0.16 or later.
+- **Self-hosted:** Langfuse v3.179 or later for `--wrong`, Langfuse v4 to go without `--docs`, and LangSmith v0.16 or later.
+
+### With no docs folder
+
+Most teams' docs live in a help center or a cloud database, not in a folder. Leave out `--docs`, and the report collects the text your agent's searches returned, for every question in the time you set, and looks for each answer there.
+
+- **What it can show:** search missed an answer it found for another question, or the agent was given the answer and didn't use it.
+- **What it can't:** a page your agent has never found looks the same as a page that doesn't exist. Those show as "Not in anything your agent found", for you to check. Add `--docs` for the full picture.
+- **What it needs:** traces that hold each document's text, and more questions than the wrong ones. It reads up to 2,000 searches, newest first.
+- **What goes to the model:** text from your traces, which can include whatever your agent's search returns.
 
 ### Or use an export
 
@@ -115,7 +125,7 @@ The report is one web page, plus `report.json`. It shows each question's likely 
 - **Where your data goes:** it runs on your computer. The questions and text from your docs go to the model provider you choose. The report holds your users' questions, so share it with care.
 - **How often it's right:** this command's own setup isn't measured yet, so treat each cause as likely, not certain. On our held-out test the detector was right for 81 of 140 failures (58%; 95% CI 50% to 66%): 73 of 90 when it blamed search (81%; 72% to 88%) and 8 of 32 when it blamed the agent (25%; 13% to 42%).
 - **What's different here:** that test searched by keyword and vectors, 100 documents deep. This command searches by keyword only, 40 deep, and splits long pages into parts. On tuning, an early version scored 14 of 67 with keyword search (21%; 13% to 32%) and 23 of 67 with both (34%; 24% to 46%), so expect it to miss more.
-- **It works by page.** If the agent got the right page but the wrong passage, that counts as the agent having the page.
+- **With `--docs`, it works by page.** If the agent got the right page but the wrong passage, that counts as the agent having the page.
 - **Nothing is guessed.** If a document the agent retrieved isn't in the folder, that question is listed as not diagnosed, with the reason.
 
 ## Run the steps yourself
