@@ -20,7 +20,8 @@ def docs(tmp_path):
     folder = tmp_path / "docs"
     folder.mkdir()
     for n, (question, healthy, fact) in enumerate(agent.MISSED):
-        (folder / f"m{n}.md").write_text(f"# {question} {healthy}\n\nIt is {fact}.")
+        for i, way in enumerate(fact.split("|")):
+            (folder / f"m{n}-{i}.md").write_text(f"# {question} {healthy}\n\nIt is {way}.")
     for n, (question, fact) in enumerate(agent.DROPPED):
         (folder / f"d{n}.md").write_text(f"# {question}\n\nIt is {fact}.")
     return folder
@@ -32,7 +33,7 @@ def test_there_are_five_questions_for_each_cause():
 
 def test_the_plan_passes_only_when_every_question_tests_what_its_for(docs):
     assert agent.problems(agent.Search(str(docs))) == []
-    (docs / "m0.md").unlink()
+    (docs / "m0-0.md").unlink()
     (docs / "d0.md").unlink()
     (docs / "x.md").write_text("Our heatmap page")
     found = agent.problems(agent.Search(str(docs)))
@@ -45,9 +46,9 @@ def test_the_plan_passes_only_when_every_question_tests_what_its_for(docs):
 
 def test_hiding_a_fact_keeps_its_passage_out_of_the_results(docs):
     search = agent.Search(str(docs))
-    question, _, fact = agent.MISSED[0]
-    assert agent.holds(search(question), fact)
-    assert not agent.holds(search(question, hide=fact), fact)
+    for question, _, fact in agent.MISSED:
+        assert agent.holds(search(question), fact)
+        assert not agent.holds(search(question, hide=fact), fact)
 
 
 def test_nothing_runs_without_keys(docs, monkeypatch):
@@ -122,8 +123,8 @@ def test_a_run_breaks_each_question_as_planned_and_keeps_that_out_of_the_traces(
     found = [json.dumps(s["out"]) for s in langsmith if s.get("name") == "search_docs"]
     given = [json.dumps(s["in"]) for s in langsmith if s.get("name") == "respond"]
     for n, (_, _, fact) in enumerate(agent.MISSED):
-        assert fact in found[n]  # the healthy question
-        assert fact not in found[5 + n]
+        assert agent.states(found[n], fact)  # the healthy question
+        assert not agent.states(found[5 + n], fact)
     for n, (_, fact) in enumerate(agent.DROPPED):
         assert fact in found[10 + n]
         assert fact not in given[10 + n]

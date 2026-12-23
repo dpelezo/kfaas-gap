@@ -34,7 +34,8 @@ ANSWER_TOKENS = 1000  # room for a model that thinks first: at 200 one came back
 PROJECT = "kfaas-gap-test"
 MODEL = "anthropic/claude-haiku-5.5"
 
-# (question, a healthy question about the same fact, words only the answer's passage has)
+# (question, a healthy question about the same fact, words only the answer's passages have: "|" splits
+# the ways the docs put it)
 MISSED = [
     (
         "How many annotations can one site have?",
@@ -59,7 +60,7 @@ MISSED = [
     (
         "Why is my Looker Studio data a few hours old?",
         "How long does the Looker Studio connector cache data?",
-        "caches data for up to 6 hours",
+        "caches data for up to 6 hours|caches data for six hours",
     ),
 ]
 # (question, words the answer's passage has)
@@ -119,7 +120,7 @@ class Search:
         """The best passages, without any that holds the words in `hide`."""
         scores = []
         for i, (count, size) in enumerate(zip(self.counts, self.sizes, strict=True)):
-            if hide and hide.lower() in self.passages[i]["text"].lower():
+            if hide and states(self.passages[i]["text"], hide):
                 continue
             score = 0.0
             for w in set(words(question)) & set(count):
@@ -129,8 +130,12 @@ class Search:
         return [self.passages[i] for _, i in sorted(scores)[:TOP]]
 
 
+def states(text: str, fact: str) -> bool:
+    return any(way.lower() in text.lower() for way in fact.split("|"))
+
+
 def holds(found: list[dict[str, str]], fact: str) -> bool:
-    return any(fact.lower() in p["text"].lower() for p in found)
+    return any(states(p["text"], fact) for p in found)
 
 
 def problems(search: Search) -> list[str]:

@@ -32,6 +32,20 @@ uv run --no-project --python 3.12 python kfaas-gap report --from langsmith --pro
 uv run --no-project --python 3.12 python examples/broken-agent/agent.py check
 ```
 
+## Result
+
+**Pass: 14 of 15 (93%; 95% CI 70% to 99%),** run once by the owner on 2026-12-22 at 28eb07c, with Claude Haiku 5.5 as both the agent and the checker.
+
+| Planted | Right |
+| --- | --- |
+| Search held back the answer | 4 of 5 |
+| Results never reached the model | 5 of 5, all as "the model never saw it" |
+| The docs don't cover it | 5 of 5 |
+
+The miss was a fault in the test. The answer to the Looker Studio question is in the docs twice, once as "6 hours" and once as "six hours", and only the first was held back. The report said the agent had the answer and the model saw it, which was true. The score stays as it was, and the question now holds back both.
+
+An earlier run stopped on an empty reply, before any report was made, and isn't counted.
+
 ## What it can't show
 
 - **It isn't an accuracy score.** 15 planted failures are far easier to tell apart than real ones. The measured results are in [`bench/results`](../../bench/results/README.md).
