@@ -21,7 +21,9 @@ from kfaas_gaps.connect import (
     fetch_langfuse,
     fetch_langsmith,
     langfuse_api,
+    langfuse_steps,
     langsmith_api,
+    langsmith_steps,
 )
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -161,6 +163,8 @@ def test_text_from_langfuse_is_read_as_json_only_when_it_is(text, value):
 def _langsmith(path, asked):
     if path == "/api/v2/sessions":
         return {"items": [{"id": "p1", "name": "my agent"}] if asked["name"] == "my agent" else []}
+    if asked.get("run_type") == "RETRIEVER":
+        return {"items": [{"id": "r", "outputs": {"documents": DOCS}}]}
     if asked.get("is_root"):
         if "cursor" in asked:
             return {"items": [{"id": "t3", "trace_id": "t3"}], "next_cursor": None}
@@ -292,6 +296,8 @@ def server():
             asked = body if body is not None else {k: v[0] for k, v in parse_qs(url.query).items()}
             if url.path == "/api/public/v3/scores":
                 data = {"data": [_score("t1", 0), _score("t2", 1)]}
+            elif url.path == "/api/public/v2/observations" and "traceId" not in asked:
+                data = {"data": [{"output": json.dumps(DOCS)}]}
             elif url.path == "/api/public/v2/observations":
                 data = {"data": _observations(asked["traceId"])}
             else:
@@ -424,3 +430,41 @@ def test_an_old_python_is_told_what_to_run():
     assert done.returncode == 1
     assert "this is 3.9" in done.stderr
     assert "uv run --no-project --python 3.12 python kfaas-gap sample" in done.stderr
+
+
+def test_the_command_needs_no_docs_folder(server, monkeypatch, capsys):
+    monkeypatch.setenv("LANGFUSE_BASE_URL", server)
+    monkeypatch.setenv("LANGSMITH_ENDPOINT", server)
+    for args in (
+        ["--from", "langfuse", "--wrong", "user_feedback<1"],
+        ["--from", "langsmith", "--project", "my agent", "--wrong", "good<1"],
+    ):
+        assert cli.main(["report", "--dry-run", *args]) == 0
+        said = capsys.readouterr().out
+        assert "uses the text in your traces: 1 document in 2 searches" in said
+        assert "1 question can be diagnosed, 0 can't" in said
+
+
+def test_steps_are_read_newest_first_up_to_a_limit():
+    def reply(path, asked):
+        if path == "/api/v2/sessions":
+            return _langsmith(path, asked)
+        n = int(asked.get("cursor") or 0)
+        rows = [{"output": f"{n}-{i}", "outputs": f"{n}-{i}"} for i in range(2)]
+        return {"data": rows, "meta": {"cursor": str(n + 1)}, "items": rows, "next_cursor": str(n + 1)}
+
+    fake = Fake(reply)
+    assert langsmith_steps(langsmith_api(transport=fake), "my agent", SINCE, 3) == (
+        ["0-0", "0-1", "1-0"],
+        True,
+    )
+    assert langfuse_steps(langfuse_api(transport=fake), SINCE, "retriev", 3) == (["0-0", "0-1", "1-0"], True)
+    assert len(fake.calls) == 5
+
+
+def test_langfuse_steps_are_found_by_name_when_none_has_the_type():
+    fake = Fake(lambda _, asked: {"data": [] if "type" in asked else [{"output": '["text"]'}]})
+    assert langfuse_steps(langfuse_api(transport=fake), SINCE, "find") == ([["text"]], False)
+    assert json.loads(fake.calls[1][2]["filter"])[0]["value"] == "find"
+    with pytest.raises(ConnectError, match="--docs"):
+        langfuse_steps(langfuse_api(transport=Fake(lambda *_: 404)), SINCE, "find")

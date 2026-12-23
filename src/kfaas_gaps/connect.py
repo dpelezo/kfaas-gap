@@ -42,6 +42,7 @@ Transport = Callable[[str, str, dict[str, str], bytes | None, float], tuple[int,
 SCORED_LATER = timedelta(days=90)  # a score can be given this long after the answer
 RETRIES = 4
 LONGEST_WAIT = 60.0
+MOST_STEPS = 2000  # retrieval steps read for their documents when there's no docs folder
 MOST_PAGES = 100  # of one list: 10,000 Langfuse scores, or 100,000 LangSmith answers
 _LOCAL = ("localhost", "127.0.0.1", "::1")
 
@@ -326,6 +327,52 @@ def _langfuse_old_trace(api: Api, trace_id: str) -> dict | None:
     return trace if trace.get("id") == trace_id else None
 
 
+def _newest(steps: Iterator[Any], most: int) -> tuple[list[Any], bool]:
+    """The first `most` steps, which are the newest, and whether there were more."""
+    out: list[Any] = []
+    for step in steps:
+        if len(out) == most:
+            return out, True
+        out.append(step)
+    return out, False
+
+
+def langfuse_steps(
+    api: Api, since: datetime, name_part: str, most: int = MOST_STEPS
+) -> tuple[list[Any], bool]:
+    """What the agent's retrieval steps returned, newest first. Steps are found by their type, and
+    by name only when no step has the type."""
+    until = datetime.now(UTC) + timedelta(minutes=5)
+
+    def page(cursor: str | None, **which: str) -> tuple[Any, Any]:
+        data = api.get(
+            "/api/public/v2/observations",
+            **which,
+            fields="core,basic,io",
+            fromStartTime=_time(since),
+            toStartTime=_time(until),
+            limit=100,
+            cursor=cursor,
+        )
+        return data.get("data"), (data.get("meta") or {}).get("cursor")
+
+    named = json.dumps([{"type": "string", "column": "name", "operator": "contains", "value": name_part}])
+    ways: list[dict[str, str]] = [{"type": "RETRIEVER"}, *([{"filter": named}] if name_part else [])]
+    steps: list[Any] = []
+    more = False
+    try:
+        for which in ways:
+            rows = _pages(lambda cursor, which=which: page(cursor, **which))
+            steps, more = _newest((_parsed(r.get("output")) for r in rows), most)
+            if steps:
+                break
+    except NotFoundError:
+        raise ConnectError(
+            "this Langfuse can't list retrieval steps (self-hosted needs v4). Add your docs with --docs"
+        ) from None
+    return steps, more
+
+
 def fetch_langfuse(
     api: Api, wrong: Wrong | None, failed: list[str] | None, since: datetime, limit: int
 ) -> Fetched:
@@ -359,10 +406,10 @@ def fetch_langfuse(
 # LangSmith
 
 
-def _runs(api: Api, body: dict[str, Any]) -> Iterator[dict]:
+def _runs(api: Api, body: dict[str, Any], size: int = 1000) -> Iterator[dict]:
     def page(cursor: str | None) -> tuple[Any, Any]:
         data = api.post(
-            "/api/v2/runs/query", {**body, "page_size": 1000, **({"cursor": cursor} if cursor else {})}
+            "/api/v2/runs/query", {**body, "page_size": size, **({"cursor": cursor} if cursor else {})}
         )
         return data.get("items"), data.get("next_cursor")
 
@@ -393,6 +440,20 @@ def _feedback_holds(wrong: Wrong, stats: Any) -> bool:
     if isinstance(wrong.value, str):
         return isinstance(labels, dict) and bool(labels.get(wrong.value))
     return wrong.holds(row.get("avg"))
+
+
+def langsmith_steps(
+    api: Api, project: str, since: datetime, most: int = MOST_STEPS
+) -> tuple[list[Any], bool]:
+    """What the agent's retrieval steps returned, newest first."""
+    body = {
+        "project_ids": [_project(api, project)],
+        "min_start_time": _time(since),
+        "run_type": "RETRIEVER",
+        "selects": ["ID", "OUTPUTS"],
+    }
+    # few to a page: each holds whole documents
+    return _newest((r.get("outputs") for r in _runs(api, body, 100)), most)
 
 
 def _count(n: int, thing: str) -> str:
