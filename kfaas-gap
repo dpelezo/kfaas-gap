@@ -5,7 +5,10 @@ import os
 import sys
 
 if sys.version_info < (3, 11):  # noqa: UP036 - said before the imports below fail on old syntax
-    sys.exit("kfaas-gap needs Python 3.11 or later")
+    sys.exit(
+        "kfaas-gap needs Python 3.11 or later, and this is %d.%d. With uv (https://docs.astral.sh/uv/), run:\n"
+        "  uv run --no-project --python 3.12 python kfaas-gap sample" % sys.version_info[:2]
+    )
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src"))
 
 from kfaas_gaps.cli import main  # noqa: E402

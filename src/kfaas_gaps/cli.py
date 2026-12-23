@@ -104,7 +104,7 @@ def _fetch(args: argparse.Namespace, failed: list[str] | None) -> Fetched:
         _say(f'Reading project "{project}" from {api.host}.')
         got = fetch_langsmith(api, project, wrong, failed, since, args.limit)
     if not got.matched:
-        raise SystemExit(f'no answer in the last {args.days} days matches "{args.wrong}"')
+        raise SystemExit(f'no answer in the last {args.days} days matches "{args.wrong}". {got.note}')
     if got.matched > args.limit:
         which = "newest" if wrong else "first"
         found = f"More than {args.limit}" if got.more else got.matched

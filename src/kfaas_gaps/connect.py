@@ -26,6 +26,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -208,6 +209,7 @@ class Fetched:
     missing: list[dict[str, str]]  # questions whose trace couldn't be read, as the report lists them
     matched: int  # answers marked wrong, before the limit
     more: bool = False  # reading stopped at the limit, so there are more than `matched`
+    note: str = ""  # when no answer matched: what was there instead
 
 
 def _time(when: datetime) -> str:
@@ -254,7 +256,9 @@ def _parsed(value: Any) -> Any:
     return value
 
 
-def _langfuse_wrong(api: Api, wrong: Wrong, since: datetime) -> list[str]:
+def _langfuse_wrong(api: Api, wrong: Wrong, since: datetime) -> tuple[list[str], int]:
+    """The traces a score marks wrong, newest first, and how many scores have that name."""
+
     def page(cursor: str | None) -> tuple[Any, Any]:
         data = api.get(
             "/api/public/v3/scores",
@@ -266,13 +270,14 @@ def _langfuse_wrong(api: Api, wrong: Wrong, since: datetime) -> list[str]:
         )
         return data.get("data"), (data.get("meta") or {}).get("cursor")
 
-    found = []
+    found, named = [], 0
     try:
         for score in _pages(page):
             subject = score.get("subject")
             # the name is checked again: a comma in it is a list to the API
             if not isinstance(subject, dict) or score.get("name") != wrong.name:
                 continue
+            named += 1
             trace_id = {"trace": subject.get("id"), "observation": subject.get("traceId")}.get(
                 str(subject.get("kind"))
             )
@@ -283,7 +288,7 @@ def _langfuse_wrong(api: Api, wrong: Wrong, since: datetime) -> list[str]:
             "this Langfuse can't list scores this way (self-hosted needs v3.179 or later). "
             "Use --failed with a list of trace IDs"
         ) from None
-    return [trace_id for _, trace_id in sorted(found, key=lambda f: f[0], reverse=True)]
+    return [trace_id for _, trace_id in sorted(found, key=lambda f: f[0], reverse=True)], named
 
 
 def _langfuse_trace(api: Api, trace_id: str, since: datetime, until: datetime) -> dict | None:
@@ -324,9 +329,16 @@ def _langfuse_old_trace(api: Api, trace_id: str) -> dict | None:
 def fetch_langfuse(
     api: Api, wrong: Wrong | None, failed: list[str] | None, since: datetime, limit: int
 ) -> Fetched:
-    marked = _langfuse_wrong(api, wrong, since) if wrong else failed or []
+    marked, note = list(failed or []), ""
+    if wrong:
+        marked, named = _langfuse_wrong(api, wrong, since)
+        note = (
+            f"{_count(named, 'score')} named {json.dumps(wrong.name)}, and none is wrong by that rule."
+            if named
+            else f"No score is named {json.dumps(wrong.name)}. Names have to match exactly."
+        )
     until = datetime.now(UTC) + timedelta(minutes=5)
-    out = Fetched([], [], len(set(marked)))
+    out = Fetched([], [], len(set(marked)), note=note)
     old = False
     for trace_id in _choose(marked, limit):
         trace = None
@@ -383,21 +395,48 @@ def _feedback_holds(wrong: Wrong, stats: Any) -> bool:
     return wrong.holds(row.get("avg"))
 
 
+def _count(n: int, thing: str) -> str:
+    return f"{n} {thing}" if n == 1 else f"{n} {thing}s"
+
+
+def _why_none(name: str, answers: int, names: Counter) -> str:
+    """Why no answer matched, so the user knows what to change. Names come from the project, so
+    they're quoted, which also keeps control characters out of the terminal."""
+    if not answers:
+        return "The project has no answers in that time. Try more --days, or check the project's name."
+    if not names:
+        return (
+            f"It has {_count(answers, 'answer')}, and none has feedback. Add some in LangSmith, or use "
+            "--failed with a file of trace IDs."
+        )
+    if names[name]:
+        have = f"{names[name]} of {_count(answers, 'answer')} have {json.dumps(name)}"
+        return f"{have}, and none is wrong by that rule."
+    seen = ", ".join(f"{json.dumps(n)} ({k})" for n, k in names.most_common(10))
+    return f"It has {_count(answers, 'answer')}, and none has {json.dumps(name)}. Feedback found: {seen}."
+
+
 def fetch_langsmith(
     api: Api, project: str, wrong: Wrong | None, failed: list[str] | None, since: datetime, limit: int
 ) -> Fetched:
     where: dict[str, Any] = {"project_ids": [_project(api, project)], "min_start_time": _time(since)}
     marked = list(failed or [])
+    answers, names = 0, Counter()
     if wrong:
         roots = _runs(api, {**where, "is_root": True, "selects": ["ID", "TRACE_ID", "FEEDBACK_STATS"]})
         # newest first, so reading stops once there are more than enough
         for run in roots:
             trace_id = str(run.get("trace_id") or run.get("id"))
-            if _feedback_holds(wrong, run.get("feedback_stats")) and trace_id not in marked:
+            stats = run.get("feedback_stats")
+            answers += 1
+            names.update(list(stats) if isinstance(stats, dict) else ())
+            if _feedback_holds(wrong, stats) and trace_id not in marked:
                 marked.append(trace_id)
                 if len(marked) > limit:
                     break
     out = Fetched([], [], len(set(marked)), more=bool(wrong) and len(marked) > limit)
+    if wrong and not marked:
+        out.note = _why_none(wrong.name, answers, names)
     selects = ["ID", "TRACE_ID", "PARENT_RUN_IDS", "RUN_TYPE", "START_TIME", "INPUTS", "OUTPUTS"]
     for trace_id in _choose(marked, limit):
         runs = [

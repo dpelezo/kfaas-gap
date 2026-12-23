@@ -1,5 +1,9 @@
 import base64
 import json
+import pathlib
+import re
+import subprocess
+import sys
 import threading
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -20,6 +24,7 @@ from kfaas_gaps.connect import (
     langsmith_api,
 )
 
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 SINCE = datetime(2026, 12, 1, tzinfo=UTC)
 SECRET = "sk-lf-test-not-a-real-key"
 DOCS = [{"page_content": "x", "metadata": {"source": "a.md"}}]
@@ -374,3 +379,48 @@ def test_a_list_without_an_end_is_refused_and_not_cut():
     with pytest.raises(ConnectError, match="fewer --days"):
         fetch_langfuse(langfuse_api(transport=fake), Wrong.parse("f<1"), None, SINCE, 5)
     assert len(fake.calls) == MOST_PAGES
+
+
+@pytest.mark.parametrize(
+    ("stats", "said"),
+    [
+        ([], "no answers in that time"),
+        ([None, {}], "It has 2 answers, and none has feedback"),
+        (
+            [{"thumbs\x1b[2J": {"n": 1, "avg": 0}}, {}],
+            r'none has "good"\. Feedback found: "thumbs\\u001b\[2J" \(1\)',
+        ),
+        ([{"good": {"n": 1, "avg": 1}}, {}], r'1 of 2 answers have "good", and none is wrong'),
+    ],
+)
+def test_when_nothing_matches_langsmith_says_what_was_there(stats, said):
+    def reply(path, asked):
+        if path == "/api/v2/sessions":
+            return _langsmith(path, asked)
+        return {"items": [{"id": f"t{i}", "feedback_stats": s} for i, s in enumerate(stats)]}
+
+    api = langsmith_api(transport=Fake(reply))
+    got = fetch_langsmith(api, "my agent", Wrong.parse("good<1"), None, SINCE, 5)
+    assert got.matched == 0
+    assert re.search(said, got.note)
+    assert "\x1b" not in got.note
+
+
+@pytest.mark.parametrize(
+    ("rows", "said"), [([], 'No score is named "f"'), ([_score("t", 1, name="f")], "1 score named")]
+)
+def test_when_nothing_matches_langfuse_says_what_was_there(rows, said):
+    got = fetch_langfuse(
+        langfuse_api(transport=Fake(lambda *_: {"data": rows})), Wrong.parse("f<1"), None, SINCE, 5
+    )
+    assert got.matched == 0
+    assert said in got.note
+
+
+def test_an_old_python_is_told_what_to_run():
+    code = (ROOT / "kfaas-gap").read_text().split("sys.path.insert")[0]
+    old = code.replace("import sys", "import sys\nsys.version_info = (3, 9, 6)", 1)
+    done = subprocess.run([sys.executable, "-c", old], capture_output=True, text=True)
+    assert done.returncode == 1
+    assert "this is 3.9" in done.stderr
+    assert "uv run --no-project --python 3.12 python kfaas-gap sample" in done.stderr

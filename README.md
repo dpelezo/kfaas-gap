@@ -60,7 +60,11 @@ git clone https://github.com/dpelezo/kfaas-gap && cd kfaas-gap
 python3 kfaas-gap sample          # saves kfaas-gap-report/index.html
 ```
 
+If your Python is older, [uv](https://docs.astral.sh/uv/) can fetch a newer one just for this. Put `uv run --no-project --python 3.12 python` in place of `python3` in every command here.
+
 ## Use it on your own agent
+
+This is for agents that answer from documents. An agent that only calls tools or looks up orders has no search to check.
 
 You need three things:
 - **Traces:** your Langfuse or LangSmith project, or an export from it. Either has to include the retrieval steps.
