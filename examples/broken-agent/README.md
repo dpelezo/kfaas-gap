@@ -36,6 +36,7 @@ uv run --no-project --python 3.12 python examples/broken-agent/agent.py check
 
 - **It isn't an accuracy score.** 15 planted failures are far easier to tell apart than real ones. The measured results are in [`bench/results`](../../bench/results/README.md).
 - **The agent's search is plain keyword search,** like the report's. It's separate code, but both match words.
+- **One run counts.** `run` won't write over an earlier one, and a run that stops early can't pass.
 - Whether the agent's answers are wrong isn't checked. A good model often says it doesn't know, which is still a question your docs should have answered.
 
 The docs are Plausible's, under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). They aren't copied here. Plausible isn't involved in this project.

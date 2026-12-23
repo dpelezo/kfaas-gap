@@ -164,6 +164,8 @@ def run(folder: str, out: pathlib.Path) -> None:
     for name in ("LANGSMITH_API_KEY", "OPENROUTER_API_KEY"):
         if not os.environ.get(name):
             sys.exit(f"set {name}")
+    if (out / "expected.json").exists():
+        sys.exit(f"{out} already holds a run. Keep it, miss or not, and give this one another --out")
     search = Search(folder)
     if found := problems(search):
         sys.exit("nothing was run:\n  " + "\n  ".join(found))
@@ -203,32 +205,45 @@ def run(folder: str, out: pathlib.Path) -> None:
     # what's broken is set here and read above, so it never shows in a trace
     ids: list[str] = []
     hide, drop = "", False
+    planted = [("retrieval", question, fact, False) for question, _, fact in MISSED]
+    planted += [("model", question, "", True) for question, _ in DROPPED]
+    planted += [("missing_knowledge", question, "", False) for question, _ in MISSING]
+    # every planned question is on file before the first call, so a run that stops can't drop one
+    asked: list[dict] = [{"id": None, "question": q, "cause": c, "answer": None} for c, q, _, _ in planted]
+    save(out, asked, complete=False)
     for _, healthy, _ in MISSED:
         agent(healthy)
-    healthy_ids, expected = len(ids), []
-    broken = [("retrieval", question, fact, False) for question, _, fact in MISSED]
-    broken += [("model", question, "", True) for question, _ in DROPPED]
-    broken += [("missing_knowledge", question, "", False) for question, _ in MISSING]
-    for cause, question, hide, drop in broken:  # noqa: B007 - read by the agent's steps
-        answer = agent(question)["answer"]
-        expected.append({"id": ids[-1], "question": question, "cause": cause, "answer": answer})
-        print(f"{cause:18} {question}\n{'':18} {' '.join(answer.split())[:90]}")
+    for row, (cause, question, hide, drop) in zip(asked, planted, strict=True):  # noqa: B007 - read above
+        row["answer"] = agent(question)["answer"]
+        row["id"] = ids[-1]
+        save(out, asked, complete=False)
+        print(f"{cause:18} {question}\n{'':18} {' '.join(row['answer'].split())[:90]}")
     client.flush()
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "expected.json").write_text(
-        json.dumps(expected, indent=1, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
-    (out / "wrong.txt").write_text("".join(e["id"] + "\n" for e in expected), encoding="utf-8")
-    print(f"\n{healthy_ids} healthy and {len(expected)} broken answers in LangSmith project {PROJECT}.")
+    save(out, asked, complete=True)
+    print(f"\n{len(MISSED)} healthy and {len(asked)} broken answers in LangSmith project {PROJECT}.")
     print(f"The agent's model calls cost ${cost:.4f}.")
     print(f"The broken ones' trace IDs are in {out / 'wrong.txt'}.")
+
+
+def save(out: pathlib.Path, asked: list[dict], complete: bool) -> None:
+    """The answer key and the list for the report, each whole or not at all."""
+    out.mkdir(parents=True, exist_ok=True)
+    key = {"project": PROJECT, "complete": complete, "questions": asked}
+    files = {
+        "wrong.txt": "".join(a["id"] + "\n" for a in asked if a["id"]),
+        "expected.json": json.dumps(key, indent=1, ensure_ascii=False) + "\n",
+    }
+    for name, text in files.items():
+        (out / (name + ".tmp")).write_text(text, encoding="utf-8")
+        os.replace(out / (name + ".tmp"), out / name)
 
 
 def check(report_path: str, out: pathlib.Path) -> bool:
     """Whether the report named the planted causes. The mark is PASS of each five."""
     report = json.loads(pathlib.Path(report_path).read_text(encoding="utf-8"))
     said = {r["id"]: r for r in report["questions"]}
-    expected = json.loads((out / "expected.json").read_text(encoding="utf-8"))
+    key = json.loads((out / "expected.json").read_text(encoding="utf-8"))
+    expected = key["questions"]
     right: Counter = Counter()
     for e in expected:
         row = said.get(e["id"])
@@ -243,6 +258,9 @@ def check(report_path: str, out: pathlib.Path) -> bool:
         print(f"{cause:18} {right[cause]} of {total}")
     never = sum(e["cause"] == "model" and said.get(e["id"], {}).get("model_saw_it") == "no" for e in expected)
     print(f"{'never saw it':18} {never} of {len(DROPPED)}")
+    if not key["complete"]:
+        print("\nINCOMPLETE: the run stopped early, so it can't pass.")
+        return False
     passed = never >= PASS and all(right[c] >= PASS for c in {e["cause"] for e in expected})
     print(f"\n{'PASS' if passed else 'MISS'}: the mark is {PASS} of 5 on every line.")
     return passed

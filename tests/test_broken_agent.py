@@ -1,6 +1,8 @@
 import importlib.util
 import json
 import pathlib
+import sys
+import types
 
 import pytest
 
@@ -62,7 +64,7 @@ def test_the_check_keeps_to_the_mark(tmp_path, capsys, wrong, never, passed):
     for n, c in enumerate(causes):
         saw = ("no" if n - 5 < never else "yes") if c == "model" else None
         rows.append({"id": str(n), "cause": "model" if n < wrong else c, "model_saw_it": saw})
-    (tmp_path / "expected.json").write_text(json.dumps(expected))
+    agent.save(tmp_path, expected, complete=True)
     # a question the report left out counts as wrong, not as skipped
     (tmp_path / "report.json").write_text(json.dumps({"questions": rows[:-1]}))
     args = ["check", "--report", str(tmp_path / "report.json"), "--out", str(tmp_path)]
@@ -71,3 +73,95 @@ def test_the_check_keeps_to_the_mark(tmp_path, capsys, wrong, never, passed):
     assert "reported not diagnosed" in said
     assert "missing_knowledge  4 of 5" in said
     assert ("PASS" if passed else "MISS") in said
+    agent.save(tmp_path, expected, complete=False)
+    assert agent.main(args) == 1
+    assert "INCOMPLETE" in capsys.readouterr().out
+
+
+@pytest.fixture
+def langsmith(monkeypatch):
+    """A stand-in for the LangSmith SDK that keeps each step's name and what it was given."""
+    steps = []
+
+    def traceable(run_type="chain", name="", client=None):
+        def wrap(step):
+            def plain(*args, **kwargs):
+                if name == "support_agent":
+                    steps.append({"id": f"t{sum('id' in s for s in steps)}"})
+                row = {"name": name, "type": run_type, "in": [args, kwargs]}
+                steps.append(row)
+                row["out"] = step(*args, **kwargs)
+                return row["out"]
+
+            return plain
+
+        return wrap
+
+    fake = types.ModuleType("langsmith")
+    fake.traceable = traceable  # type: ignore[attr-defined]
+    fake.Client = lambda: types.SimpleNamespace(flush=lambda: None)  # type: ignore[attr-defined]
+    fake.get_current_run_tree = lambda: types.SimpleNamespace(  # type: ignore[attr-defined]
+        trace_id=[s["id"] for s in steps if "id" in s][-1]
+    )
+    monkeypatch.setitem(sys.modules, "langsmith", fake)
+    for name in ("LANGSMITH_API_KEY", "OPENROUTER_API_KEY", "LANGSMITH_TRACING", "LANGSMITH_PROJECT"):
+        monkeypatch.setenv(name, "test")
+    return steps
+
+
+def test_a_run_breaks_each_question_as_planned_and_keeps_that_out_of_the_traces(
+    docs, tmp_path, monkeypatch, langsmith
+):
+    monkeypatch.setattr(agent, "ask_model", lambda messages: ("No idea.", 0.001))
+    out = tmp_path / "out"
+    assert agent.main(["run", "--docs", str(docs), "--out", str(out)]) == 0
+    key = json.loads((out / "expected.json").read_text())
+    assert key["complete"] is True
+    assert [q["id"] for q in key["questions"]] == [f"t{n}" for n in range(5, 20)]
+    assert (out / "wrong.txt").read_text().split() == [f"t{n}" for n in range(5, 20)]
+    found = [json.dumps(s["out"]) for s in langsmith if s.get("name") == "search_docs"]
+    given = [json.dumps(s["in"]) for s in langsmith if s.get("name") == "respond"]
+    for n, (_, _, fact) in enumerate(agent.MISSED):
+        assert fact in found[n]  # the healthy question
+        assert fact not in found[5 + n]
+    for n, (_, fact) in enumerate(agent.DROPPED):
+        assert fact in found[10 + n]
+        assert fact not in given[10 + n]
+    assert not any("hide" in json.dumps(s, default=str) for s in langsmith)
+    with pytest.raises(SystemExit, match="already holds a run"):
+        agent.main(["run", "--docs", str(docs), "--out", str(out)])
+
+
+def test_a_run_that_stops_keeps_every_question_and_cant_pass(docs, tmp_path, monkeypatch, langsmith):
+    def fails(messages, calls=[]):  # noqa: B006
+        calls.append(1)
+        if len(calls) == 8:
+            raise TimeoutError
+        return "No idea.", 0.001
+
+    monkeypatch.setattr(agent, "ask_model", fails)
+    with pytest.raises(TimeoutError):
+        agent.main(["run", "--docs", str(docs), "--out", str(tmp_path / "out")])
+    key = json.loads((tmp_path / "out" / "expected.json").read_text())
+    assert key["complete"] is False
+    assert [bool(q["id"]) for q in key["questions"]] == [True, True] + [False] * 13
+
+
+def test_the_model_is_asked_with_the_key_in_the_header_only(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-not-a-real-key")
+    seen = []
+
+    class Reply:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+        def read(self, *_):
+            return json.dumps({"choices": [{"message": {"content": "hi"}}], "usage": {"cost": 0.5}}).encode()
+
+    monkeypatch.setattr(agent.urllib.request, "urlopen", lambda r, timeout: seen.append(r) or Reply())
+    assert agent.ask_model([{"role": "user", "content": "q"}]) == ("hi", 0.5)
+    assert seen[0].get_header("Authorization") == "Bearer sk-test-not-a-real-key"
+    assert b"sk-test" not in seen[0].data
