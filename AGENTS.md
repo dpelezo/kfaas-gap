@@ -39,8 +39,9 @@ The data tools in `tools/` and `bench/` are run by one trusted operator, on thei
 
 ## Project facts
 
-- Python 3.11+, managed with uv. Runtime dependency: numpy. Optional extras: `vectors` is fastembed (local embeddings on CPU), and `mcp` is the MCP library, which only `src/kfaas_gaps/mcp_server.py` may import. Install both with `uv sync --all-extras`.
+- Python 3.11+, managed with uv. No runtime dependency: the command and the MCP server's logic use the standard library only. Optional extras: `vectors` is fastembed and numpy (local embeddings on CPU; numpy is in the dev group too, for `bench/`), and `mcp` is the MCP library, which only `src/kfaas_gaps/mcp_server.py` may import. Install both with `uv sync --all-extras`.
 - The MCP server's standard output is its connection: nothing it calls may print. No tool takes a file path or an address, because an assistant can be steered by text in a trace.
+- A tag `vX.Y.Z` releases (`.github/workflows/release.yml`): TestPyPI, a check of the installed package, then PyPI once the owner approves. `tools/package_smoke.py` is that check, and CI runs it too. PYPI.md is the PyPI page: its links are absolute.
 - `src/kfaas_gaps/native/minhash.c` is compiled with `gcc -O3 -march=native -o minhash src/kfaas_gaps/native/minhash.c`.
 - Dense vectors are built in CI by `.github/workflows/vectors.yml` (on demand, free: a local model, no API), because the model downloads from HuggingFace. Vectors stay in CI as artifacts (90 days); anything that needs them (vector retrieval, T3) runs in CI too. Local work uses the keyword index.
 - Scorer scripts run from the repo root as modules, for example `uv run python -m bench.scorer.score_t6 ANSWER_KEY_DIR PAIRS_FILE`.

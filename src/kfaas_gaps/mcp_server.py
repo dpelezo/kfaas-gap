@@ -15,7 +15,6 @@ from __future__ import annotations
 import os
 import threading
 from collections.abc import Callable
-from importlib.metadata import PackageNotFoundError, version
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -23,6 +22,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 from kfaas_gaps.assistant import GapError, Session, one_line, plainly
+from kfaas_gaps.cli import installed_version
 from kfaas_gaps.connect import ConnectError
 from kfaas_gaps.report import OUT
 
@@ -69,11 +69,9 @@ def make_server(docs: str | None = None, session: Session | None = None) -> MCPS
             except OSError as err:
                 raise ToolError(f"can't read or write {err.filename}: {err.strerror}") from None
 
-    try:
-        number = version("kfaas-gap")
-    except PackageNotFoundError:
-        number = "0"
-    server = MCPServer("kfaas-gap", instructions=INSTRUCTIONS, version=number, log_level="WARNING")
+    server = MCPServer(
+        "kfaas-gap", instructions=INSTRUCTIONS, version=installed_version(), log_level="WARNING"
+    )
 
     @server.tool(
         title="Find wrong answers",

@@ -35,3 +35,11 @@ jobs:
         run: uv run pyright
       - name: Tests (includes the answer-key boundary test)
         run: uv run pytest -q
+      - name: The package works installed
+        run: |
+          uv build --wheel
+          uv export --quiet --frozen --no-dev --extra mcp --no-emit-project -o "$RUNNER_TEMP/locked.txt"
+          uv venv --python 3.11 "$RUNNER_TEMP/env"
+          uv pip install --python "$RUNNER_TEMP/env/bin/python" --require-hashes -r "$RUNNER_TEMP/locked.txt"
+          uv pip install --python "$RUNNER_TEMP/env/bin/python" --no-deps dist/*.whl
+          uv run python tools/package_smoke.py "$RUNNER_TEMP/env/bin" "$(uv version --short)" dist/*.whl

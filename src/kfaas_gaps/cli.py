@@ -19,6 +19,7 @@ import argparse
 import json
 import os
 import sys
+from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -215,6 +216,13 @@ def report(args: argparse.Namespace) -> int:
     return _finish(made, args.out)
 
 
+def installed_version() -> str:
+    try:
+        return version("kfaas-gap")
+    except PackageNotFoundError:
+        return "(a clone)"
+
+
 def mcp(args: argparse.Namespace) -> int:
     try:
         from kfaas_gaps.mcp_server import serve  # the only part that needs a library
@@ -230,6 +238,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="kfaas-gap", description="Find out why your AI agent gets questions wrong."
     )
+    parser.add_argument("--version", action="version", version=f"kfaas-gap {installed_version()}")
     commands = parser.add_subparsers(dest="command", required=True)
     s = commands.add_parser("sample", help="make a sample report: no key, no network, free")
     s.add_argument("--out", default=OUT, metavar="FOLDER", help=OUT_HELP)

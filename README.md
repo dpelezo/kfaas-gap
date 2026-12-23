@@ -60,6 +60,8 @@ git clone https://github.com/dpelezo/kfaas-gap && cd kfaas-gap
 python3 kfaas-gap sample          # saves kfaas-gap-report/index.html
 ```
 
+Or, with [uv](https://docs.astral.sh/uv/) and no clone: `uvx kfaas-gap sample`. Every command here works that way too.
+
 If your Python is older, [uv](https://docs.astral.sh/uv/) can fetch a newer one just for this. Put `uv run --no-project --python 3.12 python` in place of `python3` in every command here.
 
 ## MCP
@@ -67,7 +69,7 @@ If your Python is older, [uv](https://docs.astral.sh/uv/) can fetch a newer one 
 Let your coding assistant do it. It runs on your computer, needs no model key, and your assistant does the reading. With [uv](https://docs.astral.sh/uv/) installed, in the terminal where `LANGSMITH_API_KEY` (or `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`) is set:
 
 ```bash
-claude mcp add kfaas-gap -- uvx --from "kfaas-gap[mcp] @ git+https://github.com/dpelezo/kfaas-gap" kfaas-gap mcp
+claude mcp add kfaas-gap -- uvx "kfaas-gap[mcp]" mcp
 ```
 
 Then start `claude` in that terminal and ask: *"Why is my agent getting answers wrong? Use kfaas-gap on the LangSmith project my-agent."* To try it with no key, ask it to use the sample.
@@ -79,7 +81,7 @@ For Cursor, put this in `~/.cursor/mcp.json`:
   "mcpServers": {
     "kfaas-gap": {
       "command": "uvx",
-      "args": ["--from", "kfaas-gap[mcp] @ git+https://github.com/dpelezo/kfaas-gap", "kfaas-gap", "mcp"],
+      "args": ["kfaas-gap[mcp]", "mcp"],
       "env": { "LANGSMITH_API_KEY": "${env:LANGSMITH_API_KEY}" }
     }
   }
