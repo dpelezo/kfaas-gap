@@ -18,6 +18,7 @@ import json
 import os
 import sys
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from urllib.parse import urlsplit
 
 from kfaas_gaps.connect import (
@@ -101,6 +102,26 @@ def _keep(report: Report, out: str) -> None:
     write(report, out)
 
 
+def spent(usage: dict[str, Any]) -> str:
+    """What the run cost, saying so when a price is missing or a timed-out call may add to it."""
+    replies, unpriced = usage["calls"], usage.get("unpriced_calls", 0)
+    of = f"{replies} model {'reply' if replies == 1 else 'replies'}"
+    if unpriced >= replies:
+        tokens = usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)
+        said = f"{tokens:,} tokens for {of} (the provider gave no price)"
+    elif unpriced:
+        said = (
+            f"${usage.get('cost_usd', 0):.4f} for {replies - unpriced} of {of} (the rest came with no price)"
+        )
+    else:
+        said = f"${usage.get('cost_usd', 0):.4f} for {of}"
+    dollars, tokens = usage.get("unconfirmed_cost_usd"), usage.get("unconfirmed_tokens")
+    if dollars or tokens:
+        more = f"${dollars:.4f}" if dollars else f"{tokens:,} tokens"
+        said += f", and up to about {more} more for calls that timed out and may have been billed"
+    return said
+
+
 def _finish(report: Report, out: str) -> int:
     page = write(report, out)
     for cause, n in report.counts().items():
@@ -112,12 +133,8 @@ def _finish(report: Report, out: str) -> int:
                     _say(f"    {name[0].lower()}{name[1:]}: {some}")
     if report.questions() < len(report.rows):
         _say(f"Different questions: {report.questions()} (some were asked more than once).")
-    calls = report.usage.get("calls")
-    if calls:
-        tokens = report.usage.get("prompt_tokens", 0) + report.usage.get("completion_tokens", 0)
-        cost = report.usage.get("cost_usd")
-        spent = f"${cost:.4f}" if cost else f"{tokens:,} tokens (the provider gave no price)"
-        _say(f"Cost: {spent}, {count(calls, 'model call')}.")
+    if report.usage.get("calls"):
+        _say(f"Cost: {spent(report.usage)}.")
     if report.stopped:
         _say(f"Incomplete: {report.stopped}.")
     _say(f"Report: {os.path.abspath(page)}")

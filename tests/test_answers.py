@@ -4,7 +4,15 @@ import pytest
 from tests.test_detector import FakeChat
 
 from kfaas_gaps import cli
-from kfaas_gaps.answers import LONGEST_ANSWER, answer_of, given_to_model, reached, same_question, short, words
+from kfaas_gaps.answers import (
+    LONGEST_ANSWER,
+    Given,
+    answer_of,
+    reached,
+    same_question,
+    short,
+    words,
+)
 from kfaas_gaps.report import diagnose_all, prepare, prepare_from_traces, render
 
 FACT = "LangChain was created by Harrison Chase and first released in October 2022 as an open source project."
@@ -53,26 +61,46 @@ def test_it_tells_whether_the_model_saw_what_search_found(context, saw):
 def test_it_doesnt_guess_when_the_trace_doesnt_hold_the_models_input():
     records = [r for r in _agent("t", "x") if r["run_type"] != "llm"]
     assert _report(records)[0].rows[0]["model_saw_it"] == "unknown"
-    assert reached(["Yes."], "yes it is") == "unknown"
-    assert reached([], "words") == "unknown"
+    assert reached(["Yes."], Given(["yes it is"])) == "unknown"
+    assert reached([], Given(["words"])) == "unknown"
 
 
 def test_the_other_causes_say_nothing_about_the_model():
     assert _report(_agent("t", "x"), needed=("nowhere",))[0].rows[0]["model_saw_it"] is None
 
 
-def test_with_a_docs_folder_the_searchs_own_text_is_looked_for():
+def test_with_a_docs_folder_only_the_page_with_the_answer_counts():
     from kfaas_gaps.docs_folder import Page
 
-    pages = [
-        Page("a.md", "A", ("alpha topic " + FACT + " and much more on the page that search did not return",))
-    ]
-    docs = [{"page_content": FACT, "metadata": {"source": "a.md"}}]
-    for context, saw in ((FACT, "yes"), ("nothing", "no")):
+    other = "Another page about billing and plans that search returned as well this time."
+    pages = [Page("a.md", "A", (FACT,)), Page("b.md", "B", (other,))]
+    docs = [{"metadata": {"source": "a.md"}}, {"metadata": {"source": "b.md"}}]
+    for context, saw in ((FACT, "yes"), (other, "no"), (FACT[:60], "partly")):
         records = _agent("t", context)
         records[2] |= {"run_type": "retriever", "outputs": {"documents": docs}}
         report = diagnose_all(prepare(records, pages, None), FakeChat(needed=["a.md"]))
         assert report.rows[0]["model_saw_it"] == saw
+
+
+def test_only_the_step_that_wrote_the_answer_counts():
+    # a step that summarises sees the text, and the one that answers doesn't
+    records = _agent("t", "Summary: LangChain is popular.")
+    summary = _run("t", "summarise", "llm", "agent", inputs={"m": FACT}, outputs={"text": "It is popular."})
+    records[3]["outputs"] = {"generations": [[{"text": "Sam Altman created it."}]]}
+    assert _report([*records, summary])[0].rows[0]["model_saw_it"] == "no"  # by its output
+    records[3]["outputs"] = None
+    for run, when in ((summary, "1"), (records[1], "0"), (records[3], "2")):
+        run["start_time"] = when
+    assert _report([*records, summary])[0].rows[0]["model_saw_it"] == "no"  # by its time
+
+
+def test_words_from_two_inputs_never_read_as_one_passage():
+    given = Given(["LangChain was created", "by Harrison Chase"])
+    assert reached(["LangChain was created by Harrison Chase"], given) == "no"
+    assert (
+        reached(["one two three four five six seven eight nine"], Given(["one two three four five six"]))
+        == "partly"
+    )
 
 
 def test_langfuse_model_steps_are_read_too():
@@ -107,6 +135,27 @@ def test_the_same_question_with_other_documents_is_diagnosed_again():
     assert [r["cause"] for r in report.rows] == ["model", "retrieval"]
 
 
+def test_the_same_documents_in_another_order_are_one_and_other_passages_arent():
+    docs = [{"text": "alpha one two", "id": "a"}, {"text": "beta one two", "id": "b"}]
+    page_again = [{"text": "alpha three four", "id": "a"}, docs[1]]
+    records = []
+    for trace, found in (("t1", docs), ("t2", docs[::-1]), ("t3", page_again)):
+        records += _agent(trace, "x", fact=found)
+    report, _, _ = _report(records, needed=["b"])
+    assert [r["same_as"] for r in report.rows] == ["t1", "t1", "t3"]
+    assert render(report).count("<article>") == 2
+
+
+def test_the_cost_says_whats_missing():
+    usage = {"calls": 5, "cost_usd": 0.0, "unpriced_calls": 0}
+    assert cli.spent(usage) == "$0.0000 for 5 model replies"  # free isn't the same as no price
+    usage |= {"cost_usd": 0.02, "unpriced_calls": 2, "unconfirmed_cost_usd": 0.01}
+    assert cli.spent(usage) == (
+        "$0.0200 for 3 of 5 model replies (the rest came with no price), and up to about $0.0100 more for "
+        "calls that timed out and may have been billed"
+    )
+
+
 def test_the_page_groups_what_the_model_saw_and_escapes_the_answer():
     records = [*_agent("t1", "nothing", "one?", "<script>x</script>"), *_agent("t2", FACT, "two?")]
     page = render(_report(records)[0])
@@ -137,10 +186,10 @@ def test_the_command_prints_the_cost_and_the_split(tmp_path, monkeypatch, capsys
     said = capsys.readouterr().out
     assert "the model saw it and didn't use it: 2" in said
     assert "Different questions: 1 (some" in said
-    assert "Cost: $0.0123, 2 model calls." in said
-    usage["cost_usd"] = 0.0
+    assert "Cost: $0.0123 for 2 model replies." in said
+    usage["unpriced_calls"] = 2
     cli.main([*args, "--out", str(tmp_path / "o")])
-    assert "Cost: 1,050 tokens (the provider gave no price), 2 model calls." in capsys.readouterr().out
+    assert "Cost: 1,050 tokens for 2 model replies (the provider gave no price)." in capsys.readouterr().out
 
 
 AI = {"lc": 1, "id": ["langchain", "schema", "AIMessage"], "kwargs": {"content": "hi"}}
@@ -163,6 +212,7 @@ AI = {"lc": 1, "id": ["langchain", "schema", "AIMessage"], "kwargs": {"content":
             "hi",
         ),
         ({"messages": [AI]}, "hi"),
+        ([{"role": "assistant", "content": [{"type": "output_text", "text": "hi"}]}], "hi"),
         ({"final": "hi", "steps": 3}, "hi"),
         ({"a": "x", "b": "y"}, ""),
         ({"messages": [{"role": "user", "content": "q"}]}, ""),

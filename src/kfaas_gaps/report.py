@@ -22,7 +22,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from kfaas_gaps.answers import answer_of, given_to_model, reached, same_question, short
+from kfaas_gaps.answers import Given, answer_of, given_for_answer, reached, same_question, short
 from kfaas_gaps.detector import BATCH, DEEP_K, REWRITE_K, REWRITES, Chat, Diagnosis, diagnose
 from kfaas_gaps.docs_folder import Page, match
 from kfaas_gaps.import_traces import (
@@ -35,7 +35,7 @@ from kfaas_gaps.import_traces import (
 )
 from kfaas_gaps.keyword_index import Hit, KeywordIndex, build
 from kfaas_gaps.llm import BudgetExceededError, BudgetUnenforceableError, LLMError
-from kfaas_gaps.trace_docs import Passages, documents_in, text_of
+from kfaas_gaps.trace_docs import Passages
 
 LANGFUSE_NAME = "retriev"  # a Langfuse step whose name contains this is a search, unless the user names one
 REPO = "https://github.com/dpelezo/kfaas-gap"
@@ -61,13 +61,13 @@ CAUSE_TEXT = {
 REACHED = {
     "no": (
         "The model never saw it",
-        "Search found the text, but it isn't in anything the model was given. Check the code that passes "
-        "search results to the model. If a step summarises them first, check what it leaves out.",
+        "Search found the text, but it isn't in what the model that wrote the answer was given. Check the "
+        "code that passes search results to it. If a step summarises them first, check what it leaves out.",
     ),
     "partly": (
         "The model saw only part of it",
-        "Some of the text search found is missing from what the model was given. Check for results being "
-        "cut short or dropped.",
+        "The model that wrote the answer was given some of this text and not the rest. Check whether the part "
+        "with the answer was cut short, dropped or never returned.",
     ),
     "unknown": (
         "Can't tell whether the model saw it",
@@ -136,12 +136,12 @@ class Question:
     retrieved: list[Page]
     parts: list[str]  # IDs of the parts the agent was given: whole pages, or passages from traces
     answer: str = ""  # what the agent said
-    given: str = ""  # the words its model was given
-    found: list[str] | None = None  # with a docs folder: the text search returned, if the trace has it
+    given: Given | None = None  # what the model that wrote it was given
 
     def key(self) -> tuple[str, tuple[str, ...]]:
-        """Two questions with one key get one diagnosis: the same words, and the same documents."""
-        return same_question(self.text), tuple(self.parts)
+        """Two questions with one key get one diagnosis: the same words, and the same documents in
+        any order."""
+        return same_question(self.text), tuple(sorted(set(self.parts)))
 
 
 @dataclass
@@ -298,9 +298,8 @@ def prepare(
         # several passages of one page are one page here
         found = list(dict.fromkeys(matched[d] for d in docs))
         answer, given = _said(group_of[t["id"]], source)
-        returned = _returned(group_of[t["id"]], source, retrieval_name)
         parts = [i for p in found for i in p.part_ids()]
-        questions.append(Question(t["id"], text, found, parts, answer, given, returned))
+        questions.append(Question(t["id"], text, found, parts, answer, given))
     return Plan(questions, left_out, prefix, pages)
 
 
@@ -312,24 +311,14 @@ class _Steps(Importer):
         return {"id": trace_id, "question": question, "steps": steps}
 
 
-def _said(group: list[dict], source: str) -> tuple[str, str]:
-    """What the agent answered in this trace, and the words its model was given."""
+def _said(group: list[dict], source: str) -> tuple[str, Given]:
+    """What the agent answered in this trace, and what the model that wrote it was given."""
     if source == "langfuse":
-        return answer_of(group[0].get("output")), given_to_model(group[0]["observations"])
-    root = next((r for r in group if not r.get("parent_run_id")), {})
-    return answer_of(root.get("outputs")), given_to_model(group)
-
-
-def _returned(group: list[dict], source: str, retrieval_name: str) -> list[str]:
-    """The text this trace's searches returned."""
-    steps = _Steps(DOC_KEYS, QUESTION_KEYS)
-    name = (retrieval_name or LANGFUSE_NAME).lower()
-    made = (
-        from_langfuse(group, steps, name)
-        if source == "langfuse"
-        else from_langsmith(group, steps, retrieval_name)
-    )
-    return [t for m in made for output in m["steps"] for d in documents_in(output) if (t := text_of(d))]
+        output, steps = group[0].get("output"), group[0]["observations"]
+    else:
+        output, steps = next((r for r in group if not r.get("parent_run_id")), {}).get("outputs"), group
+    answer = answer_of(output)
+    return answer, given_for_answer(steps, answer)
 
 
 def prepare_from_traces(
@@ -438,7 +427,7 @@ def diagnose_all(
 
     page_of = {i: p for p in plan.pages for i in p.part_ids()}
     text_at = {i: text for p in plan.pages for i, text in zip(p.part_ids(), p.parts, strict=True)}
-    asked: dict[tuple[str, tuple[str, ...]], Diagnosis] = {}
+    asked: dict[tuple[str, tuple[str, ...]], tuple[str, Diagnosis]] = {}
     with tempfile.TemporaryDirectory(prefix="kfaas-gap-") as tmp:
         corpus, db = os.path.join(tmp, "corpus.jsonl"), os.path.join(tmp, "index.sqlite")
         with open(corpus, "w", encoding="utf-8") as fh:
@@ -458,14 +447,17 @@ def diagnose_all(
             for n, q in enumerate(plan.questions, 1):
                 progress(f"{n} of {len(plan.questions)}")
                 try:
-                    d = asked.get(q.key()) or diagnose(
-                        q.text,
-                        [Hit(i, "docs", i, "", page_of[i].title, 0.0) for i in q.parts],
-                        index.search,
-                        index.text,
-                        client,
+                    first, d = asked.get(q.key()) or (
+                        q.id,
+                        diagnose(
+                            q.text,
+                            [Hit(i, "docs", i, "", page_of[i].title, 0.0) for i in q.parts],
+                            index.search,
+                            index.text,
+                            client,
+                        ),
                     )
-                    asked[q.key()] = d
+                    asked[q.key()] = first, d
                 except (BudgetExceededError, BudgetUnenforceableError) as err:
                     report.stopped = str(err)
                     break
@@ -476,10 +468,11 @@ def diagnose_all(
                     report.left_out.append({"id": q.id, "question": q.text, "reason": _short(err)})
                     save()
                     continue
-                texts = [text_at[i] for i in d.evidence] if q.found is None else q.found
+                texts = [text_at[i] for i in d.evidence]
                 report.rows.append(
                     {
                         "id": q.id,
+                        "same_as": first,  # the trace whose diagnosis this is: its own, or an earlier one
                         "question": q.text,
                         "answer": short(q.answer),
                         "cause": d.cause,
@@ -590,10 +583,9 @@ def _headline(report: Report) -> str:
 
 def _articles(rows: list[dict[str, Any]]) -> str:
     """One entry per question: answers to the same words, with the same documents, share one."""
-    alike: dict[tuple, list[dict[str, Any]]] = {}
+    alike: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
-        documents = tuple(p["path"] for p in r["evidence"]), tuple(p["path"] for p in r["retrieved"])
-        alike.setdefault((same_question(r["question"]), *documents), []).append(r)
+        alike.setdefault(r["same_as"], []).append(r)
     out = []
     for same in alike.values():
         r = same[0]

@@ -121,7 +121,7 @@ export LLM_COST_CAP_USD=1                     # needs a provider that reports co
 
 The report is one web page, plus `report.json`. It shows each question's likely cause, what the agent said and the pages behind it. The same question asked twice is diagnosed once and shown once. The command also prints what the run cost.
 
-When the agent had the answer, the report checks whether its model was ever given that text. It looks for the text, word for word, in the inputs of the trace's model steps, with no extra model call:
+When the agent had the answer, the report checks whether its model was ever given that text. It looks for the text, word for word, in the input of the step that wrote the answer, with no extra model call:
 - **The model never saw it:** look at the code that passes search results on.
 - **The model saw it and didn't use it:** look at the prompt or the model.
 
