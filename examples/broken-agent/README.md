@@ -48,7 +48,16 @@ An earlier run stopped on an empty reply, before any report was made, and isn't 
 
 ## The same test through the MCP server
 
-**Not run yet.** The mark, set on 2026-12-23 before any run: at least 4 of 5 on every line, with Claude Haiku 5.5 as the assistant. One run counts.
+**Pass: 15 of 15 (100%; 95% CI 80% to 100%),** run once by the owner on 2026-12-23 at 455061f, in Claude Code started with `--model haiku`. The mark, set before the run, was at least 4 of 5 on every line.
+
+| Planted | Right |
+| --- | --- |
+| Search held back the answer | 5 of 5 |
+| Results never reached the model | 5 of 5, all as "the model never saw it" |
+| The docs don't cover it | 5 of 5 |
+
+- **Not a like-for-like gain on the 14 of 15 above:** the Looker Studio question, which that run missed, has been fixed since.
+- **Two earlier tries aren't counted.** They used the previous day's traces, and the assistant was working in this repo, which holds the answers. Both reported the same causes as the 14 of 15 run, Looker Studio included.
 
 It uses a fresh `run` of the agent. The assistant works in an empty folder, because this one holds the answers:
 

@@ -95,8 +95,8 @@ For Cursor, put this in `~/.cursor/mcp.json`:
 - **What it can change:** nothing in LangSmith or Langfuse, which it only reads. It writes one thing, the report.
 - **Where your data goes:** questions, answers and document text from your traces go to your assistant, and so to its model provider.
 - **Your docs, if you have them in a folder:** add `--docs FOLDER` after `mcp`. [Without them](#with-no-docs-folder), it compares against what your agent has found before.
-- **How often it's right:** not measured yet, and it depends on your assistant's model. Treat each cause as likely, not certain.
-- **Tested with:** Claude Code's connection check. The Cursor block follows its docs and hasn't been tried in Cursor.
+- **How often it's right:** it named the cause of [15 of 15 failures we planted](examples/broken-agent/README.md#the-same-test-through-the-mcp-server) (95% CI 80% to 100%), with Claude Haiku as the assistant. Real failures are harder to tell apart, and it depends on your assistant's model, so treat each cause as likely, not certain.
+- **Tested with:** Claude Code, on LangSmith. Langfuse is in early testing. The Cursor block follows its docs and hasn't been tried in Cursor.
 
 ## Use it on your own agent
 
