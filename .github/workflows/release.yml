@@ -105,6 +105,17 @@ jobs:
             sleep 15
           done
           uv run --no-project --python 3.12 python tools/package_smoke.py "$RUNNER_TEMP/env/bin" "${TAG#v}"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - name: The same with the newest libraries it allows, which is what users get
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/newest"
+          uv pip install --python "$RUNNER_TEMP/newest/bin/python" "kfaas-gap[mcp] @ file://$(ls "$PWD"/dist/*.whl)"
+          uv run --no-project --python 3.12 python tools/package_smoke.py "$RUNNER_TEMP/newest/bin" "${TAG#v}"
 
   pypi:
     name: publish to PyPI
