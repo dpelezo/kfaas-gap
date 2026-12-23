@@ -41,6 +41,7 @@ Transport = Callable[[str, str, dict[str, str], bytes | None, float], tuple[int,
 SCORED_LATER = timedelta(days=90)  # a score can be given this long after the answer
 RETRIES = 4
 LONGEST_WAIT = 60.0
+MOST_PAGES = 100  # of one list: 10,000 Langfuse scores, or 100,000 LangSmith answers
 _LOCAL = ("localhost", "127.0.0.1", "::1")
 
 
@@ -166,7 +167,8 @@ _RULE = re.compile(r"\s*(.+?)\s*(<=|>=|<|>|=)\s*(.+?)\s*")
 
 @dataclass(frozen=True)
 class Wrong:
-    """Which score marks a wrong answer."""
+    """Which score marks a wrong answer. True counts as 1 and false as 0: LangSmith returns a
+    yes-or-no score that way, so telling them apart would make "correct=false" match nothing."""
 
     name: str
     op: str
@@ -205,6 +207,7 @@ class Fetched:
     records: list[dict]  # in the shape of an export
     missing: list[dict[str, str]]  # questions whose trace couldn't be read, as the report lists them
     matched: int  # answers marked wrong, before the limit
+    more: bool = False  # reading stopped at the limit, so there are more than `matched`
 
 
 def _time(when: datetime) -> str:
@@ -212,9 +215,10 @@ def _time(when: datetime) -> str:
 
 
 def _pages(fetch: Callable[[str | None], tuple[Any, Any]]) -> Iterator[dict]:
-    """Every row of a paged list. A page can be empty and still have a next one."""
+    """Every row of a paged list. A page can be empty and still have a next one. A list longer than
+    MOST_PAGES is refused, not cut: part of it could leave out the newest answers."""
     cursor, seen = None, set()
-    while True:
+    for _ in range(MOST_PAGES):
         rows, cursor = fetch(cursor)
         if not isinstance(rows, list):
             raise ConnectError("a list was expected in the reply")
@@ -224,6 +228,7 @@ def _pages(fetch: Callable[[str | None], tuple[Any, Any]]) -> Iterator[dict]:
         if cursor in seen:
             raise ConnectError("the reply's pages repeat")
         seen.add(cursor)
+    raise ConnectError("there's too much to read in this time: try fewer --days")
 
 
 def _choose(ids: list[str], limit: int) -> list[str]:
@@ -382,15 +387,17 @@ def fetch_langsmith(
     api: Api, project: str, wrong: Wrong | None, failed: list[str] | None, since: datetime, limit: int
 ) -> Fetched:
     where: dict[str, Any] = {"project_ids": [_project(api, project)], "min_start_time": _time(since)}
-    marked = failed or []
+    marked = list(failed or [])
     if wrong:
         roots = _runs(api, {**where, "is_root": True, "selects": ["ID", "TRACE_ID", "FEEDBACK_STATS"]})
-        marked = [
-            str(r.get("trace_id") or r.get("id"))
-            for r in roots
-            if _feedback_holds(wrong, r.get("feedback_stats"))
-        ]
-    out = Fetched([], [], len(set(marked)))
+        # newest first, so reading stops once there are more than enough
+        for run in roots:
+            trace_id = str(run.get("trace_id") or run.get("id"))
+            if _feedback_holds(wrong, run.get("feedback_stats")) and trace_id not in marked:
+                marked.append(trace_id)
+                if len(marked) > limit:
+                    break
+    out = Fetched([], [], len(set(marked)), more=bool(wrong) and len(marked) > limit)
     selects = ["ID", "TRACE_ID", "PARENT_RUN_IDS", "RUN_TYPE", "START_TIME", "INPUTS", "OUTPUTS"]
     for trace_id in _choose(marked, limit):
         runs = [

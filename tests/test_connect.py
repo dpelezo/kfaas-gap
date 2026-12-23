@@ -9,6 +9,7 @@ import pytest
 
 from kfaas_gaps import cli
 from kfaas_gaps.connect import (
+    MOST_PAGES,
     RETRIES,
     ConnectError,
     Wrong,
@@ -325,7 +326,7 @@ def test_the_command_reads_both_tools(server, docs, monkeypatch, capsys):
     more = ["--from", "langsmith", "--project", "my agent", "--wrong", "good<=1", "--limit", "1"]
     assert cli.main([*docs, *more]) == 0
     said = capsys.readouterr().out
-    assert "2 wrong answers found. Using the newest 1" in said
+    assert "More than 1 wrong answers found. Using the newest 1" in said
     assert "1 question can be diagnosed" in said
     assert SECRET not in said
     with pytest.raises(SystemExit, match="no answer in the last 7 days"):
@@ -351,3 +352,25 @@ def test_a_redirect_is_refused_so_the_key_goes_nowhere_else(server, docs, monkey
 def test_options_that_dont_go_together_are_refused(docs, args, said):
     with pytest.raises(SystemExit, match=said):
         cli.main([*docs, *args])
+
+
+def test_langsmith_stops_reading_once_it_has_enough():
+    def reply(path, asked):
+        if path == "/api/v2/sessions" or not asked.get("is_root"):
+            return _langsmith(path, asked)
+        n = int(asked.get("cursor") or 0)
+        rows = [{"id": f"t{n}-{i}", "feedback_stats": {"good": {"n": 1, "avg": 0}}} for i in range(3)]
+        return {"items": rows, "next_cursor": str(n + 1)}
+
+    fake = Fake(reply)
+    got = fetch_langsmith(langsmith_api(transport=fake), "my agent", Wrong.parse("good<1"), None, SINCE, 4)
+    assert sum(1 for c in fake.calls if c[2].get("is_root")) == 2
+    assert list(dict.fromkeys(r["trace_id"] for r in got.records)) == ["t0-0", "t0-1", "t0-2", "t1-0"]
+    assert got.more is True
+
+
+def test_a_list_without_an_end_is_refused_and_not_cut():
+    fake = Fake(lambda _, asked: {"data": [], "meta": {"cursor": str(int(asked.get("cursor", 0)) + 1)}})
+    with pytest.raises(ConnectError, match="fewer --days"):
+        fetch_langfuse(langfuse_api(transport=fake), Wrong.parse("f<1"), None, SINCE, 5)
+    assert len(fake.calls) == MOST_PAGES

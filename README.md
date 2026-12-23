@@ -79,7 +79,7 @@ export LANGSMITH_API_KEY=...                             # and LANGSMITH_ENDPOIN
 python3 kfaas-gap report --from langsmith --project my-agent --docs ./docs --wrong "correctness=false" --dry-run
 ```
 
-- **The rule** compares one score with `<`, `<=`, `>`, `>=` or `=`. Keep the quotes, or your shell reads `<` as a file. For LangSmith, it reads feedback on the whole trace, not on a step inside it.
+- **The rule** compares one score with `<`, `<=`, `>`, `>=` or `=`. True counts as 1 and false as 0. Keep the quotes, or your shell reads `<` as a file. For LangSmith, it reads feedback on the whole trace, not on a step inside it.
 - **It only reads,** and it keeps the traces in memory. Your keys go to that tool's address and nowhere else.
 - **It looks back 7 days and reads up to 50 questions.** `--days` and `--limit` change that.
 - **If nothing is scored,** use `--failed` with a file of trace IDs instead of `--wrong`.

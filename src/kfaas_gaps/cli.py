@@ -107,7 +107,8 @@ def _fetch(args: argparse.Namespace, failed: list[str] | None) -> Fetched:
         raise SystemExit(f'no answer in the last {args.days} days matches "{args.wrong}"')
     if got.matched > args.limit:
         which = "newest" if wrong else "first"
-        _say(f"{got.matched} wrong answers found. Using the {which} {args.limit}: --limit changes that.")
+        found = f"More than {args.limit}" if got.more else got.matched
+        _say(f"{found} wrong answers found. Using the {which} {args.limit}: --limit changes that.")
     if not got.records:
         raise SystemExit(f"none of the {count(got.matched, 'trace')} could be read: try more --days")
     return got
