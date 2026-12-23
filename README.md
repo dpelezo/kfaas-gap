@@ -63,17 +63,41 @@ python3 kfaas-gap sample          # saves kfaas-gap-report/index.html
 ## Use it on your own agent
 
 You need three things:
-- **Traces:** a Langfuse or LangSmith export that includes the retrieval steps.
+- **Traces:** your Langfuse or LangSmith project, or an export from it. Either has to include the retrieval steps.
 - **Docs:** the folder your agent searches (Markdown, text, reStructuredText or HTML).
-- **Wrong answers:** a file with the trace IDs the agent got wrong, one per line or as a JSON list. Use `--all-failed` if every trace in the export was wrong.
+- **Wrong answers:** the score that marks one, or a file with the trace IDs the agent got wrong (one per line, or a JSON list).
 
-Check your files first. This is free and sends nothing:
+### Connect to Langfuse or LangSmith
+
+Set your key the way each tool's own SDK does, and say which score means "wrong":
+
+```bash
+export LANGFUSE_PUBLIC_KEY=... LANGFUSE_SECRET_KEY=...   # and LANGFUSE_BASE_URL outside the EU cloud
+python3 kfaas-gap report --from langfuse --docs ./docs --wrong "user_feedback<1" --dry-run
+
+export LANGSMITH_API_KEY=...                             # and LANGSMITH_ENDPOINT outside the US cloud
+python3 kfaas-gap report --from langsmith --project my-agent --docs ./docs --wrong "correctness=false" --dry-run
+```
+
+- **The rule** compares one score with `<`, `<=`, `>`, `>=` or `=`. Keep the quotes, or your shell reads `<` as a file. For LangSmith, it reads feedback on the whole trace, not on a step inside it.
+- **It only reads,** and it keeps the traces in memory. Your keys go to that tool's address and nowhere else.
+- **It looks back 7 days and reads up to 50 questions.** `--days` and `--limit` change that.
+- **If nothing is scored,** use `--failed` with a file of trace IDs instead of `--wrong`.
+- **Self-hosted:** Langfuse v3.179 or later for `--wrong`, and LangSmith v0.16 or later.
+
+### Or use an export
+
+Use `--all-failed` in place of `--failed` if every trace in the export was wrong.
+
+`--dry-run` checks everything first. It's free, and nothing goes to a model:
 
 ```bash
 python3 kfaas-gap report --traces export.json --docs ./docs --failed wrong.txt --dry-run
 ```
 
-Then set a model and a spending limit, and run it without `--dry-run`:
+### Make the report
+
+Set a model and a spending limit, then run the same command without `--dry-run`:
 
 ```bash
 export LLM_MODEL=anthropic/claude-haiku-5.5   # the model our results above used
@@ -84,7 +108,7 @@ export LLM_COST_CAP_USD=1                     # needs a provider that reports co
 The report is one web page, plus `report.json`. It shows each question's likely cause and the pages behind it.
 
 **Before you rely on it:**
-- **Where your data goes:** it runs on your computer. The questions and text from your docs go to the model provider you choose, and nowhere else. The report holds your users' questions, so share it with care.
+- **Where your data goes:** it runs on your computer. The questions and text from your docs go to the model provider you choose. The report holds your users' questions, so share it with care.
 - **How often it's right:** this command's own setup isn't measured yet, so treat each cause as likely, not certain. On our held-out test the detector was right for 81 of 140 failures (58%; 95% CI 50% to 66%): 73 of 90 when it blamed search (81%; 72% to 88%) and 8 of 32 when it blamed the agent (25%; 13% to 42%).
 - **What's different here:** that test searched by keyword and vectors, 100 documents deep. This command searches by keyword only, 40 deep, and splits long pages into parts. On tuning, an early version scored 14 of 67 with keyword search (21%; 13% to 32%) and 23 of 67 with both (34%; 24% to 46%), so expect it to miss more.
 - **It works by page.** If the agent got the right page but the wrong passage, that counts as the agent having the page.
