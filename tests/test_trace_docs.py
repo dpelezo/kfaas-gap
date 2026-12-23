@@ -7,7 +7,7 @@ from tests.test_report import _langsmith
 from kfaas_gaps import cli
 from kfaas_gaps.docs_folder import PART_WORDS
 from kfaas_gaps.report import diagnose_all, prepare_from_traces, render
-from kfaas_gaps.trace_docs import Passages
+from kfaas_gaps.trace_docs import Passages, documents_in
 
 
 def _doc(source, text):
@@ -142,3 +142,42 @@ def test_an_unreadable_trace_only_stops_the_run_when_its_a_wrong_answer():
     assert (len(plan.questions), plan.unread) == (1, 1)
     with pytest.raises(SystemExit, match="full objects"):
         prepare_from_traces(records, ["other"])
+
+
+DOC = {"id": 1, "text": "the text"}
+
+
+@pytest.mark.parametrize(
+    ("output", "documents"),
+    [
+        ([DOC], [DOC]),
+        ({"output": json.dumps({"results": [DOC]})}, [DOC]),
+        ({"output": {"content": json.dumps([DOC]), "tool_call_id": "c", "id": "m"}}, [DOC]),
+        (
+            {"output": {"lc": 1, "type": "constructor", "kwargs": {"content": "plain", "type": "tool"}}},
+            ["plain"],
+        ),
+        ({"output": "plain words"}, ["plain words"]),
+        ({"articles": [DOC]}, [DOC]),
+        ({"output": {"content": json.dumps([DOC])}}, [DOC]),
+        ({"output": {"answer": "one two three four"}}, [{"answer": "one two three four"}]),
+        ({"output": DOC}, [DOC]),
+        ({"output": ""}, []),
+        ({"documents": []}, []),
+        (None, []),
+        ({"error": 5}, []),
+    ],
+)
+def test_a_search_steps_documents_are_found_however_theyre_wrapped(output, documents):
+    assert documents_in(output) == documents
+
+
+def test_a_document_with_its_own_fields_is_read_and_one_with_only_labels_isnt():
+    passages = Passages()
+    raws = [
+        {"question": "Refund?", "answer": "Within 14 days of paying."},
+        {"id": "x", "title": "A long page title here"},
+    ]
+    _, listed, bare = passages.search(raws)
+    assert (listed, bare) == (2, 1)
+    assert passages.pages()[0].parts == ("question: Refund?\nanswer: Within 14 days of paying.",)

@@ -33,9 +33,10 @@ from kfaas_gaps.connect import (
     langsmith_steps,
 )
 from kfaas_gaps.docs_folder import load
-from kfaas_gaps.import_traces import load_records
+from kfaas_gaps.import_traces import is_search_run, load_records
 from kfaas_gaps.llm import ChatClient, LLMError
 from kfaas_gaps.report import (
+    LANGFUSE_NAME,
     SKIP_REASONS,
     Plan,
     Report,
@@ -92,7 +93,7 @@ def _describe(plan: Plan, from_traces: bool, records: list[dict]) -> None:
     if no_search:
         _say(f"Steps in the {count(len(no_search), 'trace')} with no retrieval step:")
         _say(f"  {steps_seen(records, no_search)}")
-        _say("If one of them is your agent's search, it isn't logged as a retrieval step yet.")
+        _say("If one of them is your agent's search, run this again with --retrieval-name and its name.")
 
 
 def _keep(report: Report, out: str) -> None:
@@ -143,8 +144,10 @@ def _fetch(args: argparse.Namespace, failed: list[str] | None) -> tuple[Fetched,
     if args.docs:
         return got, [], False
     if args.source == "langfuse":
-        return got, *langfuse_steps(api, since, args.retrieval_name)
-    return got, *langsmith_steps(api, project, since)
+        return got, *langfuse_steps(api, since, args.retrieval_name or LANGFUSE_NAME)
+    name = args.retrieval_name
+    types = {r["run_type"] for r in got.records if name and is_search_run(r, name)}
+    return got, *langsmith_steps(api, project, since, name, types)
 
 
 def _check(args: argparse.Namespace) -> None:
@@ -247,7 +250,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     r.add_argument("--yes", action="store_true", help="don't ask before the paid calls")
     r.add_argument(
-        "--retrieval-name", default="retriev", help="Langfuse: a retrieval step's name contains this"
+        "--retrieval-name",
+        default="",
+        metavar="NAME",
+        help="your agent's search step, if it's logged as a tool",
     )
     r.add_argument("--question-key", default="", help="the input field that holds the question")
     r.set_defaults(run=report)

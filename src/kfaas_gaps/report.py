@@ -36,6 +36,7 @@ from kfaas_gaps.keyword_index import Hit, KeywordIndex, build
 from kfaas_gaps.llm import BudgetExceededError, BudgetUnenforceableError, LLMError
 from kfaas_gaps.trace_docs import Passages
 
+LANGFUSE_NAME = "retriev"  # a Langfuse step whose name contains this is a search, unless the user names one
 REPO = "https://github.com/dpelezo/kfaas-gap"
 CAUSE_ORDER = ("retrieval", "model", "missing_knowledge")
 CAUSE_TEXT = {
@@ -209,7 +210,7 @@ def prepare(
     records: list[dict],
     pages: list[Page],
     failed: list[str] | None,
-    retrieval_name: str = "retriev",
+    retrieval_name: str = "",
     question_key: str = "",
 ) -> Plan:
     """What can be diagnosed. `failed` lists the trace IDs the agent got wrong; None means every
@@ -224,9 +225,9 @@ def prepare(
         # one importer per trace, so what it skipped is known for this question
         importer = Importer(DOC_KEYS, (question_key,) if question_key else QUESTION_KEYS, id_is_path=True)
         made = (
-            from_langfuse(group, importer, retrieval_name.lower())
+            from_langfuse(group, importer, (retrieval_name or LANGFUSE_NAME).lower())
             if source == "langfuse"
-            else from_langsmith(group, importer)
+            else from_langsmith(group, importer, retrieval_name)
         )
         if not made:
             why = next((text for k, text in SKIP_REASONS.items() if importer.counts[k]), "it has no trace ID")
@@ -276,7 +277,7 @@ def prepare_from_traces(
     failed: list[str] | None,
     more: list[tuple[str, Any]] | None = None,
     cut: bool = False,
-    retrieval_name: str = "retriev",
+    retrieval_name: str = "",
     question_key: str = "",
 ) -> Plan:
     """What can be diagnosed with no docs folder. The documents are the passages in every trace of
@@ -293,9 +294,9 @@ def prepare_from_traces(
         steps = _Steps(DOC_KEYS, (question_key,) if question_key else QUESTION_KEYS)
         try:
             made = (
-                from_langfuse(group, steps, retrieval_name.lower())
+                from_langfuse(group, steps, (retrieval_name or LANGFUSE_NAME).lower())
                 if source == "langfuse"
-                else from_langsmith(group, steps)
+                else from_langsmith(group, steps, retrieval_name)
             )
         except SystemExit:
             if trace_id in wanted:

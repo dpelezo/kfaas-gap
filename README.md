@@ -86,6 +86,7 @@ python3 kfaas-gap report --from langsmith --project my-agent --wrong "correctnes
 - **The rule** compares one score with `<`, `<=`, `>`, `>=` or `=`. True counts as 1 and false as 0. Keep the quotes, or your shell reads `<` as a file. For LangSmith, it reads feedback on the whole trace, not on a step inside it.
 - **It only reads,** and it keeps the traces in memory. Your keys go to that tool's address and nowhere else.
 - **It looks back 7 days and reads up to 50 questions.** `--days` and `--limit` change that.
+- **If your agent's search is logged as an ordinary tool,** name it: `--retrieval-name search_kb`. When no search is found, the report lists the steps your traces have.
 - **If nothing is scored,** use `--failed` with a file of trace IDs instead of `--wrong`.
 - **Self-hosted:** Langfuse v3.179 or later for `--wrong`, Langfuse v4 to go without `--docs`, and LangSmith v0.16 or later.
 

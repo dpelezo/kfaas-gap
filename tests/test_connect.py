@@ -460,7 +460,7 @@ def test_steps_are_read_newest_first_up_to_a_limit():
 
     fake = Fake(reply)
     want = ([("0-0", "x"), ("0-1", "x"), ("1-0", "x")], True)
-    assert langsmith_steps(langsmith_api(transport=fake), "my agent", SINCE, 3) == want
+    assert langsmith_steps(langsmith_api(transport=fake), "my agent", SINCE, most=3) == want
     assert langfuse_steps(langfuse_api(transport=fake), SINCE, "retriev", 3) == want
     assert len(fake.calls) == 7
 
@@ -504,3 +504,44 @@ def test_traces_with_no_search_say_which_steps_they_have(tmp_path, capsys):
     said = capsys.readouterr().out
     assert "Steps in the 2 traces with no retrieval step:" in said
     assert 'chain "agent" (2), tool "find\\u001b" (1)' in said
+
+
+def test_a_search_logged_as_a_tool_is_read_by_its_name(monkeypatch, capsys):
+    def reply(path, asked):
+        if path == "/api/v2/sessions" or asked.get("is_root"):
+            return _langsmith(path, asked)
+        found = json.dumps([{"title": "Refunds", "answer": "You get a refund within 14 days."}])
+        tool = {"id": "k", "run_type": "tool", "name": "search_kb", "outputs": {"output": {"content": found}}}
+        tool["outputs"]["output"]["tool_call_id"] = "c1"
+        if asked.get("run_type"):
+            assert asked["run_type"] == "TOOL"
+            other = {
+                "id": "o",
+                "run_type": "tool",
+                "name": "refund",
+                "outputs": {"output": "Refunded the order."},
+            }
+            plain = {
+                "id": "p",
+                "run_type": "tool",
+                "name": "search_kb",
+                "outputs": {"output": "Some plain text."},
+            }
+            return {"items": [plain, other, tool]}
+        t = asked["trace_id"]
+        root = {"id": t, "trace_id": t, "run_type": "chain", "name": "agent", "inputs": {"question": "q?"}}
+        inner = {
+            "id": "i",
+            "trace_id": t,
+            "run_type": "retriever",
+            "name": "store",
+            "parent_run_ids": [t, "k"],
+        }
+        return {"items": [root, {**tool, "trace_id": t, "parent_run_ids": [t]}, inner]}
+
+    monkeypatch.setattr(cli, "langsmith_api", lambda: langsmith_api(transport=Fake(reply)))
+    args = ["report", "--from", "langsmith", "--project", "my agent", "--wrong", "good<1", "--dry-run"]
+    assert cli.main([*args, "--retrieval-name", "search_kb"]) == 0
+    said = capsys.readouterr().out
+    assert "2 documents in 2 searches" in said
+    assert "1 question can be diagnosed, 0 can't" in said

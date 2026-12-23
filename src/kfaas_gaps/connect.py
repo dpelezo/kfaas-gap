@@ -34,6 +34,7 @@ from http.client import HTTPException
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 
+from kfaas_gaps.import_traces import is_search_run
 from kfaas_gaps.llm import _OPENER, RETRY_STATUS
 from kfaas_gaps.trace_docs import parsed
 
@@ -442,17 +443,27 @@ def _feedback_holds(wrong: Wrong, stats: Any) -> bool:
 
 
 def langsmith_steps(
-    api: Api, project: str, since: datetime, most: int = MOST_STEPS
+    api: Api,
+    project: str,
+    since: datetime,
+    name_part: str = "",
+    types: set[str] | None = None,
+    most: int = MOST_STEPS,
 ) -> tuple[list[Step], bool]:
-    """What the agent's retrieval steps returned, newest first."""
-    body = {
-        "project_ids": [_project(api, project)],
-        "min_start_time": _time(since),
-        "run_type": "RETRIEVER",
-        "selects": ["ID", "OUTPUTS"],
-    }
-    # few to a page: each holds whole documents
-    return _newest(((str(r.get("id")), r.get("outputs")) for r in _runs(api, body, 100)), most)
+    """What the agent's searches returned, newest first. `name_part` is the user's name for the
+    search, and `types` the run types it has in the wrong answers' traces, so only those are read."""
+    where = {"project_ids": [_project(api, project)], "min_start_time": _time(since)}
+    selects = ["ID", "NAME", "RUN_TYPE", "START_TIME", "OUTPUTS"]
+    rows: list[dict] = []
+    more = False
+    for run_type in sorted(types) if name_part and types else ["retriever"]:
+        # few to a page: each holds whole documents
+        runs = _runs(api, {**where, "run_type": run_type.upper(), "selects": selects}, 100)
+        got, cut = _newest((r for r in runs if not name_part or is_search_run(r, name_part)), most)
+        rows += got
+        more = more or cut
+    rows.sort(key=lambda r: str(r.get("start_time") or ""), reverse=True)
+    return [(str(r.get("id")), r.get("outputs")) for r in rows[:most]], more or len(rows) > most
 
 
 def _count(n: int, thing: str) -> str:

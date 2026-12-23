@@ -15,9 +15,12 @@ import json
 from typing import Any
 
 from kfaas_gaps.docs_folder import Page, split
-from kfaas_gaps.import_traces import _documents_in, document_of
+from kfaas_gaps.import_traces import DOC_KEYS, OUTPUT_KEYS, _documents_in, document_of
 
 TEXT_KEYS = ("page_content", "pageContent", "text", "content", "body")
+SENTENCE = 4  # words in a field for it to be text and not a label
+_LABELS = frozenset(k for keys in DOC_KEYS.values() for k in keys) | {"type"}
+_WRAPPERS = (*OUTPUT_KEYS, "content", "kwargs", "result", "data", "items", "articles", "hits", "matches")
 
 
 def parsed(value: Any) -> Any:
@@ -32,11 +35,8 @@ def parsed(value: Any) -> Any:
     return value
 
 
-def _text(raw: Any) -> str:
-    if isinstance(raw, str):
-        return raw.strip()
-    if not isinstance(raw, dict):
-        return ""
+def _usual_text(raw: dict) -> str:
+    """The text under a key that tools use for it, in the document or its metadata."""
     meta = raw.get("metadata")
     for fields in (raw, meta if isinstance(meta, dict) else {}):
         for key in TEXT_KEYS:
@@ -44,6 +44,44 @@ def _text(raw: Any) -> str:
             if isinstance(value, str) and value.strip():
                 return value.strip()
     return ""
+
+
+def _text(raw: Any) -> str:
+    """A document's text: under a usual key, or else its own longer fields, such as a question and
+    its answer. A document with only an ID, a title or a score has none."""
+    if isinstance(raw, str):
+        return raw.strip()
+    if not isinstance(raw, dict):
+        return ""
+    own = {k: v for k, v in raw.items() if isinstance(v, str) and k not in _LABELS}
+    long = any(len(v.split()) >= SENTENCE for v in own.values())
+    fields = "\n".join(f"{k}: {v.strip()}" for k, v in own.items() if v.strip())
+    return _usual_text(raw) or (fields if long else "")
+
+
+def documents_in(output: Any, depth: int = 5) -> list:
+    """The documents a search step returned, however it's wrapped: a list, one under a usual key, a
+    tool's message, JSON kept as text, or plain text, which is one passage."""
+    value = parsed(output)
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if not isinstance(value, dict) or depth == 0:
+        return []
+    listed = _documents_in(value)
+    if listed:
+        return listed
+    message = "tool_call_id" in value or value.get("type") == "tool"
+    text = _usual_text(value)
+    if text and not message and isinstance(parsed(text), str):
+        return [value]
+    for key in _WRAPPERS:
+        if value.get(key):
+            found = documents_in(value[key], depth - 1)
+            if found:
+                return found
+    return [value] if _text(value) and not message else []
 
 
 class Passages:
@@ -78,7 +116,7 @@ class Passages:
     def search(self, output: Any) -> tuple[list[tuple[str, int]], int, int]:
         """One retrieval step: its passages' places, how many documents it listed, and how many of
         those came without their text."""
-        documents = _documents_in(parsed(output))
+        documents = documents_in(output)
         added = [self._add(raw) for raw in documents]
         self.searches += any(added)
         return [p for places in added if places for p in places], len(documents), added.count(None)
