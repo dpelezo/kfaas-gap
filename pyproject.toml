@@ -4,6 +4,7 @@ version = "0.0.1"
 description = "Find why an AI agent fails, from its traces and the search index you already have."
 readme = "README.md"
 license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=2.2",
@@ -13,6 +14,19 @@ dependencies = [
 vectors = [
     "fastembed>=0.7",
 ]
+mcp = [
+    "mcp>=2.4,<3",
+]
+
+[project.scripts]
+kfaas-gap = "kfaas_gaps.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/dpelezo/kfaas-gap"
+
+[build-system]
+requires = ["uv_build>=0.9,<1"]
+build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
@@ -21,8 +35,8 @@ dev = [
     "ruff>=0.17.6",
 ]
 
-[tool.uv]
-package = false
+[tool.uv.build-backend]
+module-name = "kfaas_gaps"
 
 [tool.ruff]
 line-length = 110

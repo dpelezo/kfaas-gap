@@ -3,12 +3,14 @@
     python kfaas-gap sample
     python kfaas-gap report --traces export.json --docs ./docs --failed wrong.txt
     python kfaas-gap report --from langfuse --docs ./docs --wrong "user_feedback<1"
+    kfaas-gap mcp
 
 Without --docs, `report` uses the document text in your traces: what the agent has found before.
 
 `sample` needs no key and makes no network call. `report` reads your files, or your Langfuse or
 LangSmith project, says what it can diagnose and what it will send where, and asks before the first
-paid call (`--yes` skips the question; `--dry-run` stops there).
+paid call (`--yes` skips the question; `--dry-run` stops there). `mcp` serves the same to a coding
+assistant, which does the reading itself (kfaas_gaps.mcp_server).
 """
 
 from __future__ import annotations
@@ -17,28 +19,18 @@ import argparse
 import json
 import os
 import sys
-from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from kfaas_gaps.connect import (
-    ConnectError,
-    Fetched,
-    Step,
-    Wrong,
-    fetch_langfuse,
-    fetch_langsmith,
-    langfuse_api,
-    langfuse_steps,
-    langsmith_api,
-    langsmith_steps,
-)
+from kfaas_gaps.connect import ConnectError, Wrong
 from kfaas_gaps.docs_folder import load
-from kfaas_gaps.import_traces import is_search_run, load_records
+from kfaas_gaps.import_traces import load_records
 from kfaas_gaps.llm import ChatClient, LLMError
+from kfaas_gaps.project import read_project
 from kfaas_gaps.report import (
-    LANGFUSE_NAME,
+    OUT,
     REACHED,
+    REPO,
     SKIP_REASONS,
     Plan,
     Report,
@@ -51,7 +43,6 @@ from kfaas_gaps.report import (
 )
 from kfaas_gaps.sample_chat import SAMPLE, SampleChat
 
-OUT = "kfaas-gap-report"
 OUT_HELP = "where to save the report"
 
 
@@ -148,37 +139,6 @@ def sample(args: argparse.Namespace) -> int:
     return _finish(report, args.out)
 
 
-def _fetch(args: argparse.Namespace, failed: list[str] | None) -> tuple[Fetched, list[Step], bool]:
-    """The wrong answers' traces, read from the user's own project. Without --docs, also what its
-    retrieval steps returned, and whether there were more than were read."""
-    wrong = Wrong.parse(args.wrong) if args.wrong else None
-    since = datetime.now(UTC) - timedelta(days=args.days)
-    project = args.project or os.environ.get("LANGSMITH_PROJECT") or "default"
-    if args.source == "langfuse":
-        api = langfuse_api()
-        _say(f"Reading from {api.host}.")
-        got = fetch_langfuse(api, wrong, failed, since, args.limit)
-    else:
-        api = langsmith_api()
-        _say(f'Reading project "{project}" from {api.host}.')
-        got = fetch_langsmith(api, project, wrong, failed, since, args.limit)
-    if not got.matched:
-        raise SystemExit(f'no answer in the last {args.days} days matches "{args.wrong}". {got.note}')
-    if got.matched > args.limit:
-        which = "newest" if wrong else "first"
-        found = f"More than {args.limit}" if got.more else got.matched
-        _say(f"{found} wrong answers found. Using the {which} {args.limit}: --limit changes that.")
-    if not got.records:
-        raise SystemExit(f"none of the {count(got.matched, 'trace')} could be read: try more --days")
-    if args.docs:
-        return got, [], False
-    if args.source == "langfuse":
-        return got, *langfuse_steps(api, since, args.retrieval_name or LANGFUSE_NAME)
-    name = args.retrieval_name
-    types = {r["run_type"] for r in got.records if name and is_search_run(r, name)}
-    return got, *langsmith_steps(api, project, since, name, types)
-
-
 def _check(args: argparse.Namespace) -> None:
     if args.wrong and not args.source:
         raise SystemExit("--wrong needs --from. With an export, use --failed or --all-failed")
@@ -201,7 +161,17 @@ def report(args: argparse.Namespace) -> int:
         if failed is not None and not failed:
             raise SystemExit("the list of wrong answers is empty")
         try:
-            got, steps, cut = _fetch(args, failed)
+            got, steps, cut = read_project(
+                args.source,
+                args.project,
+                Wrong.parse(args.wrong) if args.wrong else None,
+                failed,
+                args.days,
+                args.limit,
+                args.retrieval_name,
+                bool(args.docs),
+                _say,
+            )
         except ConnectError as err:
             raise SystemExit(str(err)) from None
         records = got.records
@@ -245,6 +215,17 @@ def report(args: argparse.Namespace) -> int:
     return _finish(made, args.out)
 
 
+def mcp(args: argparse.Namespace) -> int:
+    try:
+        from kfaas_gaps.mcp_server import serve  # the only part that needs a library
+    except ModuleNotFoundError as err:
+        if (err.name or "").partition(".")[0] != "mcp":
+            raise
+        raise SystemExit(f"this needs the MCP library. The one line that brings it: {REPO}#mcp") from None
+    serve(args.docs)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="kfaas-gap", description="Find out why your AI agent gets questions wrong."
@@ -286,6 +267,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     r.add_argument("--question-key", default="", help="the input field that holds the question")
     r.set_defaults(run=report)
+    m = commands.add_parser("mcp", help="serve this to a coding assistant such as Claude Code or Cursor")
+    m.add_argument(
+        "--docs", metavar="FOLDER", help="the docs your agent searches (default: the text in its traces)"
+    )
+    m.set_defaults(run=mcp)
     args = parser.parse_args(argv)
     try:
         return args.run(args)

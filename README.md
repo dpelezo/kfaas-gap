@@ -62,6 +62,42 @@ python3 kfaas-gap sample          # saves kfaas-gap-report/index.html
 
 If your Python is older, [uv](https://docs.astral.sh/uv/) can fetch a newer one just for this. Put `uv run --no-project --python 3.12 python` in place of `python3` in every command here.
 
+## MCP
+
+Let your coding assistant do it. It runs on your computer, needs no model key, and your assistant does the reading. With [uv](https://docs.astral.sh/uv/) installed, in the terminal where `LANGSMITH_API_KEY` (or `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`) is set:
+
+```bash
+claude mcp add kfaas-gap -- uvx --from "kfaas-gap[mcp] @ git+https://github.com/dpelezo/kfaas-gap" kfaas-gap mcp
+```
+
+Then start `claude` in that terminal and ask: *"Why is my agent getting answers wrong? Use kfaas-gap on the LangSmith project my-agent."* To try it with no key, ask it to use the sample.
+
+For Cursor, put this in `~/.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "kfaas-gap": {
+      "command": "uvx",
+      "args": ["--from", "kfaas-gap[mcp] @ git+https://github.com/dpelezo/kfaas-gap", "kfaas-gap", "mcp"],
+      "env": { "LANGSMITH_API_KEY": "${env:LANGSMITH_API_KEY}" }
+    }
+  }
+}
+```
+
+| Tool | What it does |
+| --- | --- |
+| `find_wrong_answers` | Lists the answers a score marks as wrong. With no score given, it lists the scores you have, for you to choose. |
+| `diagnose_wrong_answer` | Shows your assistant what search returned, whether the model was given it, and what search missed. |
+| `make_gap_report` | Works out each cause from the passages your assistant names, and saves the page in `kfaas-gap-report`. |
+
+- **What it can change:** nothing in LangSmith or Langfuse, which it only reads. It writes one thing, the report.
+- **Where your data goes:** questions, answers and document text from your traces go to your assistant, and so to its model provider.
+- **Your docs, if you have them in a folder:** add `--docs FOLDER` after `mcp`. [Without them](#with-no-docs-folder), it compares against what your agent has found before.
+- **How often it's right:** not measured yet, and it depends on your assistant's model. Treat each cause as likely, not certain.
+- **Tested with:** Claude Code's connection check. The Cursor block follows its docs and hasn't been tried in Cursor.
+
 ## Use it on your own agent
 
 This is for agents that answer from documents. An agent that only calls tools or looks up orders has no search to check.
@@ -167,7 +203,7 @@ PYTHONPATH=src:. uv run python -m bench.system.detect traces.jsonl failed_ids.js
 
 ## Repository layout
 
-- `kfaas-gap`: the command, run from a clone. The report is in `src/kfaas_gaps/report.py`, and its sample's made-up docs in `src/kfaas_gaps/sample/`.
+- `kfaas-gap`: the command, run from a clone. The MCP server is in `src/kfaas_gaps/mcp_server.py` and `assistant.py`. The report is in `src/kfaas_gaps/report.py`, and its sample's made-up docs in `src/kfaas_gaps/sample/`.
 - `src/kfaas_gaps/`: the system side, the detector and its search. Reads the corpus, the agent's traces and the index; never the answer key.
 - `bench/system/`: benchmark runs on the system side: the baseline agent, detection, serving drafted facts.
 - `bench/scorer/`: the scorer side, the only code that reads the benchmark's questions, gold answers and gold documents.

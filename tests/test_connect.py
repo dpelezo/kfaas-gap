@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from kfaas_gaps import cli
+from kfaas_gaps import cli, project
 from kfaas_gaps.connect import (
     MOST_PAGES,
     RETRIES,
@@ -539,7 +539,7 @@ def test_a_search_logged_as_a_tool_is_read_by_its_name(monkeypatch, capsys):
         }
         return {"items": [root, {**tool, "trace_id": t, "parent_run_ids": [t]}, inner]}
 
-    monkeypatch.setattr(cli, "langsmith_api", lambda: langsmith_api(transport=Fake(reply)))
+    monkeypatch.setattr(project, "langsmith_api", lambda: langsmith_api(transport=Fake(reply)))
     args = ["report", "--from", "langsmith", "--project", "my agent", "--wrong", "good<1", "--dry-run"]
     assert cli.main([*args, "--retrieval-name", "search_kb"]) == 0
     said = capsys.readouterr().out
