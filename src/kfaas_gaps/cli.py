@@ -2,10 +2,11 @@
 
     python kfaas-gap sample
     python kfaas-gap report --traces export.json --docs ./docs --failed wrong.txt
+    python kfaas-gap report --from langfuse --docs ./docs --wrong "user_feedback<1"
 
-`sample` needs no key and makes no network call. `report` reads your files, says what it can
-diagnose and what it will send where, and asks before the first paid call (`--yes` skips the
-question; `--dry-run` stops there).
+`sample` needs no key and makes no network call. `report` reads your files, or your Langfuse or
+LangSmith project, says what it can diagnose and what it will send where, and asks before the first
+paid call (`--yes` skips the question; `--dry-run` stops there).
 """
 
 from __future__ import annotations
@@ -14,8 +15,18 @@ import argparse
 import json
 import os
 import sys
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 
+from kfaas_gaps.connect import (
+    ConnectError,
+    Fetched,
+    Wrong,
+    fetch_langfuse,
+    fetch_langsmith,
+    langfuse_api,
+    langsmith_api,
+)
 from kfaas_gaps.docs_folder import load
 from kfaas_gaps.import_traces import load_records
 from kfaas_gaps.llm import ChatClient, LLMError
@@ -79,12 +90,59 @@ def sample(args: argparse.Namespace) -> int:
     return _finish(report, args.out)
 
 
+def _fetch(args: argparse.Namespace, failed: list[str] | None) -> Fetched:
+    """The wrong answers' traces, read from the user's own project."""
+    wrong = Wrong.parse(args.wrong) if args.wrong else None
+    since = datetime.now(UTC) - timedelta(days=args.days)
+    if args.source == "langfuse":
+        api = langfuse_api()
+        _say(f"Reading from {api.host}.")
+        got = fetch_langfuse(api, wrong, failed, since, args.limit)
+    else:
+        api = langsmith_api()
+        project = args.project or os.environ.get("LANGSMITH_PROJECT") or "default"
+        _say(f'Reading project "{project}" from {api.host}.')
+        got = fetch_langsmith(api, project, wrong, failed, since, args.limit)
+    if not got.matched:
+        raise SystemExit(f'no answer in the last {args.days} days matches "{args.wrong}". {got.note}')
+    if got.matched > args.limit:
+        which = "newest" if wrong else "first"
+        found = f"More than {args.limit}" if got.more else got.matched
+        _say(f"{found} wrong answers found. Using the {which} {args.limit}: --limit changes that.")
+    if not got.records:
+        raise SystemExit(f"none of the {count(got.matched, 'trace')} could be read: try more --days")
+    return got
+
+
+def _check(args: argparse.Namespace) -> None:
+    if args.wrong and not args.source:
+        raise SystemExit("--wrong needs --from. With an export, use --failed or --all-failed")
+    if args.all_failed and args.source:
+        raise SystemExit("--all-failed needs --traces. With --from, use --wrong or --failed")
+    if not 1 <= args.days <= 365:
+        raise SystemExit("--days must be from 1 to 365")
+    if args.limit < 1:
+        raise SystemExit("--limit must be at least 1")
+
+
 def report(args: argparse.Namespace) -> int:
+    _check(args)
     failed = read_failed(args.failed) if args.failed else None
     pages, left_out = load(args.docs)
     for what, n in sorted(left_out.items()):
         _say(f"Skipped {n} {what}.")
-    plan = prepare(load_records(args.traces), pages, failed, args.retrieval_name, args.question_key)
+    if args.source:
+        if failed is not None and not failed:
+            raise SystemExit("the list of wrong answers is empty")
+        try:
+            got = _fetch(args, failed)
+        except ConnectError as err:
+            raise SystemExit(str(err)) from None
+        plan = prepare(got.records, pages, None, args.retrieval_name, args.question_key)
+        plan.left_out += got.missing
+    else:
+        records = load_records(args.traces)
+        plan = prepare(records, pages, failed, args.retrieval_name, args.question_key)
     _describe(plan)
     if not plan.questions:
         raise SystemExit("nothing to diagnose: see the reasons above")
@@ -122,15 +180,27 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--out", default=OUT, metavar="FOLDER", help=OUT_HELP)
     s.set_defaults(run=sample)
     r = commands.add_parser("report", help="make a report from your traces and docs")
-    r.add_argument("--traces", required=True, metavar="FILE", help="a Langfuse or LangSmith export")
+    where = r.add_mutually_exclusive_group(required=True)
+    where.add_argument("--traces", metavar="FILE", help="a Langfuse or LangSmith export")
+    where.add_argument(
+        "--from", dest="source", choices=("langfuse", "langsmith"), help="read your project directly instead"
+    )
     r.add_argument("--docs", required=True, metavar="FOLDER", help="the docs your agent searches")
     which = r.add_mutually_exclusive_group(required=True)
     which.add_argument(
         "--failed", metavar="FILE", help="trace IDs the agent got wrong: a JSON list, or one per line"
     )
     which.add_argument("--all-failed", action="store_true", help="every trace in the export was wrong")
+    which.add_argument(
+        "--wrong", metavar="RULE", help='with --from: the score that marks a wrong answer, "user_feedback<1"'
+    )
+    r.add_argument("--days", type=int, default=7, help="with --from: how far back to look (default 7)")
+    r.add_argument("--limit", type=int, default=50, help="with --from: most questions to read (default 50)")
+    r.add_argument("--project", default="", help="LangSmith project name (default LANGSMITH_PROJECT)")
     r.add_argument("--out", default=OUT, metavar="FOLDER", help=OUT_HELP)
-    r.add_argument("--dry-run", action="store_true", help="check the files and stop: free, nothing is sent")
+    r.add_argument(
+        "--dry-run", action="store_true", help="check everything and stop: free, nothing goes to a model"
+    )
     r.add_argument("--yes", action="store_true", help="don't ask before the paid calls")
     r.add_argument(
         "--retrieval-name", default="retriev", help="Langfuse: a retrieval step's name contains this"
