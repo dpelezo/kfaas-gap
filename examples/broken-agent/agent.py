@@ -224,9 +224,8 @@ def run(folder: str, out: pathlib.Path) -> None:
         row["answer"] = agent(question)["answer"]
         row["id"] = ids[-1]
         save(out, asked, complete=False)
-        print(
-            f"{cause:18} {question}\n{'':18} {' '.join(row['answer'].split())[:90] or '(the model sent no text)'}"
-        )
+        said = " ".join(row["answer"].split())[:90] or "(the model sent no text)"
+        print(f"{cause:18} {question}\n{'':18} {said}")
     client.flush()
     save(out, asked, complete=True)
     print(f"\n{len(MISSED)} healthy and {len(asked)} broken answers in LangSmith project {PROJECT}.")
