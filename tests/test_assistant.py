@@ -109,7 +109,7 @@ def test_a_question_asked_twice_is_diagnosed_once_and_reported_for_both(session,
     _hold(session, records)
     listed = session._found(session.plan, records, [])
     assert "2 wrong answers can be diagnosed, to 1 different question." in listed
-    assert 'trace_id "t1", asked 2 times' in listed
+    assert "trace_id t1, asked 2 times" in listed
     assert "t2" not in listed
     session.diagnose("t2")  # either ID works
     session.report([("t2", ["A1"])], str(tmp_path / "out"))
@@ -214,7 +214,7 @@ def test_long_passages_are_cut_and_the_rest_can_be_read(session, small, tmp_path
     assert "2 weaker matches aren't here yet" in said
     # the answer may be in the part not read: only naming what search returned is safe
     for named in ([], ["B1"], ["A1", "B1"]):
-        with pytest.raises(GapError, match='A2 of "a" was cut short'):
+        with pytest.raises(GapError, match="A2 of a was cut short"):
             session.report([("a", named)], str(tmp_path / "out"))
     read = {"A2": texts["A2"], "B1": texts["B1"]}
     calls = 0

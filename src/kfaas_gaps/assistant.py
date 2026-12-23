@@ -100,6 +100,11 @@ def plainly(message: str) -> str:
     return message.replace("Add your docs with docs", 'Start this server with "mcp --docs FOLDER"')
 
 
+def _id(trace_id: str) -> str:
+    """A trace's ID as it is, so it can be copied, unless it holds anything an ID normally wouldn't."""
+    return trace_id if re.fullmatch(r"[\w.:-]{1,100}", trace_id) else _quoted(trace_id)
+
+
 def _shares(lengths: list[int], room: int) -> int:
     """The longest each text can be for all to fit: short ones leave their room to the others."""
     left = len(lengths)
@@ -267,13 +272,13 @@ class Session:
         for n, same in enumerate(groups, 1):
             q = same[0]
             times = f", asked {len(same)} times" if len(same) > 1 else ""
-            out.append(f"{n}. trace_id {_quoted(q.id)}{times}\n   question: {_quoted(q.text)}")
+            out.append(f"{n}. trace_id {_id(q.id)}{times}\n   question: {_quoted(q.text)}")
             out.append(
                 f"   the agent said: {_quoted(short(q.answer)) if q.answer else 'not found in the trace'}"
             )
         if plan.left_out:
             out.append(f"{count(len(plan.left_out), 'answer')} can't be diagnosed:")
-            out += [f"- {_quoted(r['id'])}: {one_line(r['reason'])}" for r in plan.left_out[:5]]
+            out += [f"- {_id(r['id'])}: {one_line(r['reason'])}" for r in plan.left_out[:5]]
             if len(plan.left_out) > 5:
                 out.append(f"- and {len(plan.left_out) - 5} more")
         why = SKIP_REASONS["skipped_without_a_retrieval_step"]
@@ -308,10 +313,8 @@ class Session:
                 return same[0]  # one diagnosis serves them all
         for r in self.plan.left_out:
             if r["id"] == trace_id:
-                raise GapError(f"{_quoted(trace_id)} can't be diagnosed: {one_line(r['reason'])}")
-        raise GapError(
-            f"{_quoted(trace_id)} isn't one of the wrong answers found. Use a trace_id from the list"
-        )
+                raise GapError(f"{_id(trace_id)} can't be diagnosed: {one_line(r['reason'])}")
+        raise GapError(f"{_id(trace_id)} isn't one of the wrong answers found. Use a trace_id from the list")
 
     def diagnose(self, trace_id: str, also_search: list[str] | None = None, more: bool = False) -> str:
         queries = [q.strip() for q in also_search or [] if q.strip()]
@@ -338,7 +341,7 @@ class Session:
         elif more:
             cut = [p for p in seen.names if seen.sent.get(p, 0) < len(self._text[p])]
             if not cut and not seen.waiting:
-                raise GapError(f"there's nothing more to send for {_quoted(trace_id)}")
+                raise GapError(f"there's nothing more to send for {_id(trace_id)}")
             if cut:
                 out.append(f"{mark} THE REST OF THE PASSAGES CUT SHORT")
                 out += self._text_of(q, seen, cut, FOUND_CHARS, mark)[0]
@@ -431,9 +434,9 @@ class Session:
         for trace_id, passages in findings:
             q = self._question(trace_id)
             if q.id not in self._seen:
-                raise GapError(f"call diagnose_wrong_answer for {_quoted(trace_id)} first")
+                raise GapError(f"call diagnose_wrong_answer for {_id(trace_id)} first")
             if q.id in named:
-                raise GapError(f"{_quoted(trace_id)} is there twice, or its question is")
+                raise GapError(f"{_id(trace_id)} is there twice, or its question is")
             named[q.id] = self._parts(q, trace_id, passages)
         made = Report(left_out=list(plan.left_out), pages=len(plan.pages), sample=self.sample)
         made.searches, made.cut, made.by_assistant = plan.searches, plan.cut, True
@@ -459,17 +462,17 @@ class Session:
         unknown = [p for p in passages if p not in parts]
         if unknown:
             raise GapError(
-                f"{_quoted(trace_id)} has no passage {_quoted(unknown[0], 40)}: use names such as A1 or B2"
+                f"{_id(trace_id)} has no passage {_quoted(unknown[0], 40)}: use names such as A1 or B2"
             )
         unread = [seen.names[p] for p in dict.fromkeys(q.parts) if seen.sent[p] < len(self._text[p])]
         if unread and not (passages and all(p.startswith("A") for p in passages)):
             raise GapError(
-                f"{', '.join(unread)} of {_quoted(trace_id)} was cut short, so the answer may be in the "
+                f"{', '.join(unread)} of {_id(trace_id)} was cut short, so the answer may be in the "
                 "rest: call diagnose_wrong_answer with more=true first"
             )
         if not passages and not seen.looked_again:
             raise GapError(
-                f"before saying nothing holds the answer to {_quoted(trace_id)}, call diagnose_wrong_answer "
+                f"before saying nothing holds the answer to {_id(trace_id)}, call diagnose_wrong_answer "
                 "again with also_search: 2 or 3 short searches in other words"
             )
         return [parts[p] for p in dict.fromkeys(passages)]
