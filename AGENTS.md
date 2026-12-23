@@ -39,7 +39,8 @@ The data tools in `tools/` and `bench/` are run by one trusted operator, on thei
 
 ## Project facts
 
-- Python 3.11+, managed with uv. Runtime dependency: numpy. Optional extra `vectors`: fastembed (local embeddings on CPU); install with `uv sync --all-extras`.
+- Python 3.11+, managed with uv. Runtime dependency: numpy. Optional extras: `vectors` is fastembed (local embeddings on CPU), and `mcp` is the MCP library, which only `src/kfaas_gaps/mcp_server.py` may import. Install both with `uv sync --all-extras`.
+- The MCP server's standard output is its connection: nothing it calls may print. No tool takes a file path or an address, because an assistant can be steered by text in a trace.
 - `src/kfaas_gaps/native/minhash.c` is compiled with `gcc -O3 -march=native -o minhash src/kfaas_gaps/native/minhash.c`.
 - Dense vectors are built in CI by `.github/workflows/vectors.yml` (on demand, free: a local model, no API), because the model downloads from HuggingFace. Vectors stay in CI as artifacts (90 days); anything that needs them (vector retrieval, T3) runs in CI too. Local work uses the keyword index.
 - Scorer scripts run from the repo root as modules, for example `uv run python -m bench.scorer.score_t6 ANSWER_KEY_DIR PAIRS_FILE`.

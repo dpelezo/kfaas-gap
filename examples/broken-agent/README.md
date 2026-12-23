@@ -46,6 +46,27 @@ The miss was a fault in the test. The answer to the Looker Studio question is in
 
 An earlier run stopped on an empty reply, before any report was made, and isn't counted.
 
+## The same test through the MCP server
+
+**Not run yet.** The mark, set on 2026-12-23 before any run: at least 4 of 5 on every line, with Claude Haiku 5.5 as the assistant. One run counts.
+
+It uses a fresh `run` of the agent. The assistant works in an empty folder, because this one holds the answers:
+
+```bash
+# from the root of this repo, with the keys set as above
+uv run --no-project --python 3.12 --with langsmith python examples/broken-agent/agent.py run --out broken-agent-mcp
+mkdir ~/gap-mcp-check && cp broken-agent-mcp/wrong.txt ~/gap-mcp-check/ && cd ~/gap-mcp-check
+claude mcp add kfaas-gap -- uvx --from "kfaas-gap[mcp] @ git+https://github.com/dpelezo/kfaas-gap" kfaas-gap mcp
+claude --model haiku
+```
+
+Ask it: *"Use kfaas-gap on the LangSmith project kfaas-gap-test. The wrong answers are the trace IDs in wrong.txt, from the last day. Diagnose every one, then make the report."* Then, from the root of this repo:
+
+```bash
+uv run --no-project --python 3.12 python examples/broken-agent/agent.py check \
+  --out broken-agent-mcp --report ~/gap-mcp-check/kfaas-gap-report/report.json
+```
+
 ## What it can't show
 
 - **It isn't an accuracy score.** 15 planted failures are far easier to tell apart than real ones. The measured results are in [`bench/results`](../../bench/results/README.md).

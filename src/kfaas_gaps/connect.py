@@ -122,12 +122,20 @@ class Api:
         raise ConnectError(f"{self.name} answered HTTP {status}")
 
 
+def is_set(name: str) -> bool:
+    """Whether a variable holds a value. An MCP client passes on "${NAME}" itself when it isn't set."""
+    value = (os.environ.get(name) or "").strip()
+    return bool(value) and not value.startswith("${")
+
+
 def _env(name: str) -> str:
     """A key from the environment. Anything that can't be a header is refused here, because the
     HTTP library would put the whole value in its error."""
     value = (os.environ.get(name) or "").strip()
     if not value:
         raise ConnectError(f"set {name}")
+    if value.startswith("${"):
+        raise ConnectError(f"{name} wasn't filled in: your assistant passed on {value}, not the key")
     if not re.fullmatch(r"[!-~]+", value):
         raise ConnectError(f"{name} has a space or a character a key can't have")
     return value
@@ -192,6 +200,10 @@ class Wrong:
         if op != "=" and (isinstance(value, (str, bool)) or value != value):
             raise ConnectError(f'"{op}" needs a number after it, not "{raw}"')
         return cls(name, op, value)
+
+    def __str__(self) -> str:
+        value = f"{self.value:g}" if isinstance(self.value, float) else str(self.value)
+        return f"{self.name}{self.op}{value.lower() if isinstance(self.value, bool) else value}"
 
     def holds(self, value: Any) -> bool:
         if self.op == "=":
@@ -500,6 +512,46 @@ class _Feedback:
         return "; ".join(parts)
 
 
+SCORES_READ = 1000  # answers (LangSmith) or scores (Langfuse) read to list what scores there are
+
+
+def _listed(names: dict[str, _Feedback]) -> str:
+    """Names come from the project, so they're quoted, which also keeps control characters out."""
+    most = sorted(names.items(), key=lambda n: -n[1].answers)[:10]
+    return ", ".join(f"{json.dumps(n)} ({f})" for n, f in most)
+
+
+def langfuse_scores(api: Api, since: datetime) -> str:
+    """The scores in the newest answers, for the user to say which one marks a wrong answer."""
+
+    def page(cursor: str | None) -> tuple[Any, Any]:
+        data = api.get("/api/public/v3/scores", fromTimestamp=_time(since), limit=100, cursor=cursor)
+        return data.get("data"), (data.get("meta") or {}).get("cursor")
+
+    names: dict[str, _Feedback] = {}
+    try:
+        for score in _newest(_pages(page), SCORES_READ)[0]:
+            value = score.get("value")
+            row = {"values": {value: 1}} if isinstance(value, str) else {"n": 1, "avg": value}
+            names.setdefault(str(score.get("name")), _Feedback()).add(row)
+    except NotFoundError:
+        raise ConnectError(
+            "this Langfuse can't list scores this way (self-hosted needs v3.179 or later). "
+            "Use --failed with a list of trace IDs"
+        ) from None
+    return _listed(names)
+
+
+def langsmith_scores(api: Api, project: str, since: datetime) -> str:
+    where = {"project_ids": [_project(api, project)], "min_start_time": _time(since), "is_root": True}
+    names: dict[str, _Feedback] = {}
+    for run in _newest(_runs(api, {**where, "selects": ["ID", "FEEDBACK_STATS"]}), SCORES_READ)[0]:
+        stats = run.get("feedback_stats")
+        for key, row in (stats if isinstance(stats, dict) else {}).items():
+            names.setdefault(str(key), _Feedback()).add(row)
+    return _listed(names)
+
+
 def _why_none(name: str, answers: int, names: dict[str, _Feedback]) -> str:
     """Why no answer matched, so the user knows what to change. Names come from the project, so
     they're quoted, which also keeps control characters out of the terminal."""
@@ -513,9 +565,10 @@ def _why_none(name: str, answers: int, names: dict[str, _Feedback]) -> str:
     if name in names:
         have = f"{names[name].answers} of {_count(answers, 'answer')} have {json.dumps(name)}"
         return f"{have}, and none is wrong by that rule. What it holds: {names[name]}."
-    most = sorted(names.items(), key=lambda n: -n[1].answers)[:10]
-    seen = ", ".join(f"{json.dumps(n)} ({f})" for n, f in most)
-    return f"It has {_count(answers, 'answer')}, and none has {json.dumps(name)}. Feedback found: {seen}."
+    return (
+        f"It has {_count(answers, 'answer')}, and none has {json.dumps(name)}. "
+        f"Feedback found: {_listed(names)}."
+    )
 
 
 def fetch_langsmith(

@@ -18,7 +18,8 @@ import json
 import os
 import tempfile
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -37,6 +38,7 @@ from kfaas_gaps.keyword_index import Hit, KeywordIndex, build
 from kfaas_gaps.llm import BudgetExceededError, BudgetUnenforceableError, LLMError
 from kfaas_gaps.trace_docs import Passages
 
+OUT = "kfaas-gap-report"  # the folder a report is saved in
 LANGFUSE_NAME = "retriev"  # a Langfuse step whose name contains this is a search, unless the user names one
 REPO = "https://github.com/dpelezo/kfaas-gap"
 CAUSE_ORDER = ("retrieval", "model", "missing_knowledge")
@@ -117,6 +119,11 @@ HOW_TRACES = (
     "A model read the text your agent retrieved for each question, then searched everything your agent "
     "retrieved for other questions, to see where each answer is."
 )
+HOW_ASSISTANT = (
+    "Your coding assistant read the text your agent retrieved for each question, and what a further search "
+    "of {where} found, and named the passages that hold each answer. kfaas-gap worked out the cause from "
+    "those. Another assistant or model can judge differently."
+)
 MODEL_CARE = "Read these yourself first: this is the cause named least reliably."
 SKIP_REASONS = {
     "skipped_without_an_id": "its trace has no ID",
@@ -171,6 +178,7 @@ class Report:
     sample: bool = False
     searches: int = 0
     cut: bool = False
+    by_assistant: bool = False  # the user's own coding assistant judged it, not a paid model
 
     def questions(self) -> int:
         """Different questions among the diagnosed: many answers can be to one."""
@@ -291,7 +299,7 @@ def prepare(
                     "id": t["id"],
                     "question": text,
                     "reason": f"{len(lost)} of {len(docs)} documents the agent retrieved aren't in the docs "
-                    f"folder, for example {lost[0][0]}",
+                    f"folder, for example {json.dumps(lost[0][0], ensure_ascii=False)}",
                 }
             )
             continue
@@ -407,6 +415,54 @@ def _short(err: LLMError) -> str:
     return str(err).partition(": ")[0]
 
 
+@contextmanager
+def indexed(pages: list[Page]) -> Iterator[KeywordIndex]:
+    """A keyword index of these pages, one document per part, deleted afterwards."""
+    with tempfile.TemporaryDirectory(prefix="kfaas-gap-") as tmp:
+        corpus, db = os.path.join(tmp, "corpus.jsonl"), os.path.join(tmp, "index.sqlite")
+        with open(corpus, "w", encoding="utf-8") as fh:
+            for page in pages:
+                for part_id, text in zip(page.part_ids(), page.parts, strict=True):
+                    row = {
+                        "doc_id": part_id,
+                        "source": "docs",
+                        "path": part_id,
+                        "date": "",
+                        "title": page.title,
+                    }
+                    fh.write(json.dumps({**row, "text": text}) + "\n")
+        build(corpus, db)
+        index = KeywordIndex(db)
+        try:
+            yield index
+        finally:
+            index.close()
+
+
+def row_of(
+    q: Question,
+    same_as: str,
+    cause: str,
+    evidence: list[str],
+    problems: list[str],
+    text_at: dict[str, str],
+    page_of: dict[str, Page],
+) -> dict[str, Any]:
+    """One diagnosed answer, as the report keeps it. `evidence` holds the parts with the answer, and
+    `same_as` the trace whose diagnosis this is: its own, or an earlier one."""
+    return {
+        "id": q.id,
+        "same_as": same_as,
+        "question": q.text,
+        "answer": short(q.answer),
+        "cause": cause,
+        "model_saw_it": reached([text_at[i] for i in evidence], q.given) if cause == "model" else None,
+        "evidence": _pages([page_of[i] for i in evidence]),
+        "retrieved": _pages(q.retrieved),
+        "problems": problems,
+    }
+
+
 def diagnose_all(
     plan: Plan,
     client: Chat,
@@ -428,65 +484,35 @@ def diagnose_all(
     page_of = {i: p for p in plan.pages for i in p.part_ids()}
     text_at = {i: text for p in plan.pages for i, text in zip(p.part_ids(), p.parts, strict=True)}
     asked: dict[tuple[str, tuple[str, ...]], tuple[str, Diagnosis]] = {}
-    with tempfile.TemporaryDirectory(prefix="kfaas-gap-") as tmp:
-        corpus, db = os.path.join(tmp, "corpus.jsonl"), os.path.join(tmp, "index.sqlite")
-        with open(corpus, "w", encoding="utf-8") as fh:
-            for page in plan.pages:
-                for part_id, text in zip(page.part_ids(), page.parts, strict=True):
-                    row = {
-                        "doc_id": part_id,
-                        "source": "docs",
-                        "path": part_id,
-                        "date": "",
-                        "title": page.title,
-                    }
-                    fh.write(json.dumps({**row, "text": text}) + "\n")
-        build(corpus, db)
-        index = KeywordIndex(db)
-        try:
-            for n, q in enumerate(plan.questions, 1):
-                progress(f"{n} of {len(plan.questions)}")
-                try:
-                    first, d = asked.get(q.key()) or (
-                        q.id,
-                        diagnose(
-                            q.text,
-                            [Hit(i, "docs", i, "", page_of[i].title, 0.0) for i in q.parts],
-                            index.search,
-                            index.text,
-                            client,
-                        ),
-                    )
-                    asked[q.key()] = first, d
-                except (BudgetExceededError, BudgetUnenforceableError) as err:
-                    report.stopped = str(err)
-                    break
-                except KeyboardInterrupt:
-                    report.stopped = "stopped by you"
-                    break
-                except LLMError as err:
-                    report.left_out.append({"id": q.id, "question": q.text, "reason": _short(err)})
-                    save()
-                    continue
-                texts = [text_at[i] for i in d.evidence]
-                report.rows.append(
-                    {
-                        "id": q.id,
-                        "same_as": first,  # the trace whose diagnosis this is: its own, or an earlier one
-                        "question": q.text,
-                        "answer": short(q.answer),
-                        "cause": d.cause,
-                        "model_saw_it": reached(texts, q.given) if d.cause == "model" else None,
-                        "evidence": _pages([page_of[i] for i in d.evidence]),
-                        "retrieved": _pages(q.retrieved),
-                        "problems": d.problems,
-                    }
+    with indexed(plan.pages) as index:
+        for n, q in enumerate(plan.questions, 1):
+            progress(f"{n} of {len(plan.questions)}")
+            try:
+                first, d = asked.get(q.key()) or (
+                    q.id,
+                    diagnose(
+                        q.text,
+                        [Hit(i, "docs", i, "", page_of[i].title, 0.0) for i in q.parts],
+                        index.search,
+                        index.text,
+                        client,
+                    ),
                 )
+                asked[q.key()] = first, d
+            except (BudgetExceededError, BudgetUnenforceableError) as err:
+                report.stopped = str(err)
+                break
+            except KeyboardInterrupt:
+                report.stopped = "stopped by you"
+                break
+            except LLMError as err:
+                report.left_out.append({"id": q.id, "question": q.text, "reason": _short(err)})
                 save()
-            else:
-                report.stopped = None
-        finally:
-            index.close()
+                continue
+            report.rows.append(row_of(q, first, d.cause, d.evidence, d.problems, text_at, page_of))
+            save()
+        else:
+            report.stopped = None
     done = {r["id"] for r in report.rows} | {r["id"] for r in report.left_out}
     if report.stopped:
         report.left_out += [
@@ -510,6 +536,7 @@ def as_json(report: Report) -> dict[str, Any]:
         "pages_searched": report.pages,
         "docs_from": "traces" if report.searches else "folder",
         "searches_read": report.searches,
+        "judged_by": "assistant" if report.by_assistant else "model",
         "by_cause": report.counts(),
         "different_questions": report.questions(),
         "questions": report.rows,
@@ -621,8 +648,9 @@ def render(report: Report) -> str:
     ]
     if report.sample:
         out.append(
-            '<div class="note"><p><strong>This is a sample.</strong> The docs and questions are made up, and '
-            "the model's replies are scripted, so it shows the report and not how accurate it is.</p></div>"
+            '<div class="note"><p><strong>This is a sample.</strong> The docs and questions are made up'
+            + ("" if report.by_assistant else ", and the model's replies are scripted")
+            + ", so it shows the report and not how accurate it is.</p></div>"
         )
     if report.stopped:
         out.append(
@@ -673,8 +701,12 @@ def render(report: Report) -> str:
                 f"<dd>{_e(r['reason'])}</dd><dt>Trace</dt><dd><code>{_e(r['id'])}</code></dd></dl></article>"
             )
         out.append("</section>")
+    how = HOW_TRACES if report.searches else HOW_FOLDER
+    if report.by_assistant:
+        where = "what your agent has found before" if report.searches else "your docs"
+        how = HOW_ASSISTANT.format(where=where)
     out.append(
-        f"<section><h2>How to read this</h2><p>{HOW_TRACES if report.searches else HOW_FOLDER}</p>"
+        f"<section><h2>How to read this</h2><p>{how}</p>"
         "<p>This file holds your users' questions and your agent's answers. Share it as carefully as "
         "your traces.</p>"
         f'<p class="soft">Made with <a href="{REPO}">kfaas-gap</a>, open source under Apache 2.0.</p>'
