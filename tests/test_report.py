@@ -85,7 +85,7 @@ def test_a_question_is_left_out_when_part_of_what_the_agent_saw_is_unknown():
     assert [q.id for q in plan.questions] == ["ok"]
     reasons = {r["id"]: r["reason"] for r in plan.left_out}
     assert reasons["lost"] == (
-        "1 of 2 documents the agent retrieved aren't in the docs folder, for example gone.md"
+        '1 of 2 documents the agent retrieved aren\'t in the docs folder, for example "gone.md"'
     )
     assert "no ID" in reasons["no-id"]
     assert "no question" in reasons["no-question"]

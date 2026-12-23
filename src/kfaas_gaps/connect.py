@@ -122,13 +122,19 @@ class Api:
         raise ConnectError(f"{self.name} answered HTTP {status}")
 
 
+def is_set(name: str) -> bool:
+    """Whether a variable holds a value. An MCP client passes on "${NAME}" itself when it isn't set."""
+    value = (os.environ.get(name) or "").strip()
+    return bool(value) and not value.startswith("${")
+
+
 def _env(name: str) -> str:
     """A key from the environment. Anything that can't be a header is refused here, because the
     HTTP library would put the whole value in its error."""
     value = (os.environ.get(name) or "").strip()
     if not value:
         raise ConnectError(f"set {name}")
-    if value.startswith("${"):  # an MCP client passes this on when the variable isn't set
+    if value.startswith("${"):
         raise ConnectError(f"{name} wasn't filled in: your assistant passed on {value}, not the key")
     if not re.fullmatch(r"[!-~]+", value):
         raise ConnectError(f"{name} has a space or a character a key can't have")

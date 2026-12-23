@@ -108,18 +108,6 @@ def test_a_bug_doesnt_send_its_details(monkeypatch):
     assert SECRET not in said
 
 
-@pytest.mark.parametrize(
-    ("said", "plain"),
-    [
-        ("--retrieval-name and --limit", "retrieval_name and limit"),
-        ("Add your docs with --docs", 'Start this server with "mcp docs FOLDER"'),
-        ("a -- b", "a -- b"),
-    ],
-)
-def test_options_are_named_as_the_tools_name_them(said, plain):
-    assert mcp_server._plainly(said) == plain.replace("mcp docs", "mcp --docs")
-
-
 def test_the_report_goes_home_when_the_client_starts_at_the_root(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     assert mcp_server.report_folder() == os.path.join(os.getcwd(), "kfaas-gap-report")

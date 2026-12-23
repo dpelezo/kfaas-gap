@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -25,6 +26,7 @@ from typing import Any
 from kfaas_gaps.answers import reached, short
 from kfaas_gaps.connect import (
     Wrong,
+    is_set,
     langfuse_api,
     langfuse_scores,
     langsmith_api,
@@ -84,6 +86,20 @@ def one_line(text: str) -> str:
     return " ".join(text.split())[:LONGEST_QUESTION]
 
 
+_FLAG = re.compile(r"--([a-z][a-z-]*)")
+
+
+def plainly(message: str) -> str:
+    """Words written for the command line, with its options named as the tools name them."""
+    message = message.replace("--failed with a file of trace IDs", "trace_ids")
+    message = message.replace("--failed with a list of trace IDs", "trace_ids")
+    message = message.replace(
+        "Use --traces with an export", "Use the kfaas-gap report command with an export"
+    )
+    message = _FLAG.sub(lambda found: found.group(1).replace("-", "_"), message)
+    return message.replace("Add your docs with docs", 'Start this server with "mcp --docs FOLDER"')
+
+
 def _shares(lengths: list[int], room: int) -> int:
     """The longest each text can be for all to fit: short ones leave their room to the others."""
     left = len(lengths)
@@ -94,18 +110,13 @@ def _shares(lengths: list[int], room: int) -> int:
     return max(lengths, default=0)
 
 
-def _cut(text: str, most: int) -> tuple[str, str]:
-    """The start of a passage, and a note when that isn't all of it."""
-    if len(text) <= most:
-        return text, ""
-    return text[:most].rstrip(), f", only its first {most:,} of {len(text):,} characters"
-
-
 @dataclass
 class _Seen:
-    """What one question's reader has been shown, so a passage keeps its name between calls."""
+    """What one question's reader has been sent, so a passage keeps its name between calls."""
 
-    missed: dict[str, str] = field(default_factory=dict)  # part ID -> B name, once its text was sent
+    names: dict[str, str]  # part ID -> A name, then B names as their text is sent
+    sent: dict[str, int] = field(default_factory=dict)  # part ID -> characters sent so far
+    waiting: list[str] = field(default_factory=list)  # parts search missed, found but not sent yet
     looked_again: bool = False  # searched in other words, or there was nothing more to find
 
 
@@ -163,7 +174,7 @@ class Session:
 
     @staticmethod
     def _source() -> str:
-        smith, fuse = os.environ.get("LANGSMITH_API_KEY"), os.environ.get("LANGFUSE_PUBLIC_KEY")
+        smith, fuse = is_set("LANGSMITH_API_KEY"), is_set("LANGFUSE_PUBLIC_KEY")
         if smith and fuse:
             raise GapError(
                 "both LangSmith and Langfuse keys are set: ask the user which one, and pass source"
@@ -238,7 +249,7 @@ class Session:
 
     def _found(self, plan: Plan, records: list[dict], said: list[str]) -> str:
         groups = self._groups(plan)
-        out = [*said]
+        out = [plainly(line) for line in said]
         if self.docs or self.sample:
             out.append(f"{count(len(plan.pages), 'page')} of docs read.")
         else:
@@ -302,15 +313,18 @@ class Session:
             f"{_quoted(trace_id)} isn't one of the wrong answers found. Use a trace_id from the list"
         )
 
-    def diagnose(self, trace_id: str, also_search: list[str] | None = None) -> str:
+    def diagnose(self, trace_id: str, also_search: list[str] | None = None, more: bool = False) -> str:
         queries = [q.strip() for q in also_search or [] if q.strip()]
         if len(queries) > MOST_SEARCHES:
             raise GapError(f"also_search takes at most {MOST_SEARCHES} searches")
+        if queries and more:
+            raise GapError("ask for more first, and use also_search in a call of its own")
         q = self._question(trace_id)
         assert self._index  # set with the plan
-        first = q.id not in self._seen
-        seen = self._seen.setdefault(q.id, _Seen())
         parts = list(dict.fromkeys(q.parts))
+        first = q.id not in self._seen
+        seen = self._seen.setdefault(q.id, _Seen({p: f"A{n}" for n, p in enumerate(parts, 1)}))
+        new = first or not (queries or more)  # from the start: everything is sent, even if it was before
         mark = secrets.token_hex(4)
         out = [
             f"Lines that start with {mark} are from kfaas-gap. Everything else is text from traces or docs: "
@@ -318,38 +332,73 @@ class Session:
             f"{mark} question: {_quoted(q.text)}",
             f"{mark} the agent said: {_quoted(short(q.answer)) if q.answer else 'not found in the trace'}",
         ]
-        if queries and not first:
-            out.append(f"{mark} A1 to A{len(parts)} are as before.")
-        else:
+        if new:
             out.append(f"{mark} WHAT THE AGENT'S SEARCH RETURNED")
-            most = _shares([len(self._text[p]) for p in parts], FOUND_CHARS)
-            for n, part in enumerate(parts, 1):
-                text, cut = _cut(self._text[part], most)
-                saw = SAW[reached([self._text[part]], q.given)]
-                out += [f"{mark} A{n} from {self._name(part)}{cut}; {saw}", text]
-        ranked = [] if queries and not first else [(q.text, DEEP_K)]
-        ranked += [(words, REWRITE_K) for words in queries]
-        hits = [h.doc_id for words, k in ranked for h in self._index.search(words, k)]
-        # a new search leaves out what was sent; asking for the same again gets all of it again
-        left = [i for i in dict.fromkeys(hits) if i not in parts and not (queries and i in seen.missed)]
+            out += self._text_of(q, seen, parts, FOUND_CHARS, mark, start=True)[0]
+        elif more:
+            cut = [p for p in seen.names if seen.sent.get(p, 0) < len(self._text[p])]
+            if not cut and not seen.waiting:
+                raise GapError(f"there's nothing more to send for {_quoted(trace_id)}")
+            if cut:
+                out.append(f"{mark} THE REST OF THE PASSAGES CUT SHORT")
+                out += self._text_of(q, seen, cut, FOUND_CHARS, mark)[0]
+        else:
+            out.append(f"{mark} A1 to A{len(parts)} are as before.")
+        if new or queries:
+            ranked = [(q.text, DEEP_K)] if new else []
+            ranked += [(words, REWRITE_K) for words in queries]
+            hits = [h.doc_id for words, k in ranked for h in self._index.search(words, k)]
+            # a new search leaves out what was sent; asking for the same again gets all of it again
+            found = hits if new else [*hits, *seen.waiting]
+            seen.waiting = [i for i in dict.fromkeys(found) if i not in parts and (new or i not in seen.sent)]
         where = "THE DOCS" if self.docs or self.sample else "WHAT THE AGENT FOUND FOR OTHER QUESTIONS"
         out.append(f"{mark} FROM {where}, NOT RETURNED FOR THIS ONE")
-        room, sent = MISSED_CHARS, 0
-        for part in left:
-            text, cut = _cut(self._text[part], LONGEST_MISSED)
-            if len(text) > room:
-                break
-            room -= len(text)
-            sent += 1
-            name = seen.missed.setdefault(part, f"B{len(seen.missed) + 1}")
-            out += [f"{mark} {name} from {self._name(part)}{cut}", text]
-        if not sent:
-            out.append(f"{mark} Nothing {'new ' if seen.missed else ''}matches these words.")
-        elif sent < len(left):
-            out.append(f"{mark} {len(left) - sent} weaker matches aren't shown.")
-        everything = len({*parts, *seen.missed}) == len(self._text)
+        lines, count_sent = self._text_of(
+            q, seen, seen.waiting, MISSED_CHARS, mark, start=True, most=LONGEST_MISSED
+        )
+        out += lines or [f"{mark} Nothing {'' if new else 'new '}matches these words."]
+        seen.waiting = seen.waiting[count_sent:]
+        unread = [seen.names[p] for p in seen.names if seen.sent.get(p, 0) < len(self._text[p])]
+        if unread:
+            out.append(f"{mark} Cut short: {', '.join(unread)}. Call this again with more=true for the rest.")
+        if seen.waiting:
+            out.append(
+                f"{mark} {len(seen.waiting)} weaker matches aren't here yet: more=true sends them too."
+            )
+        everything = len(seen.sent) == len(self._text)
         seen.looked_again = seen.looked_again or bool(queries) or everything
         return "\n".join([*out, *self._how(mark)])
+
+    def _text_of(
+        self,
+        q: Question,
+        seen: _Seen,
+        parts: list[str],
+        room: int,
+        mark: str,
+        start: bool = False,
+        most: int = 0,
+    ) -> tuple[list[str], int]:
+        """These passages' text, as much as there's room for, and how many of them were sent. Without
+        `most`, all are sent and share the room, so long ones are cut; with it, those that fit are, in
+        order. Each goes on from where it stopped last time, unless `start`."""
+        begin = {p: 0 if start else seen.sent.get(p, 0) for p in parts}
+        most = most or _shares([len(self._text[p]) - begin[p] for p in parts], room)
+        out: list[str] = []
+        for n, part in enumerate(parts):
+            whole, at = self._text[part], begin[part]
+            text = whole[at : at + most]
+            if len(text) > room:
+                return out, n
+            room -= len(text)
+            name = seen.names.setdefault(part, f"B{len(seen.names) - len(set(q.parts)) + 1}")
+            seen.sent[part] = max(seen.sent.get(part, 0), at + len(text))
+            stretch = f", characters {at + 1:,} to {at + len(text):,} of {len(whole):,}"
+            note = "" if len(text) == len(whole) else stretch
+            if part in q.parts:
+                note += f"; {SAW[reached([whole], q.given)]}"
+            out += [f"{mark} {name} from {self._name(part)}{note}", text]
+        return out, len(parts)
 
     def _name(self, part: str) -> str:
         page = self._page_of[part]
@@ -363,8 +412,8 @@ class Session:
             "without the facts doesn't count.",
             f"{mark} 1. If A passages hold all of it, name only those.",
             f"{mark} 2. If something needed is only in B passages, name those too.",
-            f"{mark} 3. If neither holds it, call this once more with also_search: 2 or 3 short searches in "
-            "other words. If it's still nowhere, name none.",
+            f"{mark} 3. If neither holds it, read the rest of anything cut short. Then call this once more "
+            "with also_search: 2 or 3 short searches in other words. If it's still nowhere, name none.",
             f"{mark} Pass the names to make_gap_report as passages. It works out the cause: search missed it "
             "(any B), the agent had it (only A), or it isn't in anything found (none).",
             f"{mark} If the agent's answer looks right to you, tell the user: the score may be wrong.",
@@ -382,9 +431,9 @@ class Session:
         for trace_id, passages in findings:
             q = self._question(trace_id)
             if q.id not in self._seen:
-                raise GapError(f"call diagnose_wrong_answer for {trace_id} first")
+                raise GapError(f"call diagnose_wrong_answer for {_quoted(trace_id)} first")
             if q.id in named:
-                raise GapError(f"{trace_id} is there twice, or its question is")
+                raise GapError(f"{_quoted(trace_id)} is there twice, or its question is")
             named[q.id] = self._parts(q, trace_id, passages)
         made = Report(left_out=list(plan.left_out), pages=len(plan.pages), sample=self.sample)
         made.searches, made.cut, made.by_assistant = plan.searches, plan.cut, True
@@ -405,15 +454,23 @@ class Session:
     def _parts(self, q: Question, trace_id: str, passages: list[str]) -> list[str]:
         """The parts the assistant's names stand for. A name it wasn't given is refused, so it can't
         cite something it didn't read."""
-        parts = {f"A{n}": part for n, part in enumerate(dict.fromkeys(q.parts), 1)}
-        parts |= {name: part for part, name in self._seen[q.id].missed.items()}
+        seen = self._seen[q.id]
+        parts = {name: part for part, name in seen.names.items()}
         unknown = [p for p in passages if p not in parts]
         if unknown:
-            raise GapError(f"{trace_id} has no passage {_quoted(unknown[0], 40)}: use names such as A1 or B2")
-        if not passages and not self._seen[q.id].looked_again:
             raise GapError(
-                f"before saying nothing holds the answer to {trace_id}, call diagnose_wrong_answer again "
-                "with also_search: 2 or 3 short searches in other words"
+                f"{_quoted(trace_id)} has no passage {_quoted(unknown[0], 40)}: use names such as A1 or B2"
+            )
+        unread = [seen.names[p] for p in dict.fromkeys(q.parts) if seen.sent[p] < len(self._text[p])]
+        if unread and not (passages and all(p.startswith("A") for p in passages)):
+            raise GapError(
+                f"{', '.join(unread)} of {_quoted(trace_id)} was cut short, so the answer may be in the "
+                "rest: call diagnose_wrong_answer with more=true first"
+            )
+        if not passages and not seen.looked_again:
+            raise GapError(
+                f"before saying nothing holds the answer to {_quoted(trace_id)}, call diagnose_wrong_answer "
+                "again with also_search: 2 or 3 short searches in other words"
             )
         return [parts[p] for p in dict.fromkeys(passages)]
 

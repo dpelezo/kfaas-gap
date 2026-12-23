@@ -299,7 +299,7 @@ def prepare(
                     "id": t["id"],
                     "question": text,
                     "reason": f"{len(lost)} of {len(docs)} documents the agent retrieved aren't in the docs "
-                    f"folder, for example {lost[0][0]}",
+                    f"folder, for example {json.dumps(lost[0][0], ensure_ascii=False)}",
                 }
             )
             continue
