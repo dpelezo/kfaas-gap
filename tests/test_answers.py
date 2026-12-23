@@ -8,6 +8,7 @@ from kfaas_gaps.answers import (
     LONGEST_ANSWER,
     Given,
     answer_of,
+    given_for_answer,
     reached,
     same_question,
     short,
@@ -25,7 +26,9 @@ def _run(trace, name, kind, parent=None, **fields):
     }
 
 
-def _agent(trace, context, question="Who founded LangChain?", answer="Sam Altman created it.", fact=FACT):
+def _agent(
+    trace, context, question="Who founded LangChain?", answer="Sam Altman created it.", fact: object = FACT
+):
     """An agent that plans, searches through a tool, and responds, as LangSmith stores it."""
     prompt = {"messages": [[{"lc": 1, "id": ["m", "SystemMessage"], "kwargs": {"content": context}}]]}
     return [
@@ -151,7 +154,7 @@ def test_the_cost_says_whats_missing():
     assert cli.spent(usage) == "$0.0000 for 5 model replies"  # free isn't the same as no price
     usage |= {"cost_usd": 0.02, "unpriced_calls": 2, "unconfirmed_cost_usd": 0.01}
     assert cli.spent(usage) == (
-        "$0.0200 for 3 of 5 model replies (the rest came with no price), and up to about $0.0100 more for "
+        "$0.0200 for 3 of 5 model replies (the rest had no price), and up to about $0.0100 more for "
         "calls that timed out and may have been billed"
     )
 
@@ -228,8 +231,6 @@ def test_small_pieces():
     assert words('Caf\\u00e9\\nopen, "NOW"') == ["café", "open", "now"]
     assert same_question("Who is it?") == same_question("who  is it")
     assert same_question("?!") == "?!"
-    assert (
-        given_to_model([{"type": "SPAN", "input": "x"}, {"type": "GENERATION", "input": {"a": ["B c"]}}])
-        == "b c"
-    )
+    steps = [{"type": "SPAN", "input": "x"}, {"type": "GENERATION", "input": {"a": ["B c"]}}]
+    assert given_for_answer(steps, "").texts == [["b", "c"]]
     assert len(short("x" * 5000)) == LONGEST_ANSWER + 2

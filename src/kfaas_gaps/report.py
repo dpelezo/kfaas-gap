@@ -66,8 +66,8 @@ REACHED = {
     ),
     "partly": (
         "The model saw only part of it",
-        "The model that wrote the answer was given some of this text and not the rest. Check whether the part "
-        "with the answer was cut short, dropped or never returned.",
+        "The model that wrote the answer was given some of this text, not all of it. Check whether the "
+        "part with the answer was cut short, dropped or never returned.",
     ),
     "unknown": (
         "Can't tell whether the model saw it",

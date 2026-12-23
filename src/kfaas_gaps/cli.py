@@ -110,9 +110,7 @@ def spent(usage: dict[str, Any]) -> str:
         tokens = usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)
         said = f"{tokens:,} tokens for {of} (the provider gave no price)"
     elif unpriced:
-        said = (
-            f"${usage.get('cost_usd', 0):.4f} for {replies - unpriced} of {of} (the rest came with no price)"
-        )
+        said = f"${usage.get('cost_usd', 0):.4f} for {replies - unpriced} of {of} (the rest had no price)"
     else:
         said = f"${usage.get('cost_usd', 0):.4f} for {of}"
     dollars, tokens = usage.get("unconfirmed_cost_usd"), usage.get("unconfirmed_tokens")

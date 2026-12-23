@@ -56,6 +56,7 @@ def test_a_call_counts_tokens_cost_and_host():
         "budget_unenforceable": None,
         "unconfirmed_tokens": 0,
         "cost_usd": 0.001,
+        "unpriced_calls": 0,
         "cost_cap_usd": None,
         "unconfirmed_cost_usd": 0.0,
         "providers": {"FakeHost": 1},
