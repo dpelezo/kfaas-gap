@@ -1,18 +1,26 @@
 [project]
 name = "kfaas-gap"
-version = "0.0.1"
-description = "Find why an AI agent fails, from its traces and the search index you already have."
-readme = "README.md"
+version = "0.1.0"
+description = "Find out why your AI agent gets answers wrong, from its LangSmith or Langfuse traces. Works from Claude Code over MCP."
+readme = "PYPI.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
-dependencies = [
-    "numpy>=2.2",
+authors = [{ name = "Domingos Pelezo" }]
+keywords = ["ai-agents", "rag", "mcp", "langsmith", "langfuse", "evaluation"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Debuggers",
 ]
+dependencies = []
 
 [project.optional-dependencies]
 vectors = [
     "fastembed>=0.7",
+    "numpy>=2.2",
 ]
 mcp = [
     "mcp>=2.4,<3",
@@ -22,7 +30,9 @@ mcp = [
 kfaas-gap = "kfaas_gaps.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/dpelezo/kfaas-gap"
+Repository = "https://github.com/dpelezo/kfaas-gap"
+Changelog = "https://github.com/dpelezo/kfaas-gap/blob/main/CHANGELOG.md"
+Issues = "https://github.com/dpelezo/kfaas-gap/issues"
 
 [build-system]
 requires = ["uv_build>=0.9,<1"]
@@ -30,6 +40,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "numpy>=2.2",
     "pyright>=1.1.414",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
