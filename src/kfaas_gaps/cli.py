@@ -37,6 +37,7 @@ from kfaas_gaps.import_traces import is_search_run, load_records
 from kfaas_gaps.llm import ChatClient, LLMError
 from kfaas_gaps.report import (
     LANGFUSE_NAME,
+    REACHED,
     SKIP_REASONS,
     Plan,
     Report,
@@ -104,6 +105,19 @@ def _finish(report: Report, out: str) -> int:
     page = write(report, out)
     for cause, n in report.counts().items():
         _say(f"  {cause.replace('_', ' ')}: {n}")
+        if cause == "model":
+            for saw, (name, _) in REACHED.items():
+                some = sum(r["model_saw_it"] == saw for r in report.rows)
+                if some:
+                    _say(f"    {name[0].lower()}{name[1:]}: {some}")
+    if report.questions() < len(report.rows):
+        _say(f"Different questions: {report.questions()} (some were asked more than once).")
+    calls = report.usage.get("calls")
+    if calls:
+        tokens = report.usage.get("prompt_tokens", 0) + report.usage.get("completion_tokens", 0)
+        cost = report.usage.get("cost_usd")
+        spent = f"${cost:.4f}" if cost else f"{tokens:,} tokens (the provider gave no price)"
+        _say(f"Cost: {spent}, {count(calls, 'model call')}.")
     if report.stopped:
         _say(f"Incomplete: {report.stopped}.")
     _say(f"Report: {os.path.abspath(page)}")

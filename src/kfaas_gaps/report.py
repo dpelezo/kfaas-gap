@@ -7,8 +7,8 @@ Without a folder, `prepare_from_traces` uses the passages the traces hold (kfaas
 `diagnose_all` runs the detector (paid, unless given a stand-in client) and `write` saves
 index.html, a page with no scripts and nothing loaded from elsewhere, and report.json.
 
-Both files hold the questions and page names, so they're as private as the traces. Neither holds
-document text.
+Both files hold the questions, the agent's answers and page names, so they're as private as the
+traces. Neither holds document text.
 """
 
 from __future__ import annotations
@@ -22,7 +22,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from kfaas_gaps.detector import BATCH, DEEP_K, REWRITE_K, REWRITES, Chat, diagnose
+from kfaas_gaps.answers import answer_of, given_to_model, reached, same_question, short
+from kfaas_gaps.detector import BATCH, DEEP_K, REWRITE_K, REWRITES, Chat, Diagnosis, diagnose
 from kfaas_gaps.docs_folder import Page, match
 from kfaas_gaps.import_traces import (
     DOC_KEYS,
@@ -34,7 +35,7 @@ from kfaas_gaps.import_traces import (
 )
 from kfaas_gaps.keyword_index import Hit, KeywordIndex, build
 from kfaas_gaps.llm import BudgetExceededError, BudgetUnenforceableError, LLMError
-from kfaas_gaps.trace_docs import Passages
+from kfaas_gaps.trace_docs import Passages, documents_in, text_of
 
 LANGFUSE_NAME = "retriev"  # a Langfuse step whose name contains this is a search, unless the user names one
 REPO = "https://github.com/dpelezo/kfaas-gap"
@@ -54,6 +55,29 @@ CAUSE_TEXT = {
         "Not found in the docs",
         "Neither the pages the agent read nor a deeper search held the answer.",
         "Write the missing page, once you've checked that it isn't there under other words.",
+    ),
+}
+# "The agent had it", told apart by whether its model was given what search found (kfaas_gaps.answers)
+REACHED = {
+    "no": (
+        "The model never saw it",
+        "Search found the text, but it isn't in anything the model was given. Check the code that passes "
+        "search results to the model. If a step summarises them first, check what it leaves out.",
+    ),
+    "partly": (
+        "The model saw only part of it",
+        "Some of the text search found is missing from what the model was given. Check for results being "
+        "cut short or dropped.",
+    ),
+    "unknown": (
+        "Can't tell whether the model saw it",
+        "The trace doesn't hold what the model was given, or the text is too short to look for. Open the "
+        "trace and check that first.",
+    ),
+    "yes": (
+        "The model saw it and didn't use it",
+        "The text was in what the model was given. Tell the prompt to answer only from the search results "
+        "and to say when they don't hold the answer, or try another model.",
     ),
 }
 # without a docs folder: what's searched is only what the agent has found before
@@ -93,6 +117,7 @@ HOW_TRACES = (
     "A model read the text your agent retrieved for each question, then searched everything your agent "
     "retrieved for other questions, to see where each answer is."
 )
+MODEL_CARE = "Read these yourself first: this is the cause named least reliably."
 SKIP_REASONS = {
     "skipped_without_an_id": "its trace has no ID",
     "skipped_without_a_question": "no question was found in its trace",
@@ -110,6 +135,13 @@ class Question:
     text: str
     retrieved: list[Page]
     parts: list[str]  # IDs of the parts the agent was given: whole pages, or passages from traces
+    answer: str = ""  # what the agent said
+    given: str = ""  # the words its model was given
+    found: list[str] | None = None  # with a docs folder: the text search returned, if the trace has it
+
+    def key(self) -> tuple[str, tuple[str, ...]]:
+        """Two questions with one key get one diagnosis: the same words, and the same documents."""
+        return same_question(self.text), tuple(self.parts)
 
 
 @dataclass
@@ -126,7 +158,7 @@ class Plan:
         """The most model calls the detector can make, not counting retries: for every
         question, every retrieved part, the deeper search, the rewrite and its results."""
         after = -(-DEEP_K // BATCH) + 1 + -(-REWRITES * REWRITE_K // BATCH)
-        return sum(-(-len(q.parts) // BATCH) + after for q in self.questions)
+        return sum(-(-len(parts) // BATCH) + after for _, parts in {q.key() for q in self.questions})
 
 
 @dataclass
@@ -139,6 +171,10 @@ class Report:
     sample: bool = False
     searches: int = 0
     cut: bool = False
+
+    def questions(self) -> int:
+        """Different questions among the diagnosed: many answers can be to one."""
+        return len({same_question(r["question"]) for r in self.rows})
 
     def text(self) -> dict[str, tuple[str, str, str]]:
         return TRACES_TEXT if self.searches else CAUSE_TEXT
@@ -242,6 +278,7 @@ def prepare(
             )
         else:
             traces.append(made[0])
+    group_of = dict(groups)
     names = {t["id"]: [(d["path"], d["doc_id"]) for d in _documents(t)] for t in traces}
     matched, prefix = match({n for docs in names.values() for n in docs}, pages)
     questions = []
@@ -260,7 +297,10 @@ def prepare(
             continue
         # several passages of one page are one page here
         found = list(dict.fromkeys(matched[d] for d in docs))
-        questions.append(Question(t["id"], text, found, [i for p in found for i in p.part_ids()]))
+        answer, given = _said(group_of[t["id"]], source)
+        returned = _returned(group_of[t["id"]], source, retrieval_name)
+        parts = [i for p in found for i in p.part_ids()]
+        questions.append(Question(t["id"], text, found, parts, answer, given, returned))
     return Plan(questions, left_out, prefix, pages)
 
 
@@ -270,6 +310,26 @@ class _Steps(Importer):
     def trace(self, trace_id: Any, question_input: Any, steps: list[Any]) -> dict | None:
         question = question_of(question_input, self.question_keys)
         return {"id": trace_id, "question": question, "steps": steps}
+
+
+def _said(group: list[dict], source: str) -> tuple[str, str]:
+    """What the agent answered in this trace, and the words its model was given."""
+    if source == "langfuse":
+        return answer_of(group[0].get("output")), given_to_model(group[0]["observations"])
+    root = next((r for r in group if not r.get("parent_run_id")), {})
+    return answer_of(root.get("outputs")), given_to_model(group)
+
+
+def _returned(group: list[dict], source: str, retrieval_name: str) -> list[str]:
+    """The text this trace's searches returned."""
+    steps = _Steps(DOC_KEYS, QUESTION_KEYS)
+    name = (retrieval_name or LANGFUSE_NAME).lower()
+    made = (
+        from_langfuse(group, steps, name)
+        if source == "langfuse"
+        else from_langsmith(group, steps, retrieval_name)
+    )
+    return [t for m in made for output in m["steps"] for d in documents_in(output) if (t := text_of(d))]
 
 
 def prepare_from_traces(
@@ -335,12 +395,14 @@ def prepare_from_traces(
     pages = passages.pages()
     page_at = {p.path: p for p in pages}
     ids = {p.path: p.part_ids() for p in pages}  # only now: a page's IDs depend on all its passages
+    group_of = dict(groups)
     ready = [
         Question(
             trace_id,
             text,
             list(dict.fromkeys(page_at[path] for path, _ in places)),
             [ids[path][n] for path, n in places],
+            *_said(group_of[trace_id], source),
         )
         for trace_id, text, places in questions
     ]
@@ -375,6 +437,8 @@ def diagnose_all(
         keep(report)
 
     page_of = {i: p for p in plan.pages for i in p.part_ids()}
+    text_at = {i: text for p in plan.pages for i, text in zip(p.part_ids(), p.parts, strict=True)}
+    asked: dict[tuple[str, tuple[str, ...]], Diagnosis] = {}
     with tempfile.TemporaryDirectory(prefix="kfaas-gap-") as tmp:
         corpus, db = os.path.join(tmp, "corpus.jsonl"), os.path.join(tmp, "index.sqlite")
         with open(corpus, "w", encoding="utf-8") as fh:
@@ -394,13 +458,14 @@ def diagnose_all(
             for n, q in enumerate(plan.questions, 1):
                 progress(f"{n} of {len(plan.questions)}")
                 try:
-                    d = diagnose(
+                    d = asked.get(q.key()) or diagnose(
                         q.text,
                         [Hit(i, "docs", i, "", page_of[i].title, 0.0) for i in q.parts],
                         index.search,
                         index.text,
                         client,
                     )
+                    asked[q.key()] = d
                 except (BudgetExceededError, BudgetUnenforceableError) as err:
                     report.stopped = str(err)
                     break
@@ -411,11 +476,14 @@ def diagnose_all(
                     report.left_out.append({"id": q.id, "question": q.text, "reason": _short(err)})
                     save()
                     continue
+                texts = [text_at[i] for i in d.evidence] if q.found is None else q.found
                 report.rows.append(
                     {
                         "id": q.id,
                         "question": q.text,
+                        "answer": short(q.answer),
                         "cause": d.cause,
+                        "model_saw_it": reached(texts, q.given) if d.cause == "model" else None,
                         "evidence": _pages([page_of[i] for i in d.evidence]),
                         "retrieved": _pages(q.retrieved),
                         "problems": d.problems,
@@ -450,6 +518,7 @@ def as_json(report: Report) -> dict[str, Any]:
         "docs_from": "traces" if report.searches else "folder",
         "searches_read": report.searches,
         "by_cause": report.counts(),
+        "different_questions": report.questions(),
         "questions": report.rows,
         "not_diagnosed": report.left_out,
         "usage": report.usage,
@@ -476,6 +545,7 @@ padding:12px 0;color:inherit;text-decoration:none}.counts a:hover span{text-deco
 article{border-top:1px solid var(--line);padding:18px 0;overflow-wrap:anywhere}
 dl{margin:0;display:grid;grid-template-columns:150px 1fr;gap:4px 16px;font-size:15px}
 dt{color:var(--soft)}dd{margin:0}ul.pages{list-style:none;margin:0;padding:0}
+.group{margin:24px 0 12px}.said li+li{margin-top:8px}h3 .soft{font-weight:400;font-size:15px}
 code{font-size:13px;color:var(--soft)}
 @media(max-width:560px){dl{grid-template-columns:1fr}dd{margin-bottom:8px}}
 """
@@ -511,9 +581,36 @@ def _headline(report: Report) -> str:
             "model": "were likely the agent not using text it was given",
             "missing_knowledge": "weren't answered by anything your agent has found",
         }[top]
+    if top == "model" and all(r["model_saw_it"] == "no" for r in report.rows if r["cause"] == top):
+        said = "were likely text search found but the model never saw"
     if list(counts.values()).count(counts[top]) > 1:
         return f"{total} wrong answers, sorted by likely cause"
     return f"{counts[top]} of {total} wrong answers {said}"
+
+
+def _articles(rows: list[dict[str, Any]]) -> str:
+    """One entry per question: answers to the same words, with the same documents, share one."""
+    alike: dict[tuple, list[dict[str, Any]]] = {}
+    for r in rows:
+        documents = tuple(p["path"] for p in r["evidence"]), tuple(p["path"] for p in r["retrieved"])
+        alike.setdefault((same_question(r["question"]), *documents), []).append(r)
+    out = []
+    for same in alike.values():
+        r = same[0]
+        asked = f' <span class="soft">asked {len(same)} times</span>' if len(same) > 1 else ""
+        out.append(f"<article><h3>{_e(r['question'])}{asked}</h3><dl>")
+        said = list(dict.fromkeys(s["answer"] for s in same if s["answer"]))
+        items = "".join(f"<li>{_e(a)}</li>" for a in said) or "<li>Not found in the trace</li>"
+        out.append(f'<dt>The agent said</dt><dd><ul class="pages said">{items}</ul></dd>')
+        if r["evidence"]:
+            out.append(f"<dt>Likely answer in</dt><dd>{_page_list(r['evidence'])}</dd>")
+        out.append(f"<dt>Search returned</dt><dd>{_page_list(r['retrieved'])}</dd>")
+        problems = list(dict.fromkeys(p for s in same for p in s["problems"]))
+        if problems:
+            out.append(f"<dt>Check by hand</dt><dd>{_e('; '.join(problems))}</dd>")
+        traces = "<br>".join(f"<code>{_e(s['id'])}</code>" for s in same)
+        out.append(f"<dt>{'Traces' if len(same) > 1 else 'Trace'}</dt><dd>{traces}</dd></dl></article>")
+    return "".join(out)
 
 
 def render(report: Report) -> str:
@@ -525,7 +622,8 @@ def render(report: Report) -> str:
         f'<meta http-equiv="Content-Security-Policy" content="{_POLICY}">',
         '<meta name="viewport" content="width=device-width,initial-scale=1"><title>Gap report</title>',
         f"<style>{_STYLE}</style></head><body><main><h1>{_e(_headline(report))}</h1>",
-        f'<p class="soft">{count(len(report.rows), "question")} diagnosed against '
+        f'<p class="soft">{count(len(report.rows), "wrong answer")} to '
+        f"{count(report.questions(), 'different question')}, diagnosed against "
         f"{count(report.pages, 'document' if report.searches else 'page')} "
         f"{'from your traces' if report.searches else 'of docs'}.</p>",
     ]
@@ -560,18 +658,17 @@ def render(report: Report) -> str:
         title, what, fix = report.text()[cause]
         rows = [r for r in report.rows if r["cause"] == cause]
         out.append(f'<section id="{cause}"><h2>{title} ({len(rows)})</h2>')
-        if rows:
-            out.append(f"<p>{what}</p><p><strong>What to do:</strong> {fix}</p>")
-        else:
+        if not rows:
             out.append('<p class="soft">None of these questions.</p>')
-        for r in rows:
-            out.append(f"<article><h3>{_e(r['question'])}</h3><dl>")
-            if r["evidence"]:
-                out.append(f"<dt>Likely answer</dt><dd>{_page_list(r['evidence'])}</dd>")
-            out.append(f"<dt>The agent read</dt><dd>{_page_list(r['retrieved'])}</dd>")
-            if r["problems"]:
-                out.append(f"<dt>Check by hand</dt><dd>{_e('; '.join(r['problems']))}</dd>")
-            out.append(f"<dt>Trace</dt><dd><code>{_e(r['id'])}</code></dd></dl></article>")
+        elif cause != "model":
+            out.append(f"<p>{what}</p><p><strong>What to do:</strong> {fix}</p>{_articles(rows)}")
+        else:
+            out.append(f"<p>{what} {MODEL_CARE}</p>")
+            for saw, (name, todo) in REACHED.items():
+                some = [r for r in rows if r["model_saw_it"] == saw]
+                if some:
+                    out.append(f'<p class="group"><strong>{name} ({len(some)}).</strong> {todo}</p>')
+                    out.append(_articles(some))
         out.append("</section>")
     if report.left_out:
         out.append(
@@ -586,7 +683,8 @@ def render(report: Report) -> str:
         out.append("</section>")
     out.append(
         f"<section><h2>How to read this</h2><p>{HOW_TRACES if report.searches else HOW_FOLDER}</p>"
-        "<p>This file holds your users' questions. Share it as carefully as your traces.</p>"
+        "<p>This file holds your users' questions and your agent's answers. Share it as carefully as "
+        "your traces.</p>"
         f'<p class="soft">Made with <a href="{REPO}">kfaas-gap</a>, open source under Apache 2.0.</p>'
         "</section></main></body></html>\n"
     )

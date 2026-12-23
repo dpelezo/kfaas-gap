@@ -305,6 +305,7 @@ def _langfuse_trace(api: Api, trace_id: str, since: datetime, until: datetime) -
         "id": trace_id,
         # with no single root there's no telling which input is the question: it's left out later
         "input": parsed(roots[0].get("input")) if len(roots) == 1 else None,
+        "output": parsed(roots[0].get("output")) if len(roots) == 1 else None,
         "observations": [{**r, "output": parsed(r.get("output"))} for r in rows],
     }
 
