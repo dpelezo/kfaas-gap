@@ -132,6 +132,13 @@ def test_a_run_breaks_each_question_as_planned_and_keeps_that_out_of_the_traces(
         agent.main(["run", "--docs", str(docs), "--out", str(out)])
 
 
+def test_a_run_goes_on_when_the_model_sends_no_text(docs, tmp_path, monkeypatch, langsmith, capsys):
+    monkeypatch.setattr(agent, "ask_model", lambda messages: ("", 0.0))
+    assert agent.main(["run", "--docs", str(docs), "--out", str(tmp_path / "out")]) == 0
+    assert json.loads((tmp_path / "out" / "expected.json").read_text())["complete"] is True
+    assert capsys.readouterr().out.count("(the model sent no text)") == 15
+
+
 def test_a_run_that_stops_keeps_every_question_and_cant_pass(docs, tmp_path, monkeypatch, langsmith):
     def fails(messages, calls=[]):  # noqa: B006
         calls.append(1)
@@ -149,7 +156,7 @@ def test_a_run_that_stops_keeps_every_question_and_cant_pass(docs, tmp_path, mon
 
 def test_the_model_is_asked_with_the_key_in_the_header_only(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-not-a-real-key")
-    seen = []
+    seen, texts = [], ["hi", None]
 
     class Reply:
         def __enter__(self):
@@ -159,9 +166,12 @@ def test_the_model_is_asked_with_the_key_in_the_header_only(monkeypatch):
             return None
 
         def read(self, *_):
-            return json.dumps({"choices": [{"message": {"content": "hi"}}], "usage": {"cost": 0.5}}).encode()
+            return json.dumps(
+                {"choices": [{"message": {"content": texts.pop(0)}}], "usage": {"cost": 0.5}}
+            ).encode()
 
     monkeypatch.setattr(agent.urllib.request, "urlopen", lambda r, timeout: seen.append(r) or Reply())
     assert agent.ask_model([{"role": "user", "content": "q"}]) == ("hi", 0.5)
+    assert agent.ask_model([]) == ("", 0.5)  # a reply with no text
     assert seen[0].get_header("Authorization") == "Bearer sk-test-not-a-real-key"
     assert b"sk-test" not in seen[0].data

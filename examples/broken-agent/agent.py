@@ -30,6 +30,7 @@ from collections import Counter
 
 PASS = 4  # of the 5 questions for each cause
 TOP = 4  # passages a search returns
+ANSWER_TOKENS = 1000  # room for a model that thinks first: at 200 one came back with no text
 PROJECT = "kfaas-gap-test"
 MODEL = "anthropic/claude-haiku-5.5"
 
@@ -146,7 +147,11 @@ def problems(search: Search) -> list[str]:
 
 
 def ask_model(messages: list[dict[str, str]]) -> tuple[str, float]:
-    body = {"model": os.environ.get("AGENT_MODEL") or MODEL, "messages": messages, "max_tokens": 200}
+    body = {
+        "model": os.environ.get("AGENT_MODEL") or MODEL,
+        "messages": messages,
+        "max_tokens": ANSWER_TOKENS,
+    }
     request = urllib.request.Request(
         "https://openrouter.ai/api/v1/chat/completions",
         data=json.dumps(body).encode(),
@@ -157,7 +162,9 @@ def ask_model(messages: list[dict[str, str]]) -> tuple[str, float]:
     )
     with urllib.request.urlopen(request, timeout=90) as reply:
         data = json.load(reply)
-    return data["choices"][0]["message"]["content"], float(data.get("usage", {}).get("cost") or 0)
+    # a reply can hold no text, which is a failed answer like any other
+    answer = data["choices"][0]["message"].get("content") or ""
+    return answer, float(data.get("usage", {}).get("cost") or 0)
 
 
 def run(folder: str, out: pathlib.Path) -> None:
@@ -217,7 +224,9 @@ def run(folder: str, out: pathlib.Path) -> None:
         row["answer"] = agent(question)["answer"]
         row["id"] = ids[-1]
         save(out, asked, complete=False)
-        print(f"{cause:18} {question}\n{'':18} {' '.join(row['answer'].split())[:90]}")
+        print(
+            f"{cause:18} {question}\n{'':18} {' '.join(row['answer'].split())[:90] or '(the model sent no text)'}"
+        )
     client.flush()
     save(out, asked, complete=True)
     print(f"\n{len(MISSED)} healthy and {len(asked)} broken answers in LangSmith project {PROJECT}.")
