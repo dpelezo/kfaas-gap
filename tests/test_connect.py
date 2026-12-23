@@ -394,9 +394,12 @@ def test_a_list_without_an_end_is_refused_and_not_cut():
         ([None, {}], "It has 2 answers, and none has feedback"),
         (
             [{"thumbs\x1b[2J": {"n": 1, "avg": 0}}, {}],
-            r'none has "good"\. Feedback found: "thumbs\\u001b\[2J" \(1\)',
+            r'none has "good"\. Feedback found: "thumbs\\u001b\[2J" \(1; average 0\)',
         ),
-        ([{"good": {"n": 1, "avg": 1}}, {}], r'1 of 2 answers have "good", and none is wrong'),
+        (
+            [{"good": {"n": 1, "avg": 1}}, {}],
+            r'1 of 2 answers have "good", and none is wrong by that rule. What it holds: 1; average 1',
+        ),
     ],
 )
 def test_when_nothing_matches_langsmith_says_what_was_there(stats, said):
@@ -474,3 +477,30 @@ def test_langfuse_steps_are_found_by_type_and_by_name():
     assert langfuse_steps(langfuse_api(transport=half), SINCE, "find")[0] == [("b", ["b"])]
     with pytest.raises(ConnectError, match="--docs"):
         langfuse_steps(langfuse_api(transport=Fake(lambda *_: 404)), SINCE, "find")
+
+
+def test_feedback_values_are_shown_so_the_rule_can_be_fixed():
+    stats = [{"n": 1, "avg": 1}, {"n": 3, "avg": 0}, {"n": 1, "avg": None, "values": {"yes": 1}}, None]
+
+    def reply(path, asked):
+        if path == "/api/v2/sessions":
+            return _langsmith(path, asked)
+        return {"items": [{"id": f"t{i}", "feedback_stats": {"made_up": s}} for i, s in enumerate(stats)]}
+
+    api = langsmith_api(transport=Fake(reply))
+    got = fetch_langsmith(api, "my agent", Wrong.parse("good<1"), None, SINCE, 5)
+    assert 'Feedback found: "made_up" (4; average 0.25; labels "yes" 1).' in got.note
+
+
+def test_traces_with_no_search_say_which_steps_they_have(tmp_path, capsys):
+    def run(i, kind, name, parent=None):
+        return {"id": f"{i}{name}", "trace_id": i, "run_type": kind, "name": name, "parent_run_id": parent}
+
+    runs = [run(i, "chain", "agent") | {"inputs": {"question": "q?"}} for i in ("a", "b")]
+    runs += [run("a", "tool", "find\x1b", "aagent"), run("a", "tool", "find\x1b", "aagent")]
+    (tmp_path / "t.json").write_text(json.dumps(runs))
+    with pytest.raises(SystemExit, match="nothing to diagnose"):
+        cli.main(["report", "--traces", str(tmp_path / "t.json"), "--all-failed"])
+    said = capsys.readouterr().out
+    assert "Steps in the 2 traces with no retrieval step:" in said
+    assert 'chain "agent" (2), tool "find\\u001b" (1)' in said

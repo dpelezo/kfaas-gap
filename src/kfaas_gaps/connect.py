@@ -459,7 +459,36 @@ def _count(n: int, thing: str) -> str:
     return f"{n} {thing}" if n == 1 else f"{n} {thing}s"
 
 
-def _why_none(name: str, answers: int, names: Counter) -> str:
+@dataclass
+class _Feedback:
+    """What one feedback name holds over many answers."""
+
+    answers: int = 0
+    scored: int = 0
+    total: float = 0.0
+    labels: Counter = field(default_factory=Counter)
+
+    def add(self, row: Any) -> None:
+        self.answers += 1
+        if not isinstance(row, dict):
+            return
+        n, average, labels = row.get("n"), row.get("avg"), row.get("values")
+        if isinstance(n, int) and isinstance(average, (int, float)):
+            self.scored += n
+            self.total += n * average
+        if isinstance(labels, dict):
+            self.labels.update({str(k): v for k, v in labels.items() if isinstance(v, int)})
+
+    def __str__(self) -> str:
+        parts = [str(self.answers)]
+        if self.scored:
+            parts.append(f"average {self.total / self.scored:.2g}")
+        if self.labels:
+            parts.append("labels " + ", ".join(f"{json.dumps(k)} {n}" for k, n in self.labels.most_common(5)))
+        return "; ".join(parts)
+
+
+def _why_none(name: str, answers: int, names: dict[str, _Feedback]) -> str:
     """Why no answer matched, so the user knows what to change. Names come from the project, so
     they're quoted, which also keeps control characters out of the terminal."""
     if not answers:
@@ -469,10 +498,11 @@ def _why_none(name: str, answers: int, names: Counter) -> str:
             f"It has {_count(answers, 'answer')}, and none has feedback. Add some in LangSmith, or use "
             "--failed with a file of trace IDs."
         )
-    if names[name]:
-        have = f"{names[name]} of {_count(answers, 'answer')} have {json.dumps(name)}"
-        return f"{have}, and none is wrong by that rule."
-    seen = ", ".join(f"{json.dumps(n)} ({k})" for n, k in names.most_common(10))
+    if name in names:
+        have = f"{names[name].answers} of {_count(answers, 'answer')} have {json.dumps(name)}"
+        return f"{have}, and none is wrong by that rule. What it holds: {names[name]}."
+    most = sorted(names.items(), key=lambda n: -n[1].answers)[:10]
+    seen = ", ".join(f"{json.dumps(n)} ({f})" for n, f in most)
     return f"It has {_count(answers, 'answer')}, and none has {json.dumps(name)}. Feedback found: {seen}."
 
 
@@ -481,7 +511,8 @@ def fetch_langsmith(
 ) -> Fetched:
     where: dict[str, Any] = {"project_ids": [_project(api, project)], "min_start_time": _time(since)}
     marked = list(failed or [])
-    answers, names = 0, Counter()
+    answers = 0
+    names: dict[str, _Feedback] = {}
     if wrong:
         roots = _runs(api, {**where, "is_root": True, "selects": ["ID", "TRACE_ID", "FEEDBACK_STATS"]})
         # newest first, so reading stops once there are more than enough
@@ -489,7 +520,8 @@ def fetch_langsmith(
             trace_id = str(run.get("trace_id") or run.get("id"))
             stats = run.get("feedback_stats")
             answers += 1
-            names.update(list(stats) if isinstance(stats, dict) else ())
+            for key, row in (stats if isinstance(stats, dict) else {}).items():
+                names.setdefault(str(key), _Feedback()).add(row)
             if _feedback_holds(wrong, stats) and trace_id not in marked:
                 marked.append(trace_id)
                 if len(marked) > limit:
@@ -497,7 +529,7 @@ def fetch_langsmith(
     out = Fetched([], [], len(set(marked)), more=bool(wrong) and len(marked) > limit)
     if wrong and not marked:
         out.note = _why_none(wrong.name, answers, names)
-    selects = ["ID", "TRACE_ID", "PARENT_RUN_IDS", "RUN_TYPE", "START_TIME", "INPUTS", "OUTPUTS"]
+    selects = ["ID", "NAME", "TRACE_ID", "PARENT_RUN_IDS", "RUN_TYPE", "START_TIME", "INPUTS", "OUTPUTS"]
     for trace_id in _choose(marked, limit):
         runs = [
             {

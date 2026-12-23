@@ -174,6 +174,24 @@ def _by_trace(records: list[dict], source: str) -> list[tuple[str, list[dict]]]:
     return list(groups.items())
 
 
+def steps_seen(records: list[dict], trace_ids: set[str]) -> str:
+    """The steps in these traces, and how many of the traces have each: what to look at when none is
+    a search we recognise. Names come from the traces, so they're quoted."""
+    source = source_of(records)
+    seen: Counter = Counter()
+    for trace_id, group in _by_trace(records, source):
+        if trace_id in trace_ids:
+            rows = group[0].get("observations") if source == "langfuse" else group
+            kind = "type" if source == "langfuse" else "run_type"
+            steps = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+            seen.update({(str(r.get(kind) or "step").lower(), str(r.get("name") or "")) for r in steps})
+    listed = [
+        f"{json.dumps(kind)[1:-1]} {json.dumps(name)} ({n})" for (kind, name), n in seen.most_common(12)
+    ]
+    more = f", and {len(seen) - 12} more" if len(seen) > 12 else ""
+    return (", ".join(listed) or "none") + more
+
+
 def _failed(groups: list[tuple[str, list[dict]]], failed: list[str] | None) -> list[tuple[str, list[dict]]]:
     """The traces the agent got wrong: those listed, or all of them when there's no list."""
     if failed is None:

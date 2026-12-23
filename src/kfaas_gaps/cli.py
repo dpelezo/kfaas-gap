@@ -35,7 +35,17 @@ from kfaas_gaps.connect import (
 from kfaas_gaps.docs_folder import load
 from kfaas_gaps.import_traces import load_records
 from kfaas_gaps.llm import ChatClient, LLMError
-from kfaas_gaps.report import Plan, Report, count, diagnose_all, prepare, prepare_from_traces, write
+from kfaas_gaps.report import (
+    SKIP_REASONS,
+    Plan,
+    Report,
+    count,
+    diagnose_all,
+    prepare,
+    prepare_from_traces,
+    steps_seen,
+    write,
+)
 from kfaas_gaps.sample_chat import SAMPLE, SampleChat
 
 OUT = "kfaas-gap-report"
@@ -61,7 +71,7 @@ def _say(text: str) -> None:
     print(text, flush=True)
 
 
-def _describe(plan: Plan, from_traces: bool) -> None:
+def _describe(plan: Plan, from_traces: bool, records: list[dict]) -> None:
     if from_traces:
         newest = "the newest " if plan.cut else ""
         found = f"{count(len(plan.pages), 'document')} in {newest}{count(plan.searches, 'search')}"
@@ -76,7 +86,13 @@ def _describe(plan: Plan, from_traces: bool) -> None:
     for row in plan.left_out[:5]:
         _say(f"  {row['id']}: {row['reason']}")
     if len(plan.left_out) > 5:
-        _say(f"  and {len(plan.left_out) - 5} more, listed in the report.")
+        _say(f"  and {len(plan.left_out) - 5} more" + (", listed in the report." if plan.questions else "."))
+    why = SKIP_REASONS["skipped_without_a_retrieval_step"]
+    no_search = {r["id"] for r in plan.left_out if r["reason"] == why}
+    if no_search:
+        _say(f"Steps in the {count(len(no_search), 'trace')} with no retrieval step:")
+        _say(f"  {steps_seen(records, no_search)}")
+        _say("If one of them is your agent's search, it isn't logged as a retrieval step yet.")
 
 
 def _keep(report: Report, out: str) -> None:
@@ -156,6 +172,7 @@ def report(args: argparse.Namespace) -> int:
             got, steps, cut = _fetch(args, failed)
         except ConnectError as err:
             raise SystemExit(str(err)) from None
+        records = got.records
         if args.docs:
             plan = prepare(got.records, pages, None, *names)
         else:
@@ -167,7 +184,7 @@ def report(args: argparse.Namespace) -> int:
             plan = prepare(records, pages, failed, *names)
         else:
             plan = prepare_from_traces(records, failed, None, False, *names)
-    _describe(plan, not args.docs)
+    _describe(plan, not args.docs, records)
     if not plan.questions:
         raise SystemExit("nothing to diagnose: see the reasons above")
     _say(f"At most {plan.most_checks()} model calls, plus retries of any that fail.")
