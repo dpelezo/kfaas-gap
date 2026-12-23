@@ -74,7 +74,37 @@ claude mcp add kfaas-gap -- uvx "kfaas-gap[mcp]" mcp
 
 Then start `claude` in that terminal and ask: *"Why is my agent getting answers wrong? Use kfaas-gap on the LangSmith project my-agent."* To try it with no key, ask it to use the sample.
 
-For Cursor, put this in `~/.cursor/mcp.json`:
+### Any other assistant
+
+Paste this into your assistant, and it can set itself up:
+
+```text
+Add an MCP server called kfaas-gap to this app, the way this app does it.
+Command: uvx
+Arguments: kfaas-gap[mcp] and mcp
+It needs my LANGSMITH_API_KEY environment variable. Pass it on by name: never print its value or write it to a file.
+Then tell me how to restart you, so I can use it.
+```
+
+Or do it yourself:
+
+**Gemini CLI**
+
+```bash
+gemini mcp add -s user -e 'LANGSMITH_API_KEY=$LANGSMITH_API_KEY' kfaas-gap uvx "kfaas-gap[mcp]" mcp
+```
+
+**Codex,** in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.kfaas-gap]
+command = "uvx"
+args = ["kfaas-gap[mcp]", "mcp"]
+env_vars = ["LANGSMITH_API_KEY"]
+startup_timeout_sec = 60
+```
+
+**Cursor,** in `~/.cursor/mcp.json`:
 
 ```json
 {
@@ -88,6 +118,10 @@ For Cursor, put this in `~/.cursor/mcp.json`:
 }
 ```
 
+For Langfuse, name `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` instead, and `LANGFUSE_BASE_URL` if you're outside the EU cloud.
+
+### What it does
+
 | Tool | What it does |
 | --- | --- |
 | `find_wrong_answers` | Lists the answers a score marks as wrong. With no score given, it lists the scores you have, for you to choose. |
@@ -98,7 +132,7 @@ For Cursor, put this in `~/.cursor/mcp.json`:
 - **Where your data goes:** questions, answers and document text from your traces go to your assistant, and so to its model provider.
 - **Your docs, if you have them in a folder:** add `--docs FOLDER` after `mcp`. [Without them](#with-no-docs-folder), it compares against what your agent has found before.
 - **How often it's right:** it named the cause of [15 of 15 failures we planted](examples/broken-agent/README.md#the-same-test-through-the-mcp-server) (95% CI 80% to 100%), with Claude Haiku as the assistant. Real failures are harder to tell apart, and it depends on your assistant's model, so treat each cause as likely, not certain.
-- **Tested with:** Claude Code, on LangSmith. Langfuse is in early testing. The Cursor block follows its docs and hasn't been tried in Cursor.
+- **Tested with:** Claude Code, on LangSmith. Langfuse is in early testing. Gemini CLI connects to it, but hasn't made a report yet. The Codex and Cursor setups follow their docs and haven't been tried.
 
 ## Use it on your own agent
 
