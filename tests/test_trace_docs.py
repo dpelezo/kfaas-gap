@@ -79,7 +79,7 @@ def test_what_no_trace_holds_is_never_called_missing_from_the_docs():
 
 
 def test_other_steps_add_passages_and_a_cut_is_said():
-    more = [{"documents": [_doc("b.md", "beta topic")]}, None, []]
+    more = [("s1", {"documents": [_doc("b.md", "beta topic")]}), ("s2", None), ("s3", [])]
     plan = prepare_from_traces([_trace("wrong", _doc("a.md", "alpha topic"))], None, more, cut=True)
     assert plan.searches == 2
     report = diagnose_all(plan, FakeChat(needed=["b.md"]))
@@ -121,3 +121,24 @@ def test_the_command_runs_on_an_export_alone(tmp_path, monkeypatch, capsys):
     data = json.loads((tmp_path / "out" / "report.json").read_text())
     assert (data["docs_from"], data["searches_read"], data["by_cause"]["model"]) == ("traces", 1, 1)
     assert "alpha topic" not in (tmp_path / "out" / "report.json").read_text()
+
+
+def test_output_kept_as_json_text_is_read():
+    trace = _trace("t")
+    trace["observations"][0]["output"] = json.dumps({"documents": [_doc("a.md", "alpha topic")]})
+    assert prepare_from_traces([trace], None).questions[0].parts == ["a.md"]
+
+
+def test_a_step_in_both_places_counts_once():
+    trace = _trace("t", _doc("a.md", "alpha topic"))
+    trace["observations"][0]["id"] = "s1"
+    more = [("s1", [_doc("a.md", "alpha topic")]), ("s2", [_doc("a.md", "alpha topic")])]
+    assert prepare_from_traces([trace], None, more).searches == 2
+
+
+def test_an_unreadable_trace_only_stops_the_run_when_its_a_wrong_answer():
+    records = [_trace("wrong", _doc("a.md", "alpha topic")), {**_trace("other"), "observations": ["id-1"]}]
+    plan = prepare_from_traces(records, ["wrong"])
+    assert (len(plan.questions), plan.unread) == (1, 1)
+    with pytest.raises(SystemExit, match="full objects"):
+        prepare_from_traces(records, ["other"])

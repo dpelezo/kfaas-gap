@@ -119,6 +119,7 @@ class Plan:
     pages: list[Page]
     searches: int = 0  # without a docs folder: the retrieval steps the passages came from
     cut: bool = False  # there were more of them than were read
+    unread: int = 0  # traces that couldn't be read for their documents
 
     def most_checks(self) -> int:
         """The most model calls the detector can make, not counting retries: for every
@@ -255,26 +256,37 @@ class _Steps(Importer):
 def prepare_from_traces(
     records: list[dict],
     failed: list[str] | None,
-    more: list[Any] | None = None,
+    more: list[tuple[str, Any]] | None = None,
     cut: bool = False,
     retrieval_name: str = "retriev",
     question_key: str = "",
 ) -> Plan:
     """What can be diagnosed with no docs folder. The documents are the passages in every trace of
-    `records`, failed or not, and in `more`, the outputs of other retrieval steps."""
+    `records`, failed or not, and in `more`, other retrieval steps (their IDs and what they returned)."""
     source = source_of(records)
     groups = _by_trace(records, source)
     wanted = {trace_id for trace_id, _ in _failed(groups, failed)}
     passages = Passages()
+    read: set[str] = set()
+    unread = 0
     questions: list[tuple[str, str, list[tuple[str, int]]]] = []
     left_out: list[dict[str, str]] = []
     for trace_id, group in groups:
         steps = _Steps(DOC_KEYS, (question_key,) if question_key else QUESTION_KEYS)
-        made = (
-            from_langfuse(group, steps, retrieval_name.lower())
-            if source == "langfuse"
-            else from_langsmith(group, steps)
-        )
+        try:
+            made = (
+                from_langfuse(group, steps, retrieval_name.lower())
+                if source == "langfuse"
+                else from_langsmith(group, steps)
+            )
+        except SystemExit:
+            if trace_id in wanted:
+                raise
+            unread += 1  # only wanted for its documents: the others can still be used
+            continue
+        read |= {
+            str(r["id"]) for r in (group[0]["observations"] if source == "langfuse" else group) if r.get("id")
+        }
         found = [passages.search(output) for output in made[0]["steps"]] if made else []
         if trace_id not in wanted:
             continue
@@ -298,8 +310,9 @@ def prepare_from_traces(
         else:
             places = list(dict.fromkeys(p for f in found for p in f[0]))
             questions.append((trace_id, question, places))
-    for output in more or []:
-        passages.search(output)
+    for step_id, output in more or []:
+        if step_id not in read:  # the wrong answers' own steps are in both
+            passages.search(output)
     pages = passages.pages()
     page_at = {p.path: p for p in pages}
     ids = {p.path: p.part_ids() for p in pages}  # only now: a page's IDs depend on all its passages
@@ -312,7 +325,7 @@ def prepare_from_traces(
         )
         for trace_id, text, places in questions
     ]
-    return Plan(ready, left_out, "", pages, passages.searches, cut)
+    return Plan(ready, left_out, "", pages, passages.searches, cut, unread)
 
 
 def _documents(trace: dict) -> list[dict]:

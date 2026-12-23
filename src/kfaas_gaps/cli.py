@@ -18,12 +18,12 @@ import json
 import os
 import sys
 from datetime import UTC, datetime, timedelta
-from typing import Any
 from urllib.parse import urlsplit
 
 from kfaas_gaps.connect import (
     ConnectError,
     Fetched,
+    Step,
     Wrong,
     fetch_langfuse,
     fetch_langsmith,
@@ -66,6 +66,8 @@ def _describe(plan: Plan, from_traces: bool) -> None:
         newest = "the newest " if plan.cut else ""
         found = f"{count(len(plan.pages), 'document')} in {newest}{count(plan.searches, 'search')}"
         _say(f"No --docs, so this uses the text in your traces: {found}.")
+        if plan.unread:
+            _say(f"Skipped {count(plan.unread, 'other trace')} exported without full observations.")
     else:
         _say(f"{count(len(plan.pages), 'page')} of docs read.")
     if plan.prefix:
@@ -100,7 +102,7 @@ def sample(args: argparse.Namespace) -> int:
     return _finish(report, args.out)
 
 
-def _fetch(args: argparse.Namespace, failed: list[str] | None) -> tuple[Fetched, list[Any], bool]:
+def _fetch(args: argparse.Namespace, failed: list[str] | None) -> tuple[Fetched, list[Step], bool]:
     """The wrong answers' traces, read from the user's own project. Without --docs, also what its
     retrieval steps returned, and whether there were more than were read."""
     wrong = Wrong.parse(args.wrong) if args.wrong else None

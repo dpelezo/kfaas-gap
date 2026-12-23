@@ -17,7 +17,6 @@ from kfaas_gaps.connect import (
     RETRIES,
     ConnectError,
     Wrong,
-    _parsed,
     fetch_langfuse,
     fetch_langsmith,
     langfuse_api,
@@ -25,6 +24,7 @@ from kfaas_gaps.connect import (
     langsmith_api,
     langsmith_steps,
 )
+from kfaas_gaps.trace_docs import parsed
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SINCE = datetime(2026, 12, 1, tzinfo=UTC)
@@ -157,14 +157,14 @@ def test_self_hosted_langfuse_v3_is_read_through_its_own_endpoint():
     ("text", "value"), [('{"a": 1}', {"a": 1}), ('"hi"', "hi"), ("hi", "hi"), ("42", "42"), (None, None)]
 )
 def test_text_from_langfuse_is_read_as_json_only_when_it_is(text, value):
-    assert _parsed(text) == value
+    assert parsed(text) == value
 
 
 def _langsmith(path, asked):
     if path == "/api/v2/sessions":
         return {"items": [{"id": "p1", "name": "my agent"}] if asked["name"] == "my agent" else []}
     if asked.get("run_type") == "RETRIEVER":
-        return {"items": [{"id": "r", "outputs": {"documents": DOCS}}]}
+        return {"items": [{"id": "s", "outputs": {"documents": DOCS}}]}
     if asked.get("is_root"):
         if "cursor" in asked:
             return {"items": [{"id": "t3", "trace_id": "t3"}], "next_cursor": None}
@@ -297,7 +297,7 @@ def server():
             if url.path == "/api/public/v3/scores":
                 data = {"data": [_score("t1", 0), _score("t2", 1)]}
             elif url.path == "/api/public/v2/observations" and "traceId" not in asked:
-                data = {"data": [{"output": json.dumps(DOCS)}]}
+                data = {"data": [{"id": "s", "output": json.dumps(DOCS)}]}
             elif url.path == "/api/public/v2/observations":
                 data = {"data": _observations(asked["traceId"])}
             else:
@@ -441,7 +441,7 @@ def test_the_command_needs_no_docs_folder(server, monkeypatch, capsys):
     ):
         assert cli.main(["report", "--dry-run", *args]) == 0
         said = capsys.readouterr().out
-        assert "uses the text in your traces: 1 document in 2 searches" in said
+        assert "uses the text in your traces: 1 document in 1 search." in said
         assert "1 question can be diagnosed, 0 can't" in said
 
 
@@ -450,21 +450,27 @@ def test_steps_are_read_newest_first_up_to_a_limit():
         if path == "/api/v2/sessions":
             return _langsmith(path, asked)
         n = int(asked.get("cursor") or 0)
-        rows = [{"output": f"{n}-{i}", "outputs": f"{n}-{i}"} for i in range(2)]
+        rows = [
+            {"id": f"{n}-{i}", "output": "x", "outputs": "x", "startTime": str(9 - 2 * n - i)} for i in (0, 1)
+        ]
         return {"data": rows, "meta": {"cursor": str(n + 1)}, "items": rows, "next_cursor": str(n + 1)}
 
     fake = Fake(reply)
-    assert langsmith_steps(langsmith_api(transport=fake), "my agent", SINCE, 3) == (
-        ["0-0", "0-1", "1-0"],
-        True,
-    )
-    assert langfuse_steps(langfuse_api(transport=fake), SINCE, "retriev", 3) == (["0-0", "0-1", "1-0"], True)
-    assert len(fake.calls) == 5
+    want = ([("0-0", "x"), ("0-1", "x"), ("1-0", "x")], True)
+    assert langsmith_steps(langsmith_api(transport=fake), "my agent", SINCE, 3) == want
+    assert langfuse_steps(langfuse_api(transport=fake), SINCE, "retriev", 3) == want
+    assert len(fake.calls) == 7
 
 
-def test_langfuse_steps_are_found_by_name_when_none_has_the_type():
-    fake = Fake(lambda _, asked: {"data": [] if "type" in asked else [{"output": '["text"]'}]})
-    assert langfuse_steps(langfuse_api(transport=fake), SINCE, "find") == ([["text"]], False)
+def test_langfuse_steps_are_found_by_type_and_by_name():
+    typed = [{"id": "b", "startTime": "2", "output": '["b"]'}]
+    named = [{"id": "c", "startTime": "3", "output": '["c"]'}, *typed, {"id": "a", "startTime": "1"}]
+    fake = Fake(lambda _, asked: {"data": typed if "type" in asked else named})
+    steps, more = langfuse_steps(langfuse_api(transport=fake), SINCE, "find")
+    assert (steps, more) == ([("c", ["c"]), ("b", ["b"]), ("a", None)], False)
     assert json.loads(fake.calls[1][2]["filter"])[0]["value"] == "find"
+    # the name search failing doesn't lose the steps found by type
+    half = Fake(lambda _, asked: {"data": typed} if "type" in asked else 400)
+    assert langfuse_steps(langfuse_api(transport=half), SINCE, "find")[0] == [("b", ["b"])]
     with pytest.raises(ConnectError, match="--docs"):
         langfuse_steps(langfuse_api(transport=Fake(lambda *_: 404)), SINCE, "find")

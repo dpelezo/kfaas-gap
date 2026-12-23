@@ -11,12 +11,25 @@ is what the agent was really shown.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from kfaas_gaps.docs_folder import Page, split
 from kfaas_gaps.import_traces import _documents_in, document_of
 
 TEXT_KEYS = ("page_content", "pageContent", "text", "content", "body")
+
+
+def parsed(value: Any) -> Any:
+    """An observation's input or output. Langfuse can give it as text: JSON is read, and anything else,
+    including a lone number, stays the text it is."""
+    if isinstance(value, str):
+        try:
+            data = json.loads(value)
+        except ValueError:
+            return value
+        return data if isinstance(data, (dict, list, str)) else value
+    return value
 
 
 def _text(raw: Any) -> str:
@@ -65,7 +78,7 @@ class Passages:
     def search(self, output: Any) -> tuple[list[tuple[str, int]], int, int]:
         """One retrieval step: its passages' places, how many documents it listed, and how many of
         those came without their text."""
-        documents = _documents_in(output)
+        documents = _documents_in(parsed(output))
         added = [self._add(raw) for raw in documents]
         self.searches += any(added)
         return [p for places in added if places for p in places], len(documents), added.count(None)

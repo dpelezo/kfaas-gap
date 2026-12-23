@@ -35,6 +35,7 @@ from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 
 from kfaas_gaps.llm import _OPENER, RETRY_STATUS
+from kfaas_gaps.trace_docs import parsed
 
 # (method, url, headers, body, timeout) -> (status, Retry-After, reply). Swapped out in tests.
 Transport = Callable[[str, str, dict[str, str], bytes | None, float], tuple[int, str, bytes]]
@@ -245,18 +246,6 @@ def _missing(trace_id: str, reason: str) -> dict[str, str]:
 # Langfuse
 
 
-def _parsed(value: Any) -> Any:
-    """An observation's input or output. The API returns it as text: JSON is read, and anything else,
-    including a lone number, stays the text it is."""
-    if isinstance(value, str):
-        try:
-            data = json.loads(value)
-        except ValueError:
-            return value
-        return data if isinstance(data, (dict, list, str)) else value
-    return value
-
-
 def _langfuse_wrong(api: Api, wrong: Wrong, since: datetime) -> tuple[list[str], int]:
     """The traces a score marks wrong, newest first, and how many scores have that name."""
 
@@ -314,8 +303,8 @@ def _langfuse_trace(api: Api, trace_id: str, since: datetime, until: datetime) -
     return {
         "id": trace_id,
         # with no single root there's no telling which input is the question: it's left out later
-        "input": _parsed(roots[0].get("input")) if len(roots) == 1 else None,
-        "observations": [{**r, "output": _parsed(r.get("output"))} for r in rows],
+        "input": parsed(roots[0].get("input")) if len(roots) == 1 else None,
+        "observations": [{**r, "output": parsed(r.get("output"))} for r in rows],
     }
 
 
@@ -327,8 +316,11 @@ def _langfuse_old_trace(api: Api, trace_id: str) -> dict | None:
     return trace if trace.get("id") == trace_id else None
 
 
+Step = tuple[str, Any]  # a retrieval step's ID, and what it returned
+
+
 def _newest(steps: Iterator[Any], most: int) -> tuple[list[Any], bool]:
-    """The first `most` steps, which are the newest, and whether there were more."""
+    """The first `most` of a list that comes newest first, and whether there were more."""
     out: list[Any] = []
     for step in steps:
         if len(out) == most:
@@ -339,9 +331,9 @@ def _newest(steps: Iterator[Any], most: int) -> tuple[list[Any], bool]:
 
 def langfuse_steps(
     api: Api, since: datetime, name_part: str, most: int = MOST_STEPS
-) -> tuple[list[Any], bool]:
-    """What the agent's retrieval steps returned, newest first. Steps are found by their type, and
-    by name only when no step has the type."""
+) -> tuple[list[Step], bool]:
+    """What the agent's retrieval steps returned, newest first. Steps are found by their type
+    and by their name, as in an export."""
     until = datetime.now(UTC) + timedelta(minutes=5)
 
     def page(cursor: str | None, **which: str) -> tuple[Any, Any]:
@@ -358,19 +350,26 @@ def langfuse_steps(
 
     named = json.dumps([{"type": "string", "column": "name", "operator": "contains", "value": name_part}])
     ways: list[dict[str, str]] = [{"type": "RETRIEVER"}, *([{"filter": named}] if name_part else [])]
-    steps: list[Any] = []
+    rows: dict[str, dict] = {}
     more = False
     try:
         for which in ways:
-            rows = _pages(lambda cursor, which=which: page(cursor, **which))
-            steps, more = _newest((_parsed(r.get("output")) for r in rows), most)
-            if steps:
-                break
+            try:
+                got, cut = _newest(_pages(lambda cursor, which=which: page(cursor, **which)), most)
+            except NotFoundError:
+                raise
+            except ConnectError:
+                if not rows:
+                    raise
+                continue  # the steps found by type are still good
+            rows |= {str(r.get("id")): r for r in got}
+            more = more or cut
     except NotFoundError:
         raise ConnectError(
             "this Langfuse can't list retrieval steps (self-hosted needs v4). Add your docs with --docs"
         ) from None
-    return steps, more
+    newest = sorted(rows.items(), key=lambda r: str(r[1].get("startTime") or ""), reverse=True)
+    return [(i, parsed(r.get("output"))) for i, r in newest[:most]], more or len(newest) > most
 
 
 def fetch_langfuse(
@@ -444,7 +443,7 @@ def _feedback_holds(wrong: Wrong, stats: Any) -> bool:
 
 def langsmith_steps(
     api: Api, project: str, since: datetime, most: int = MOST_STEPS
-) -> tuple[list[Any], bool]:
+) -> tuple[list[Step], bool]:
     """What the agent's retrieval steps returned, newest first."""
     body = {
         "project_ids": [_project(api, project)],
@@ -453,7 +452,7 @@ def langsmith_steps(
         "selects": ["ID", "OUTPUTS"],
     }
     # few to a page: each holds whole documents
-    return _newest((r.get("outputs") for r in _runs(api, body, 100)), most)
+    return _newest(((str(r.get("id")), r.get("outputs")) for r in _runs(api, body, 100)), most)
 
 
 def _count(n: int, thing: str) -> str:
