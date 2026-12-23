@@ -13,26 +13,46 @@
      "startTime": "2026-12-01T09:01:00Z",
      "output": [
       {
-       "page_content": "",
+       "page_content": "# Share a notebook\n\nOpen the notebook and choose Share. Pick who can view it and who can edit it.\n\n## Public links\n\nA public link lets anyone read the notebook. To turn it off, choose Share and then Stop sharing. The old link stops working right away.\n",
        "metadata": {
         "source": "https://help.example.com/lumo/guides/sharing"
        }
       },
       {
-       "page_content": "",
+       "page_content": "# Export your notes\n\nChoose File, then Export. You can export a notebook as PDF or Markdown.\n\n## Whole workspace\n\nOnly the workspace owner can export every notebook at once. The download arrives by email and can take up to 24 hours.\n",
        "metadata": {
         "source": "https://help.example.com/lumo/guides/export"
        }
       },
       {
-       "page_content": "",
+       "page_content": "# Getting started with Lumo\n\nLumo is a shared notebook for small teams. Create a workspace, invite your team and start your first notebook.\n\nYou can invite people from Settings, then Members. Each person gets an email with a link that works for 7 days.\n",
        "metadata": {
         "source": "https://help.example.com/lumo/getting-started"
        }
       }
      ]
+    },
+    {
+     "id": "sample-1-m",
+     "type": "GENERATION",
+     "name": "answer",
+     "startTime": "2026-12-01T09:01:02Z",
+     "input": [
+      {
+       "role": "system",
+       "content": "Answer the question.\n\n# Share a notebook\n\nOpen the notebook and choose Share. Pick who can view it and who can edit it.\n\n## Public links\n\nA public link lets anyone read the notebook. To turn it off, choose Share and then Stop sharing. The old link stops working right away.\n\n\n# Export your notes\n\nChoose File, then Export. You can export a notebook as PDF or Markdown.\n\n## Whole workspace\n\nOnly the workspace owner can export every notebook at once. The download arrives by email and can take up to 24 hours.\n\n\n# Getting started with Lumo\n\nLumo is a shared notebook for small teams. Create a workspace, invite your team and start your first notebook.\n\nYou can invite people from Settings, then Members. Each person gets an email with a link that works for 7 days.\n"
+      },
+      {
+       "role": "user",
+       "content": "How long do I have to get back a notebook I deleted?"
+      }
+     ],
+     "output": "Deleted notebooks can't be recovered."
     }
-   ]
+   ],
+   "output": {
+    "answer": "Deleted notebooks can't be recovered."
+   }
   },
   {
    "id": "sample-2",
@@ -47,20 +67,40 @@
      "startTime": "2026-12-01T09:02:00Z",
      "output": [
       {
-       "page_content": "",
+       "page_content": "# Plans\n\nFree includes 3 notebooks. Team includes unlimited notebooks and costs a fixed price per person each month.\n\nYou can change plan at any time from Settings, then Billing.\n",
        "metadata": {
         "source": "https://help.example.com/lumo/billing/plans"
        }
       },
       {
-       "page_content": "",
+       "page_content": "# Invoices\n\nInvoices go to the billing contact, who may not be the workspace owner. Change the billing contact in Settings, then Billing.\n",
        "metadata": {
         "source": "https://help.example.com/lumo/billing/invoices"
        }
       }
      ]
+    },
+    {
+     "id": "sample-2-m",
+     "type": "GENERATION",
+     "name": "answer",
+     "startTime": "2026-12-01T09:02:02Z",
+     "input": [
+      {
+       "role": "system",
+       "content": "Answer the question.\n\n# Plans\n\nFree includes 3 notebooks. Team includes unlimited notebooks and costs a fixed price per person each month.\n\nYou can change plan at any time from Settings, then Billing.\n\n\n# Invoices\n\nInvoices go to the billing contact, who may not be the workspace owner. Change the billing contact in Settings, then Billing.\n"
+      },
+      {
+       "role": "user",
+       "content": "I paid for a year by mistake. Can I get my money back?"
+      }
+     ],
+     "output": "Yearly plans can't be refunded."
     }
-   ]
+   ],
+   "output": {
+    "answer": "Yearly plans can't be refunded."
+   }
   },
   {
    "id": "sample-3",
@@ -75,20 +115,40 @@
      "startTime": "2026-12-01T09:03:00Z",
      "output": [
       {
-       "page_content": "",
+       "page_content": "# Plans\n\nFree includes 3 notebooks. Team includes unlimited notebooks and costs a fixed price per person each month.\n\nYou can change plan at any time from Settings, then Billing.\n",
        "metadata": {
         "source": "https://help.example.com/lumo/billing/plans"
        }
       },
       {
-       "page_content": "",
+       "page_content": "# Getting started with Lumo\n\nLumo is a shared notebook for small teams. Create a workspace, invite your team and start your first notebook.\n\nYou can invite people from Settings, then Members. Each person gets an email with a link that works for 7 days.\n",
        "metadata": {
         "source": "https://help.example.com/lumo/getting-started"
        }
       }
      ]
+    },
+    {
+     "id": "sample-3-m",
+     "type": "GENERATION",
+     "name": "answer",
+     "startTime": "2026-12-01T09:03:02Z",
+     "input": [
+      {
+       "role": "system",
+       "content": "Answer the question.\n\n# Plans\n\nFree includes 3 notebooks. Team includes unlimited notebooks and costs a fixed price per person each month.\n\nYou can change plan at any time from Settings, then Billing.\n\n\n# Getting started with Lumo\n\nLumo is a shared notebook for small teams. Create a workspace, invite your team and start your first notebook.\n\nYou can invite people from Settings, then Members. Each person gets an email with a link that works for 7 days.\n"
+      },
+      {
+       "role": "user",
+       "content": "Why am I not getting the invoices?"
+      }
+     ],
+     "output": "Invoices are sent to the workspace owner."
     }
-   ]
+   ],
+   "output": {
+    "answer": "Invoices are sent to the workspace owner."
+   }
   },
   {
    "id": "sample-4",
@@ -103,20 +163,40 @@
      "startTime": "2026-12-01T09:04:00Z",
      "output": [
       {
-       "page_content": "",
+       "page_content": "# Plans\n\nFree includes 3 notebooks. Team includes unlimited notebooks and costs a fixed price per person each month.\n\nYou can change plan at any time from Settings, then Billing.\n",
        "metadata": {
         "source": "https://help.example.com/lumo/billing/plans"
        }
       },
       {
-       "page_content": "",
+       "page_content": "# Getting started with Lumo\n\nLumo is a shared notebook for small teams. Create a workspace, invite your team and start your first notebook.\n\nYou can invite people from Settings, then Members. Each person gets an email with a link that works for 7 days.\n",
        "metadata": {
         "source": "https://help.example.com/lumo/getting-started"
        }
       }
      ]
+    },
+    {
+     "id": "sample-4-m",
+     "type": "GENERATION",
+     "name": "answer",
+     "startTime": "2026-12-01T09:04:02Z",
+     "input": [
+      {
+       "role": "system",
+       "content": "Answer the question.\n\n# Plans\n\nFree includes 3 notebooks. Team includes unlimited notebooks and costs a fixed price per person each month.\n\nYou can change plan at any time from Settings, then Billing.\n\n\n# Getting started with Lumo\n\nLumo is a shared notebook for small teams. Create a workspace, invite your team and start your first notebook.\n\nYou can invite people from Settings, then Members. Each person gets an email with a link that works for 7 days.\n"
+      },
+      {
+       "role": "user",
+       "content": "How many notebooks can I open without internet?"
+      }
+     ],
+     "output": "You can open all your notebooks offline."
     }
-   ]
+   ],
+   "output": {
+    "answer": "You can open all your notebooks offline."
+   }
   },
   {
    "id": "sample-5",
@@ -131,20 +211,40 @@
      "startTime": "2026-12-01T09:05:00Z",
      "output": [
       {
-       "page_content": "",
+       "page_content": "# Export your notes\n\nChoose File, then Export. You can export a notebook as PDF or Markdown.\n\n## Whole workspace\n\nOnly the workspace owner can export every notebook at once. The download arrives by email and can take up to 24 hours.\n",
        "metadata": {
         "source": "https://help.example.com/lumo/guides/export"
        }
       },
       {
-       "page_content": "",
+       "page_content": "# Share a notebook\n\nOpen the notebook and choose Share. Pick who can view it and who can edit it.\n\n## Public links\n\nA public link lets anyone read the notebook. To turn it off, choose Share and then Stop sharing. The old link stops working right away.\n",
        "metadata": {
         "source": "https://help.example.com/lumo/guides/sharing"
        }
       }
      ]
+    },
+    {
+     "id": "sample-5-m",
+     "type": "GENERATION",
+     "name": "answer",
+     "startTime": "2026-12-01T09:05:02Z",
+     "input": [
+      {
+       "role": "system",
+       "content": "Answer the question.\n\n# Export your notes\n\nChoose File, then Export. You can export a notebook as PDF or Markdown.\n\n## Whole workspace\n\nOnly the workspace owner can export every notebook at once. The download arrives by email and can take up to 24 hours.\n\n\n# Share a notebook\n\nOpen the notebook and choose Share. Pick who can view it and who can edit it.\n\n## Public links\n\nA public link lets anyone read the notebook. To turn it off, choose Share and then Stop sharing. The old link stops working right away.\n"
+      },
+      {
+       "role": "user",
+       "content": "Who is allowed to export all our notebooks?"
+      }
+     ],
+     "output": "Anyone with edit access can export every notebook."
     }
-   ]
+   ],
+   "output": {
+    "answer": "Anyone with edit access can export every notebook."
+   }
   },
   {
    "id": "sample-6",
@@ -159,20 +259,40 @@
      "startTime": "2026-12-01T09:06:00Z",
      "output": [
       {
-       "page_content": "",
+       "page_content": "# Getting started with Lumo\n\nLumo is a shared notebook for small teams. Create a workspace, invite your team and start your first notebook.\n\nYou can invite people from Settings, then Members. Each person gets an email with a link that works for 7 days.\n",
        "metadata": {
         "source": "https://help.example.com/lumo/getting-started"
        }
       },
       {
-       "page_content": "",
+       "page_content": "# Share a notebook\n\nOpen the notebook and choose Share. Pick who can view it and who can edit it.\n\n## Public links\n\nA public link lets anyone read the notebook. To turn it off, choose Share and then Stop sharing. The old link stops working right away.\n",
        "metadata": {
         "source": "https://help.example.com/lumo/guides/sharing"
        }
       }
      ]
+    },
+    {
+     "id": "sample-6-m",
+     "type": "GENERATION",
+     "name": "answer",
+     "startTime": "2026-12-01T09:06:02Z",
+     "input": [
+      {
+       "role": "system",
+       "content": "Answer the question.\n\n# Getting started with Lumo\n\nLumo is a shared notebook for small teams. Create a workspace, invite your team and start your first notebook.\n\nYou can invite people from Settings, then Members. Each person gets an email with a link that works for 7 days.\n\n\n# Share a notebook\n\nOpen the notebook and choose Share. Pick who can view it and who can edit it.\n\n## Public links\n\nA public link lets anyone read the notebook. To turn it off, choose Share and then Stop sharing. The old link stops working right away.\n"
+      },
+      {
+       "role": "user",
+       "content": "Can I sign in to Lumo with Google?"
+      }
+     ],
+     "output": "Yes, choose Sign in with Google."
     }
-   ]
+   ],
+   "output": {
+    "answer": "Yes, choose Sign in with Google."
+   }
   },
   {
    "id": "sample-7",
@@ -187,20 +307,40 @@
      "startTime": "2026-12-01T09:07:00Z",
      "output": [
       {
-       "page_content": "",
+       "page_content": "# Work offline\n\nThe desktop app keeps your ten most recent notebooks on your computer. Changes sync when you are back online.\n",
        "metadata": {
         "source": "https://help.example.com/lumo/guides/offline"
        }
       },
       {
-       "page_content": "",
+       "page_content": "# Getting started with Lumo\n\nLumo is a shared notebook for small teams. Create a workspace, invite your team and start your first notebook.\n\nYou can invite people from Settings, then Members. Each person gets an email with a link that works for 7 days.\n",
        "metadata": {
         "source": "https://help.example.com/lumo/getting-started"
        }
       }
      ]
+    },
+    {
+     "id": "sample-7-m",
+     "type": "GENERATION",
+     "name": "answer",
+     "startTime": "2026-12-01T09:07:02Z",
+     "input": [
+      {
+       "role": "system",
+       "content": "Answer the question.\n\n# Work offline\n\nThe desktop app keeps your ten most recent notebooks on your computer. Changes sync when you are back online.\n\n\n# Getting started with Lumo\n\nLumo is a shared notebook for small teams. Create a workspace, invite your team and start your first notebook.\n\nYou can invite people from Settings, then Members. Each person gets an email with a link that works for 7 days.\n"
+      },
+      {
+       "role": "user",
+       "content": "Does Lumo have a phone app?"
+      }
+     ],
+     "output": "Yes, Lumo has apps for iPhone and Android."
     }
-   ]
+   ],
+   "output": {
+    "answer": "Yes, Lumo has apps for iPhone and Android."
+   }
   }
  ]
 }

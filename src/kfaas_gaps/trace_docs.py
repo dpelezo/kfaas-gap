@@ -46,7 +46,7 @@ def _usual_text(raw: dict) -> str:
     return ""
 
 
-def _text(raw: Any) -> str:
+def text_of(raw: Any) -> str:
     """A document's text: under a usual key, or else its own longer fields, such as a question and
     its answer. A document with only an ID, a title or a score has none."""
     if isinstance(raw, str):
@@ -81,7 +81,7 @@ def documents_in(output: Any, depth: int = 5) -> list:
             found = documents_in(value[key], depth - 1)
             if found:
                 return found
-    return [value] if _text(value) and not message else []
+    return [value] if text_of(value) and not message else []
 
 
 class Passages:
@@ -95,7 +95,7 @@ class Passages:
         self._unnamed: dict[str, str] = {}
 
     def _add(self, raw: Any) -> list[tuple[str, int]] | None:
-        text = _text(raw)
+        text = text_of(raw)
         if not text:
             return None
         doc = document_of(raw, id_is_path=True)

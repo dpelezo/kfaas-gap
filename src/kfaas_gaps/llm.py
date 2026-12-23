@@ -121,6 +121,7 @@ class ChatClient:
     unconfirmed_tokens: int = field(default=0, init=False)
     calls: int = field(default=0, init=False)
     cost: float = field(default=0.0, init=False)
+    unpriced: int = field(default=0, init=False)  # replies counted in calls that reported no cost
     # tokens of attempts that may have been billed but reported nothing (timeouts), priced at the
     # run's rate when the cap is checked: a timeout before the first priced reply is priced later
     unconfirmed_cap_tokens: int = field(default=0, init=False)
@@ -245,6 +246,7 @@ class ChatClient:
             "budget_unenforceable": self.unenforceable,
             "unconfirmed_tokens": self.unconfirmed_tokens,
             "cost_usd": round(self.cost, 6),
+            "unpriced_calls": self.unpriced,
             "cost_cap_usd": self.cost_cap,
             "unconfirmed_cost_usd": round(self.unconfirmed_cost, 6),
             "providers": dict(self.providers),
@@ -336,6 +338,7 @@ class ChatClient:
                 self.prompt_tokens += prompt
                 self.completion_tokens += completion
                 self.cost += cost or 0.0
+                self.unpriced += cost is None
                 self._count_provider(data, prompt, completion, cost or 0.0)
             if self.cost_cap is not None and cost is None:
                 self.unenforceable = (
@@ -408,6 +411,7 @@ class ChatClient:
         self.prompt_tokens += prompt
         self.completion_tokens += completion
         self.cost += cost
+        self.unpriced += _usable_cost(usage) is None
         provider = data.get("provider")
         if isinstance(provider, str) and provider:
             self.providers[provider] = self.providers.get(provider, 0) + 1

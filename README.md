@@ -119,10 +119,14 @@ export OPENROUTER_API_KEY=...                 # or LLM_API_KEY, with LLM_BASE_UR
 export LLM_COST_CAP_USD=1                     # needs a provider that reports cost; or LLM_TOKEN_BUDGET
 ```
 
-The report is one web page, plus `report.json`. It shows each question's likely cause and the pages behind it.
+The report is one web page, plus `report.json`. It shows each question's likely cause, what the agent said and the pages behind it. The same question asked twice is diagnosed once and shown once. The command also prints what the run cost.
+
+When the agent had the answer, the report checks whether its model was ever given that text. It looks for the text, word for word, in the input of the step that wrote the answer, with no extra model call:
+- **The model never saw it:** look at the code that passes search results on.
+- **The model saw it and didn't use it:** look at the prompt or the model.
 
 **Before you rely on it:**
-- **Where your data goes:** it runs on your computer. The questions and text from your docs go to the model provider you choose. The report holds your users' questions, so share it with care.
+- **Where your data goes:** it runs on your computer. The questions and text from your docs go to the model provider you choose. The report holds your users' questions and your agent's answers, so share it with care.
 - **How often it's right:** this command's own setup isn't measured yet, so treat each cause as likely, not certain. On our held-out test the detector was right for 81 of 140 failures (58%; 95% CI 50% to 66%): 73 of 90 when it blamed search (81%; 72% to 88%) and 8 of 32 when it blamed the agent (25%; 13% to 42%).
 - **What's different here:** that test searched by keyword and vectors, 100 documents deep. This command searches by keyword only, 40 deep, and splits long pages into parts. On tuning, an early version scored 14 of 67 with keyword search (21%; 13% to 32%) and 23 of 67 with both (34%; 24% to 46%), so expect it to miss more.
 - **With `--docs`, it works by page.** If the agent got the right page but the wrong passage, that counts as the agent having the page.
