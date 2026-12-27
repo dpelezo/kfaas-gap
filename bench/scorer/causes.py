@@ -9,7 +9,7 @@ Rules, fixed in bench/plan.md before any run:
 - a gold id counts as retrieved if any file with that id was retrieved (four ids name two files).
 
     python -m bench.scorer.causes ANSWER_KEY_DIR RUN_DIR EVAL_INPUT EVAL_RESULTS OUT_DIR
-        [--split held_out] [--detector LABELS_JSONL]
+        [--split held_out] [--detector LABELS_JSONL [--mcp]]
 
 RUN_DIR is the baseline agent's output (answers.jsonl, traces.jsonl, summary.json); EVAL_INPUT is
 what bench.scorer.to_evaluator wrote for the evaluator; EVAL_RESULTS is the evaluator's results.
@@ -26,6 +26,7 @@ OUT_DIR/causes.summary.json, each atomically and only after every check has pass
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from collections import Counter, defaultdict
@@ -35,6 +36,10 @@ from bench.scorer.stats import fmt, wilson
 from bench.scorer.to_evaluator import file_sha256
 
 CAUSES = ("missing_knowledge", "retrieval", "model")
+# a detector that couldn't finish a failure labels it "none": a miss, never left out (bench/plan.md,
+# T1 through the MCP server)
+UNLABELLED = "none"
+SEALED_CORPUS_SHA256 = "b6479f8b8068794552c225638c2fbd30acf5bb30eefa1bdc36f132bc4b6f09dd"  # phase0.md
 EXCLUDED_TYPES = frozenset({"high_level"})
 NOT_ANSWERABLE = "info_not_found"
 DISPUTED = Path(__file__).with_name("disputed.json")
@@ -193,12 +198,42 @@ def t2_summary(rows: list[dict]) -> dict:
     }
 
 
+def check_finished(labels_path: str, traces_path: str) -> None:
+    """Labels from the MCP harness (bench/system/mcp_detect.py), or any with "none", score only beside
+    their run's summary, and only if that run finished, on the sealed corpus, over these traces, and
+    the summary names these exact labels: an unfinished failure is recorded, never scored as if the
+    run were complete."""
+    path = os.path.join(os.path.dirname(os.path.abspath(labels_path)), "summary.json")
+    if not os.path.exists(path):
+        raise SystemExit(f"labels with {UNLABELLED!r} need their run's summary.json beside them, at {path}")
+    with open(path, encoding="utf-8") as fh:
+        summary = json.load(fh)
+    if summary.get("complete") is not True:
+        raise SystemExit(
+            f"the detector run isn't complete ({summary.get('unfinished')} unfinished): not scored"
+        )
+    with open(labels_path, "rb") as fh:
+        if summary.get("labels_sha256") != hashlib.sha256(fh.read()).hexdigest():
+            raise SystemExit("these labels aren't the ones the summary beside them was written for")
+    settings = summary.get("settings") or {}
+    with open(traces_path, "rb") as fh:
+        if settings.get("traces_sha256") != hashlib.sha256(fh.read()).hexdigest():
+            raise SystemExit("the labels were made from other traces than this agent run's")
+    corpus = settings.get("corpus_sha256")
+    if corpus != SEALED_CORPUS_SHA256:
+        raise SystemExit(
+            f"the detector ran on corpus {str(corpus)[:12]}, not the sealed {SEALED_CORPUS_SHA256[:12]}"
+        )
+
+
 def t1_score(rows: list[dict], labels: list[dict], split: str) -> dict:
     """T1: the detector's cause labels against the ground truth, on failed questions."""
     predicted: dict[str, str] = {}
     for label in labels:
-        if label["cause"] not in CAUSES:
-            raise SystemExit(f"detector label {label['cause']!r} for {label['id']} is not one of {CAUSES}")
+        if label["cause"] not in (*CAUSES, UNLABELLED):
+            raise SystemExit(
+                f"detector label {label['cause']!r} for {label['id']} is not one of {(*CAUSES, UNLABELLED)}"
+            )
         if label["id"] in predicted:
             raise SystemExit(f"two detector labels for {label['id']}")
         predicted[label["id"]] = label["cause"]
@@ -244,6 +279,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("out_dir")
     parser.add_argument("--split", default="held_out", choices=["all", "tuning", "held_out"])
     parser.add_argument("--detector", help='the detector\'s labels: one {"id", "cause"} per line')
+    parser.add_argument(
+        "--mcp", action="store_true", help="the labels are the MCP harness's: check their run's summary"
+    )
     args = parser.parse_args(argv)
     questions = _jsonl(f"{args.answer_key_dir}/questions.jsonl")
     with open(f"{args.answer_key_dir}/split.json", encoding="utf-8") as fh:
@@ -263,7 +301,10 @@ def main(argv: list[str] | None = None) -> None:
         "t2": t2_summary(rows),
     }
     if args.detector:
-        summary["t1"] = t1_score(rows, _jsonl(args.detector), args.split)
+        labels = _jsonl(args.detector)
+        if args.mcp or any(label.get("cause") == UNLABELLED for label in labels):
+            check_finished(args.detector, os.path.join(args.run_dir, "traces.jsonl"))
+        summary["t1"] = t1_score(rows, labels, args.split)
     # everything is checked before anything is written, so a refusal leaves no mixed outputs
     os.makedirs(args.out_dir, exist_ok=True)
     _write_atomic(os.path.join(args.out_dir, "causes.jsonl"), "".join(json.dumps(r) + "\n" for r in rows))

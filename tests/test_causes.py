@@ -176,6 +176,50 @@ def test_t1_gives_no_pass_verdict_off_held_out():
     assert t1_score(_rows(), labels, "tuning")["pass"] is None
 
 
+def test_t1_counts_a_none_label_as_a_miss():
+    labels = [
+        {"id": "q_2", "cause": "none"},
+        {"id": "q_3", "cause": "model"},
+        {"id": "q_4", "cause": "none"},
+    ]
+    score = t1_score(_rows(), labels, "tuning")
+    assert (score["agreement"], score["failed"]) == (1, 3)
+    assert score["confusion"]["retrieval -> none"] == 1
+
+
+def test_mcp_labels_score_only_for_a_finished_run_on_the_sealed_corpus_and_these_traces(tmp_path):
+    import hashlib
+
+    from bench.scorer.causes import SEALED_CORPUS_SHA256, check_finished
+
+    labels = tmp_path / "labels.jsonl"
+    labels.write_text(json.dumps({"id": "q_2", "cause": "none"}) + "\n")
+    traces = tmp_path / "traces.jsonl"
+    traces.write_text('{"id": "t"}\n')
+    good = {
+        "complete": True,
+        "labels_sha256": hashlib.sha256(labels.read_bytes()).hexdigest(),
+        "settings": {
+            "corpus_sha256": SEALED_CORPUS_SHA256,
+            "traces_sha256": hashlib.sha256(traces.read_bytes()).hexdigest(),
+        },
+    }
+    summary = tmp_path / "summary.json"
+    with pytest.raises(SystemExit, match="summary.json"):
+        check_finished(str(labels), str(traces))
+    for change, error in (
+        ({"complete": False, "unfinished": 9}, "9 unfinished"),
+        ({"labels_sha256": "0" * 64}, "aren't the ones"),
+        ({"settings": {**good["settings"], "traces_sha256": "2" * 64}}, "other traces"),
+        ({"settings": {**good["settings"], "corpus_sha256": "1" * 64}}, "not the sealed"),
+    ):
+        summary.write_text(json.dumps({**good, **change}))
+        with pytest.raises(SystemExit, match=error):
+            check_finished(str(labels), str(traces))
+    summary.write_text(json.dumps(good))
+    check_finished(str(labels), str(traces))
+
+
 def test_t1_refuses_unlabelled_or_unknown_labels():
     with pytest.raises(SystemExit, match="unlabelled"):
         t1_score(_rows(), [{"id": "q_2", "cause": "retrieval"}], "held_out")
@@ -290,3 +334,32 @@ def test_a_verdict_without_its_reason_is_refused():
     del row["correctness_reasoning"]  # a row without the field is no verdict either
     with pytest.raises(SystemExit, match="judge call failed"):
         read_verdicts({"questions": [row]})
+
+
+def test_main_checks_mcp_labels_provenance_even_without_none(tmp_path):
+    import hashlib
+
+    from bench.scorer.causes import SEALED_CORPUS_SHA256
+
+    args = _run(tmp_path)
+    detector = tmp_path / "detector"
+    detector.mkdir()
+    labels = detector / "labels.jsonl"
+    labels.write_text("".join(json.dumps({"id": o, "cause": "retrieval"}) + "\n" for o in MAPPING))
+    with pytest.raises(SystemExit, match="summary.json"):  # --mcp: checked with no "none" at all
+        main([*args, "--detector", str(labels), "--mcp"])
+    traces = (tmp_path / "run" / "traces.jsonl").read_bytes()
+    (detector / "summary.json").write_text(
+        json.dumps(
+            {
+                "complete": True,
+                "labels_sha256": hashlib.sha256(labels.read_bytes()).hexdigest(),
+                "settings": {
+                    "corpus_sha256": SEALED_CORPUS_SHA256,
+                    "traces_sha256": hashlib.sha256(traces).hexdigest(),
+                },
+            }
+        )
+    )
+    main([*args, "--detector", str(labels), "--mcp"])
+    assert "t1" in json.loads((tmp_path / "out" / "causes.summary.json").read_text())
