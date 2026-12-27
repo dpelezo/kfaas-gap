@@ -53,7 +53,10 @@ def _load(directory: str) -> tuple[dict, list[dict], list[dict]]:
         raise SystemExit(f"{directory}: a detail's cause isn't its label's")
     counted = Counter(r["outcome"] for r in details)
     kinds = ("labelled", *WRONG, *UNFINISHED)
-    if summary.get("outcomes") != {o: counted[o] for o in kinds} or sum(counted.values()) != len(details):
+    unknown = sorted(set(counted) - set(kinds))
+    if unknown:
+        raise SystemExit(f"{directory}: a detail has an outcome that isn't one: {unknown[0]!r}")
+    if summary.get("outcomes") != {o: counted[o] for o in kinds}:
         raise SystemExit(f"{directory}: the details' outcomes aren't the summary's")
     if summary.get("unfinished") != sum(counted[o] for o in UNFINISHED):
         raise SystemExit(f"{directory}: the summary's unfinished count isn't the details'")

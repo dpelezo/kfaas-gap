@@ -144,3 +144,16 @@ def test_outcome_and_unfinished_counts_must_match_the_details(tmp_path):
         _edit_summary(first, unfinished=summary["unfinished"], outcomes=outcomes)
         with pytest.raises(SystemExit, match="outcomes aren't the summary's"):
             merge_mcp.remaining(ids, first)
+
+
+def test_an_unknown_outcome_is_refused(tmp_path):
+    _, _, _, ids, first, _ = _first(tmp_path)
+    path = os.path.join(first, "details.jsonl")
+    rows = [json.loads(line) for line in open(path)]  # noqa: SIM115
+    rows[0]["outcome"] = "gremlins"
+    text = "".join(json.dumps(r) + "\n" for r in rows)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    _edit_summary(first, details_sha256=hashlib.sha256(text.encode()).hexdigest())
+    with pytest.raises(SystemExit, match="isn't one: 'gremlins'"):
+        merge_mcp.remaining(ids, first)
