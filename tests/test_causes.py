@@ -187,17 +187,30 @@ def test_t1_counts_a_none_label_as_a_miss():
     assert score["confusion"]["retrieval -> none"] == 1
 
 
-def test_none_labels_are_scored_only_for_a_finished_run(tmp_path):
-    from bench.scorer.causes import check_finished
+def test_none_labels_are_scored_only_for_a_finished_run_on_the_sealed_corpus(tmp_path):
+    import hashlib
+
+    from bench.scorer.causes import SEALED_CORPUS_SHA256, check_finished
 
     labels = tmp_path / "labels.jsonl"
     labels.write_text(json.dumps({"id": "q_2", "cause": "none"}) + "\n")
+    good = {
+        "complete": True,
+        "labels_sha256": hashlib.sha256(labels.read_bytes()).hexdigest(),
+        "settings": {"corpus_sha256": SEALED_CORPUS_SHA256},
+    }
+    summary = tmp_path / "summary.json"
     with pytest.raises(SystemExit, match="summary.json"):
         check_finished(str(labels))
-    (tmp_path / "summary.json").write_text(json.dumps({"complete": False, "unfinished": 9}))
-    with pytest.raises(SystemExit, match="9 unfinished"):
-        check_finished(str(labels))
-    (tmp_path / "summary.json").write_text(json.dumps({"complete": True}))
+    for change, error in (
+        ({"complete": False, "unfinished": 9}, "9 unfinished"),
+        ({"labels_sha256": "0" * 64}, "aren't the ones"),
+        ({"settings": {"corpus_sha256": "1" * 64}}, "not the sealed"),
+    ):
+        summary.write_text(json.dumps({**good, **change}))
+        with pytest.raises(SystemExit, match=error):
+            check_finished(str(labels))
+    summary.write_text(json.dumps(good))
     check_finished(str(labels))
 
 

@@ -166,3 +166,11 @@ def test_runs_are_named_by_split_and_mode_and_held_out_runs_once():
     assert "it runs once" in gate
     assert '"detect-mcp tuning dry_run=false"' in gate
     assert '--corpus-sha256 "$CORPUS_SHA256"' in jobs()["detect"]
+
+
+def test_the_harness_and_scorer_seal_the_workflows_corpus():
+    from bench.scorer import causes
+    from bench.system import mcp_detect
+
+    assert f"CORPUS_SHA256: {mcp_detect.SEALED_CORPUS_SHA256}" in TEXT
+    assert mcp_detect.SEALED_CORPUS_SHA256 == causes.SEALED_CORPUS_SHA256

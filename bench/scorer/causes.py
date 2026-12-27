@@ -26,6 +26,7 @@ OUT_DIR/causes.summary.json, each atomically and only after every check has pass
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from collections import Counter, defaultdict
@@ -38,6 +39,7 @@ CAUSES = ("missing_knowledge", "retrieval", "model")
 # a detector that couldn't finish a failure labels it "none": a miss, never left out (bench/plan.md,
 # T1 through the MCP server)
 UNLABELLED = "none"
+SEALED_CORPUS_SHA256 = "b6479f8b8068794552c225638c2fbd30acf5bb30eefa1bdc36f132bc4b6f09dd"  # phase0.md
 EXCLUDED_TYPES = frozenset({"high_level"})
 NOT_ANSWERABLE = "info_not_found"
 DISPUTED = Path(__file__).with_name("disputed.json")
@@ -207,6 +209,14 @@ def check_finished(labels_path: str) -> None:
     if summary.get("complete") is not True:
         raise SystemExit(
             f"the detector run isn't complete ({summary.get('unfinished')} unfinished): not scored"
+        )
+    with open(labels_path, "rb") as fh:
+        if summary.get("labels_sha256") != hashlib.sha256(fh.read()).hexdigest():
+            raise SystemExit("these labels aren't the ones the summary beside them was written for")
+    corpus = (summary.get("settings") or {}).get("corpus_sha256")
+    if corpus != SEALED_CORPUS_SHA256:
+        raise SystemExit(
+            f"the detector ran on corpus {str(corpus)[:12]}, not the sealed {SEALED_CORPUS_SHA256[:12]}"
         )
 
 

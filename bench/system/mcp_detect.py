@@ -70,6 +70,8 @@ MAX_TOKENS = 2_000  # per reply: the assistant writes tool calls, not prose
 TEMPERATURE = 0.0
 DRY_RUN_MAX_CALLS = 100
 RETRY_SECONDS = 5.0
+# the sealed corpus (bench/results/phase0.md): the command refuses any other
+SEALED_CORPUS_SHA256 = "b6479f8b8068794552c225638c2fbd30acf5bb30eefa1bdc36f132bc4b6f09dd"
 OPENING = (
     "find_wrong_answers has already run. Diagnose this one wrong answer with diagnose_wrong_answer, "
     "then call make_gap_report once, with your finding for it alone.\ntrace_id: {trace_id}"
@@ -413,6 +415,8 @@ def _diagnose(
             record(ids, got, used)
             if got.outcome not in ("left_out", "budget_stop"):
                 per_failure.append({"calls": got.calls, **used})
+    with open(labels_part, "rb") as fh:
+        labels_sha256 = hashlib.sha256(fh.read()).hexdigest()  # binds the summary to these labels
     for part in (labels_part, details_part):
         os.replace(part, part.removesuffix(".part"))
     unfinished = sum(outcomes[o] for o in UNFINISHED)
@@ -424,6 +428,7 @@ def _diagnose(
         "outcomes": {o: outcomes[o] for o in ("labelled", *WRONG, *UNFINISHED)},
         "unfinished": unfinished,
         "by_cause": dict(causes),
+        "labels_sha256": labels_sha256,
         "per_failure": _spread(per_failure),
         "settings": {
             "method": "kfaas_gaps.assistant.Session behind kfaas_gaps.mcp_server.make_server",
@@ -531,6 +536,8 @@ def main(argv: list[str] | None = None) -> None:
         "--corpus-sha256", required=True, help="the sealed corpus's hash; any other is refused"
     )
     args = parser.parse_args(argv)
+    if args.corpus_sha256 != SEALED_CORPUS_SHA256:
+        raise SystemExit(f"--corpus-sha256 must be the sealed corpus, {SEALED_CORPUS_SHA256[:12]}")
     with open(args.failed_ids, encoding="utf-8") as fh:
         failed = json.load(fh)
     if not (isinstance(failed, list) and failed and all(isinstance(q, str) for q in failed)):

@@ -316,8 +316,9 @@ def test_the_client_refuses_settings_the_harness_owns():
         ToolClient(model="m", api_key="k", recording="record", recording_path="x")
 
 
-def test_inputs_are_checked(tmp_path):
+def test_inputs_are_checked(tmp_path, monkeypatch):
     corpus, traces, failed = _setup(tmp_path)
+    monkeypatch.setattr(mcp_detect, "SEALED_CORPUS_SHA256", file_sha256(corpus))
     with pytest.raises(SystemExit, match="no trace"):
         run(traces, ["q9"], corpus, str(tmp_path / "o"), _client(_fake(_naming("A1"))), 8)
     ids = tmp_path / "failed.json"
@@ -361,8 +362,9 @@ def test_the_report_folder_is_removed_and_a_setup_failure_cleans_up(tmp_path, mo
     assert os.getcwd() == here
 
 
-def test_a_dry_run_that_doesnt_reach_the_report_fails(tmp_path):
+def test_a_dry_run_that_doesnt_reach_the_report_fails(tmp_path, monkeypatch):
     corpus, traces, failed = _setup(tmp_path)
+    monkeypatch.setattr(mcp_detect, "SEALED_CORPUS_SHA256", file_sha256(corpus))
     ids = tmp_path / "failed.json"
     ids.write_text(json.dumps(failed))
     args = [traces, str(ids), corpus, str(tmp_path / "o"), "--dry-run", "--max-calls", "1"]
@@ -372,6 +374,7 @@ def test_a_dry_run_that_doesnt_reach_the_report_fails(tmp_path):
 
 def test_the_dry_run_command_needs_no_key(tmp_path, monkeypatch, capsys):
     corpus, traces, failed = _setup(tmp_path)
+    monkeypatch.setattr(mcp_detect, "SEALED_CORPUS_SHA256", file_sha256(corpus))
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     ids = tmp_path / "failed.json"
@@ -380,3 +383,18 @@ def test_the_dry_run_command_needs_no_key(tmp_path, monkeypatch, capsys):
         [traces, str(ids), corpus, str(tmp_path / "o"), "--dry-run", "--corpus-sha256", file_sha256(corpus)]
     )
     assert json.loads(capsys.readouterr().out)["outcomes"]["labelled"] == 2
+
+
+def test_the_command_takes_only_the_sealed_corpus_and_binds_the_summary_to_its_labels(tmp_path):
+    import hashlib
+
+    corpus, traces, failed = _setup(tmp_path)
+    ids = tmp_path / "failed.json"
+    ids.write_text(json.dumps(failed))
+    args = [traces, str(ids), corpus, str(tmp_path / "o"), "--dry-run"]
+    with pytest.raises(SystemExit, match="must be the sealed corpus"):
+        mcp_detect.main([*args, "--corpus-sha256", file_sha256(corpus)])
+    out = str(tmp_path / "out")
+    summary = run(traces, failed, corpus, out, _client(_fake(_naming("A1"))), 8)
+    with open(os.path.join(out, "labels.jsonl"), "rb") as fh:
+        assert summary["labels_sha256"] == hashlib.sha256(fh.read()).hexdigest()
