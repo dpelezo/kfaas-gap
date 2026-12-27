@@ -170,14 +170,23 @@ def test_held_out_is_refused_otherwise(tmp_path, summary, t1, error):
     assert error in result.stderr
 
 
-def test_runs_are_named_by_split_and_mode_and_held_out_runs_once():
+def test_runs_are_named_by_split_and_mode_and_paid_runs_join_one_chain():
     assert "run-name: detect-mcp ${{ inputs.split }} dry_run=${{ inputs.dry_run }}" in TEXT
-    gate = _script("Check the tuning run, and that held_out hasn't run")
-    assert '"detect-mcp held_out dry_run=false"' in gate
-    assert "it runs once" in gate
-    assert '"detect-mcp tuning dry_run=false"' in gate
+    failures = jobs()["failures"]
+    assert 'python3 -I tools/mcp_lineage.py admit "$SPLIT" "$RUN_ID" "$RESUME_RUN"' in failures
+    assert 'test "$RUN_ATTEMPT" = 1' in failures  # a re-run keeps its ID: it isn't allowed
+    assert 'python3 -I tools/mcp_lineage.py latest tuning "$RUN_ID"' in failures
+    assert failures.index("mcp_lineage.py admit") < failures.index("Write the failed questions")
+    assert '"detect-mcp tuning dry_run=false"' in _script("Check the tuning run (held_out only)")
     assert '--corpus-sha256 "$CORPUS_SHA256"' in jobs()["detect"]
     assert "--detector detector-mcp/labels.jsonl --mcp" in jobs()["score"]  # provenance always checked
+
+
+def test_a_complete_run_is_scored_even_after_an_allowed_stop_and_a_resumes_part_is_kept():
+    detect = jobs()["detect"]
+    assert 'json.load(open("detector-mcp/summary.json"))["complete"]' in detect
+    assert detect.index("bench.system.merge_mcp failed/failed_ids.json") < detect.index('["complete"]')
+    assert "name: detector-mcp-part" in detect
 
 
 def test_the_harness_and_scorer_seal_the_workflows_corpus():
@@ -200,8 +209,6 @@ def test_a_resume_stays_within_the_conditions_caps_and_merges():
     assert 'export LLM_TOKEN_BUDGET="$LEFT_TOKENS" LLM_COST_CAP_USD="$LEFT_USD"' in detect
     assert "bench.system.merge_mcp --remaining failed/failed_ids.json previous" in detect
     assert "bench.system.merge_mcp failed/failed_ids.json previous detector-part detector-mcp" in detect
-    gate = _script("Check the tuning run, and that held_out hasn't run")
-    assert "resume != max(spent)" in gate  # only the latest held_out run can be resumed
 
 
 def _left(tmp_path, usage, max_calls=19):

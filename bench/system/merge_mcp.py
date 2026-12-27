@@ -2,8 +2,8 @@
 unfinished failures (bench/plan.md: an incomplete run is resumed only for those, with identical code
 and settings).
 
-    python -I -m bench.system.merge_mcp --remaining FAILED_IDS FIRST_DIR OUT_IDS
-    python -I -m bench.system.merge_mcp FAILED_IDS FIRST_DIR SECOND_DIR OUT_DIR
+    uv run python -m bench.system.merge_mcp --remaining FAILED_IDS FIRST_DIR OUT_IDS
+    uv run python -m bench.system.merge_mcp FAILED_IDS FIRST_DIR SECOND_DIR OUT_DIR
 
 The first form lists the first run's unfinished failures (provider_error, budget_stop), only if
 that run is incomplete: a complete run is never resumed, so nothing is re-run to change a score.
@@ -13,7 +13,8 @@ into one output, as if one run had made it: every other row is the first run's, 
 The merge refuses runs with different settings, a first run on other failures or that's complete,
 a second run on anything but what the first left, and files whose labels the summary doesn't name.
 The merged summary sums the usage, keeps each run's under "parts", and takes the second run's stop
-reason; it is complete under the same rule as one run (at most 5% unfinished).
+reason; it is complete under the same rule as one run (at most 5% unfinished). Its per_failure
+spread describes each failure's last attempt; usage counts every attempt.
 """
 
 from __future__ import annotations
@@ -40,13 +41,19 @@ def _rows(path: str) -> list[dict]:
 
 def _load(directory: str) -> tuple[dict, list[dict], list[dict]]:
     summary = _json(os.path.join(directory, "summary.json"))
-    with open(os.path.join(directory, "labels.jsonl"), "rb") as fh:
-        if summary.get("labels_sha256") != hashlib.sha256(fh.read()).hexdigest():
-            raise SystemExit(f"{directory}: the summary doesn't name these labels")
+    for name, key in (("labels.jsonl", "labels_sha256"), ("details.jsonl", "details_sha256")):
+        with open(os.path.join(directory, name), "rb") as fh:
+            if summary.get(key) != hashlib.sha256(fh.read()).hexdigest():
+                raise SystemExit(f"{directory}: the summary doesn't name this {name}")
     labels = _rows(os.path.join(directory, "labels.jsonl"))
     details = _rows(os.path.join(directory, "details.jsonl"))
     if [r["id"] for r in labels] != [r["id"] for r in details]:
         raise SystemExit(f"{directory}: labels and details don't list the same failures")
+    if any(label["cause"] != detail["cause"] for label, detail in zip(labels, details, strict=True)):
+        raise SystemExit(f"{directory}: a detail's cause isn't its label's")
+    counted = Counter(r["outcome"] for r in details)
+    if any(counted[o] != n for o, n in (summary.get("outcomes") or {}).items()):
+        raise SystemExit(f"{directory}: the details' outcomes aren't the summary's")
     if len({r["id"] for r in labels}) != len(labels) or summary.get("failures") != len(labels):
         raise SystemExit(
             f"{directory}: the summary counts {summary.get('failures')} failures, the files {len(labels)}"
@@ -69,6 +76,15 @@ def remaining(failed_path: str, first_dir: str) -> list[str]:
     summary, labels, details = _load(first_dir)
     if {r["id"] for r in labels} != set(failed):
         raise SystemExit("the first run diagnosed another list of failures")
+    if summary.get("dry_run"):
+        raise SystemExit("dry runs aren't resumed")
+    unknown = [
+        p for p in [summary["usage"], *summary["usage"].get("parts", [])] if p.get("budget_unenforceable")
+    ]
+    if unknown:
+        raise SystemExit(
+            f"a reply's cost wasn't accounted for ({unknown[0]['budget_unenforceable']}): not resumed"
+        )
     if summary.get("complete") is not False:
         raise SystemExit(
             "the first run is complete: it isn't resumed, so nothing is re-run to change a score"
@@ -112,9 +128,11 @@ def merge(failed_path: str, first_dir: str, second_dir: str, out_dir: str) -> di
             for k in ("calls", "prompt_tokens", "completion_tokens", "unconfirmed_tokens")
         },
         "cost_usd": round(sum(p.get("cost_usd") or 0.0 for p in parts), 6),
+        "unconfirmed_cost_usd": round(sum(p.get("unconfirmed_cost_usd") or 0.0 for p in parts), 6),
         "parts": [p for part in parts for p in (part.get("parts") or [part])],  # flat, however many resumes
     }
     text = "".join(json.dumps(r) + "\n" for r in labels)
+    details_text = "".join(json.dumps(r) + "\n" for r in details)
     spread_rows = [r for r in details if "calls" in r and r["outcome"] not in ("left_out", "budget_stop")]
     summary = {
         "complete": unfinished <= UNFINISHED_SHARE * len(failed),
@@ -125,7 +143,9 @@ def merge(failed_path: str, first_dir: str, second_dir: str, out_dir: str) -> di
         "unfinished": unfinished,
         "by_cause": dict(Counter(r["cause"] for r in labels)),
         "labels_sha256": hashlib.sha256(text.encode()).hexdigest(),
+        "details_sha256": hashlib.sha256(details_text.encode()).hexdigest(),
         "per_failure": _spread(spread_rows),
+        "per_failure_note": "each failure's last attempt; usage counts every attempt",
         "settings": first["settings"],
         "seconds": round((first.get("seconds") or 0) + (second.get("seconds") or 0), 1),
         "max_memory_mb": max(first.get("max_memory_mb") or 0, second.get("max_memory_mb") or 0),
@@ -139,7 +159,7 @@ def merge(failed_path: str, first_dir: str, second_dir: str, out_dir: str) -> di
     os.makedirs(out_dir, exist_ok=True)
     for name, body in (
         ("labels.jsonl", text),
-        ("details.jsonl", "".join(json.dumps(r) + "\n" for r in details)),
+        ("details.jsonl", details_text),
     ):
         tmp = os.path.join(out_dir, name + ".part")
         with open(tmp, "w", encoding="utf-8") as fh:
@@ -155,8 +175,9 @@ def main(argv: list[str] | None = None) -> None:
     args = sys.argv[1:] if argv is None else argv
     if len(args) == 4 and args[0] == "--remaining":
         left = remaining(args[1], args[2])
-        with open(args[3], "w", encoding="utf-8") as fh:
+        with open(args[3] + ".part", "w", encoding="utf-8") as fh:
             json.dump(left, fh)
+        os.replace(args[3] + ".part", args[3])
         print(f"{len(left)} unfinished failures to resume")
         return
     if len(args) != 4:

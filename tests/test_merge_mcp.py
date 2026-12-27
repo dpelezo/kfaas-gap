@@ -84,7 +84,7 @@ def test_the_merge_refuses_what_doesnt_fit(tmp_path):
         merge_mcp.merge(ids, first, other_limit, str(tmp_path / "o2"))
     with open(os.path.join(first, "labels.jsonl"), "a", encoding="utf-8") as fh:
         fh.write("\n")
-    with pytest.raises(SystemExit, match="doesn't name these labels"):
+    with pytest.raises(SystemExit, match="doesn't name this labels.jsonl"):
         merge_mcp.remaining(ids, first)
 
 
@@ -96,3 +96,40 @@ def test_the_command_lists_the_remaining_ids(tmp_path, capsys):
     assert "1 unfinished" in capsys.readouterr().out
     with pytest.raises(SystemExit, match="usage"):
         merge_mcp.main(["only", "two"])
+
+
+def _edit_summary(directory, **changes):
+    path = os.path.join(directory, "summary.json")
+    summary = json.load(open(path))  # noqa: SIM115
+    for key, value in changes.items():
+        summary[key] = value
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(summary, fh)
+
+
+def test_details_from_another_run_are_refused(tmp_path):
+    _, _, _, ids, first, _ = _first(tmp_path)
+    with open(os.path.join(first, "details.jsonl"), "a", encoding="utf-8") as fh:
+        fh.write("\n")
+    with pytest.raises(SystemExit, match="this details.jsonl"):
+        merge_mcp.remaining(ids, first)
+
+
+def test_a_run_with_unaccounted_cost_or_a_dry_run_isnt_resumed(tmp_path):
+    _, _, _, ids, first, summary = _first(tmp_path)
+    _edit_summary(first, usage={**summary["usage"], "budget_unenforceable": "no usable cost"})
+    with pytest.raises(SystemExit, match="wasn't accounted for"):
+        merge_mcp.remaining(ids, first)
+    _edit_summary(first, usage=summary["usage"], dry_run=True)
+    with pytest.raises(SystemExit, match="dry runs"):
+        merge_mcp.remaining(ids, first)
+
+
+def test_unconfirmed_dollars_carry_across_merges(tmp_path):
+    corpus, traces, _, ids, first, summary = _first(tmp_path)
+    _edit_summary(first, usage={**summary["usage"], "unconfirmed_cost_usd": 0.2})
+    second = str(tmp_path / "second")
+    run(traces, ["q2"], corpus, second, _client(_fake(_naming("B1"))), 8)
+    merged = merge_mcp.merge(ids, first, second, str(tmp_path / "merged"))
+    assert merged["usage"]["unconfirmed_cost_usd"] == 0.2
+    assert merged["per_failure_note"].startswith("each failure's last attempt")
