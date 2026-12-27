@@ -42,6 +42,7 @@ import math
 import os
 import re
 import resource
+import shutil
 import sys
 import tempfile
 import time
@@ -68,10 +69,12 @@ UNFINISHED_SHARE = 0.05
 MAX_TOKENS = 2_000  # per reply: the assistant writes tool calls, not prose
 TEMPERATURE = 0.0
 DRY_RUN_MAX_CALLS = 100
+RETRY_SECONDS = 5.0
 OPENING = (
     "find_wrong_answers has already run. Diagnose this one wrong answer with diagnose_wrong_answer, "
     "then call make_gap_report once, with your finding for it alone.\ntrace_id: {trace_id}"
 )
+FINAL = ("summary.json", "labels.jsonl", "details.jsonl")
 WRONG = ("limit", "no_report", "refused_report", "left_out")
 UNFINISHED = ("provider_error", "budget_stop")
 
@@ -85,6 +88,7 @@ class ToolClient(ChatClient):
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        self.retries = 0  # one policy: the harness retries each model step once (Harness._model)
         if self.recording != "off":
             raise LLMError("tool calls aren't recorded or replayed")
         if "tools" in self.extra_body or "tool_choice" in self.extra_body:
@@ -109,6 +113,15 @@ class ToolClient(ChatClient):
         data = self._post(body, estimate)
         reply = self._read(data, time.monotonic() - started)
         return reply, data["choices"][0]["message"]
+
+
+def file_sha256(path: str) -> str:
+    """The sealed corpus's identity, as tools/export_corpus.py records it."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def load_pages(corpus: str) -> list[Page]:
@@ -194,6 +207,7 @@ class Harness:
     instructions: str
     max_calls: int
     report_json: str
+    calls: int = 0  # in the current conversation, so a failure can say how far it got
 
     def _model(self, messages: list[dict[str, Any]]) -> dict:
         for attempt in (0, 1):
@@ -204,6 +218,7 @@ class Harness:
             except LLMError as err:
                 if attempt:
                     raise ProviderError(str(err)) from None
+                self.client.sleep(RETRY_SECONDS)
         raise AssertionError("unreachable")
 
     def _scoped(self, name: str, args: Any, ids: list[str]) -> str:
@@ -228,7 +243,7 @@ class Harness:
             {"role": "system", "content": self.instructions},
             {"role": "user", "content": OPENING.format(trace_id=ids[0])},
         ]
-        calls, refused = 0, False
+        self.calls, calls, refused = 0, 0, False
         while True:
             if calls >= self.max_calls:
                 return Outcome("limit", calls)
@@ -243,6 +258,7 @@ class Harness:
                 if calls >= self.max_calls:
                     return Outcome("limit", calls)
                 calls += 1
+                self.calls = calls
                 fn = tc.get("function") or {}
                 name = fn.get("name")
                 try:
@@ -283,26 +299,68 @@ def run(
     out_dir: str,
     client: ToolClient,
     max_calls: int,
+    corpus_sha256: str,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     out_dir = os.path.abspath(out_dir)
+    done = [f for f in FINAL if os.path.exists(os.path.join(out_dir, f))]
+    if done:
+        raise SystemExit(f"{out_dir} already holds a run's {done[0]}: use an empty folder")
     os.makedirs(out_dir, exist_ok=True)
     started = time.monotonic()
+    actual = file_sha256(corpus)
+    if actual != corpus_sha256:
+        raise SystemExit(f"the corpus is {actual[:12]}, not the sealed {corpus_sha256[:12]}")
     pages = load_pages(corpus)
     plan, question_of = make_plan(traces, failed, pages)
     session = Session(docs=os.path.basename(corpus))
-    session._use(plan, False)  # what find_wrong_answers does with the plan it makes
-    loaded = round(time.monotonic() - started, 1)
-    server = make_server(session=session)
     loop = asyncio.new_event_loop()
-    tools = offered_tools(server, loop)
-    instructions = server.instructions or ""
     here = os.getcwd()
     work = tempfile.mkdtemp(prefix="mcp-detect-")
-    os.chdir(work)  # the server saves its report in the working folder
-    harness = Harness(
-        server, loop, client, tools, instructions, max_calls, os.path.join(work, OUT, "report.json")
-    )
+    try:
+        session._use(plan, False)  # what find_wrong_answers does with the plan it makes
+        loaded = round(time.monotonic() - started, 1)
+        server = make_server(session=session)
+        tools = offered_tools(server, loop)
+        instructions = server.instructions or ""
+        os.chdir(work)  # the server saves its report in the working folder
+        harness = Harness(
+            server, loop, client, tools, instructions, max_calls, os.path.join(work, OUT, "report.json")
+        )
+        return _diagnose(
+            plan,
+            question_of,
+            harness,
+            client,
+            out_dir,
+            failed,
+            max_calls,
+            dry_run,
+            started,
+            loaded,
+            {"pages": len(pages), "corpus_sha256": actual},
+        )
+    finally:
+        os.chdir(here)
+        loop.close()
+        session.close()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _diagnose(
+    plan: Plan,
+    question_of: dict[str, str],
+    harness: Harness,
+    client: ToolClient,
+    out_dir: str,
+    failed: list[str],
+    max_calls: int,
+    dry_run: bool,
+    started: float,
+    loaded: float,
+    corpus: dict[str, Any],
+) -> dict[str, Any]:
+    tools, instructions = harness.tools, harness.instructions
     labels_part, details_part = (
         os.path.join(out_dir, f) for f in ("labels.jsonl.part", "details.jsonl.part")
     )
@@ -310,56 +368,51 @@ def run(
     causes: Counter = Counter()
     per_failure: list[dict[str, Any]] = []
     stopped: str | None = None
-    try:
-        with (
-            open(labels_part, "w", encoding="utf-8") as labels,
-            open(details_part, "w", encoding="utf-8") as details,
-        ):
+    with (
+        open(labels_part, "w", encoding="utf-8") as labels,
+        open(details_part, "w", encoding="utf-8") as details,
+    ):
 
-            def record(trace_ids: list[str], got: Outcome, used: dict[str, int]) -> None:
-                for i, trace_id in enumerate(trace_ids):
-                    qid = question_of[trace_id]
-                    labels.write(json.dumps({"id": qid, "cause": got.cause}) + "\n")
-                    row: dict[str, Any] = {
-                        "id": qid,
-                        "outcome": got.outcome,
-                        "cause": got.cause,
-                        "same_as": question_of[trace_ids[0]],
-                    }
-                    if i == 0:  # one conversation: its calls and tokens once
-                        row.update({"calls": got.calls, "named": got.named, **used})
-                    details.write(json.dumps(row) + "\n")
-                    outcomes[got.outcome] += 1
-                    causes[got.cause] += 1
-                labels.flush()
-                details.flush()
-
-            for r in plan.left_out:
-                record([r["id"]], Outcome("left_out"), {})
-            for group in Session._groups(plan):
-                ids = [q.id for q in group]
-                before = (client.prompt_tokens, client.completion_tokens, client.calls)
-                if stopped:
-                    got = Outcome("budget_stop")
-                else:
-                    try:
-                        got = harness.converse(ids)
-                    except (BudgetExceededError, BudgetUnenforceableError) as err:
-                        stopped, got = str(err), Outcome("budget_stop")
-                    except ProviderError:
-                        got = Outcome("provider_error")
-                used = {
-                    "prompt_tokens": client.prompt_tokens - before[0],
-                    "completion_tokens": client.completion_tokens - before[1],
-                    "model_calls": client.calls - before[2],
+        def record(trace_ids: list[str], got: Outcome, used: dict[str, int]) -> None:
+            for i, trace_id in enumerate(trace_ids):
+                qid = question_of[trace_id]
+                labels.write(json.dumps({"id": qid, "cause": got.cause}) + "\n")
+                row: dict[str, Any] = {
+                    "id": qid,
+                    "outcome": got.outcome,
+                    "cause": got.cause,
+                    "same_as": question_of[trace_ids[0]],
                 }
-                record(ids, got, used)
-                if got.outcome not in ("left_out", "budget_stop"):
-                    per_failure.append({"calls": got.calls, **used})
-    finally:
-        os.chdir(here)
-        loop.close()
-        session.close()
+                if i == 0:  # one conversation: its calls and tokens once
+                    row.update({"calls": got.calls, "named": got.named, **used})
+                details.write(json.dumps(row) + "\n")
+                outcomes[got.outcome] += 1
+                causes[got.cause] += 1
+            labels.flush()
+            details.flush()
+
+        for r in plan.left_out:
+            record([r["id"]], Outcome("left_out"), {})
+        for group in Session._groups(plan):
+            ids = [q.id for q in group]
+            before = (client.prompt_tokens, client.completion_tokens, client.calls)
+            if stopped:
+                got = Outcome("budget_stop")
+            else:
+                try:
+                    got = harness.converse(ids)
+                except (BudgetExceededError, BudgetUnenforceableError) as err:
+                    stopped, got = str(err), Outcome("budget_stop", harness.calls)
+                except ProviderError:
+                    got = Outcome("provider_error", harness.calls)
+            used = {
+                "prompt_tokens": client.prompt_tokens - before[0],
+                "completion_tokens": client.completion_tokens - before[1],
+                "model_calls": client.calls - before[2],
+            }
+            record(ids, got, used)
+            if got.outcome not in ("left_out", "budget_stop"):
+                per_failure.append({"calls": got.calls, **used})
     for part in (labels_part, details_part):
         os.replace(part, part.removesuffix(".part"))
     unfinished = sum(outcomes[o] for o in UNFINISHED)
@@ -383,7 +436,7 @@ def run(
             "opening_sha256": _sha(OPENING),
             "instructions_sha256": _sha(instructions),
             "tools_sha256": _sha(json.dumps(tools, sort_keys=True)),
-            "pages": len(pages),
+            **corpus,
         },
         "seconds_to_load": loaded,
         "seconds": round(time.monotonic() - started, 1),
@@ -474,6 +527,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("out_dir")
     parser.add_argument("--max-calls", type=int, help="tool calls per conversation (dry run: 100)")
     parser.add_argument("--dry-run", action="store_true", help="a scripted assistant, no model, no key")
+    parser.add_argument(
+        "--corpus-sha256", required=True, help="the sealed corpus's hash; any other is refused"
+    )
     args = parser.parse_args(argv)
     with open(args.failed_ids, encoding="utf-8") as fh:
         failed = json.load(fh)
@@ -487,10 +543,12 @@ def main(argv: list[str] | None = None) -> None:
     else:
         if not args.max_calls or args.max_calls < 1:
             raise SystemExit("a paid run needs --max-calls, as bench/plan.md fixes it")
-        client = ToolClient.from_env()
+        client = ToolClient.from_env()  # its retries are the harness's (ToolClient.__post_init__)
         assert isinstance(client, ToolClient)
         max_calls = args.max_calls
-    summary = run(args.traces, failed, args.corpus, args.out_dir, client, max_calls, args.dry_run)
+    summary = run(
+        args.traces, failed, args.corpus, args.out_dir, client, max_calls, args.corpus_sha256, args.dry_run
+    )
     json.dump(
         {k: summary[k] for k in ("complete", "stopped_reason", "outcomes", "per_failure")},
         sys.stdout,
@@ -499,6 +557,12 @@ def main(argv: list[str] | None = None) -> None:
     print()
     if summary["stopped_reason"] or not summary["complete"]:
         sys.exit(2)
+    if args.dry_run and summary["outcomes"]["labelled"] != len(failed):
+        # a dry run measures the longest legal path: one that didn't reach the report measured nothing
+        not_done = len(failed) - summary["outcomes"]["labelled"]
+        raise SystemExit(
+            f"the dry run didn't finish {not_done} of {len(failed)} failures (see details.jsonl)"
+        )
 
 
 if __name__ == "__main__":

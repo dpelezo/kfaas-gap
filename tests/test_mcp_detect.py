@@ -13,7 +13,8 @@ pytest.importorskip("mcp")
 
 from bench.system import mcp_detect  # noqa: E402
 from bench.system.baseline_agent import Retrieved, make_trace  # noqa: E402
-from bench.system.mcp_detect import ToolClient, run  # noqa: E402
+from bench.system.mcp_detect import ToolClient, file_sha256  # noqa: E402
+from bench.system.mcp_detect import run as _run_harness  # noqa: E402
 
 from kfaas_gaps.keyword_index import Hit  # noqa: E402
 
@@ -109,6 +110,10 @@ def _client(transport, **kw) -> ToolClient:
     return ToolClient(
         model="test/model", api_key="sk-test-fake", transport=transport, sleep=lambda s: None, **kw
     )
+
+
+def run(traces, failed, corpus, out, client, max_calls, dry_run=False):
+    return _run_harness(traces, failed, corpus, out, client, max_calls, file_sha256(corpus), dry_run)
 
 
 def _results(messages: list[dict]) -> list[str]:
@@ -219,21 +224,38 @@ def test_a_call_about_another_failure_is_refused_and_counted(tmp_path):
     assert {(r["outcome"], r["calls"]) for r in _read(out, "details.jsonl")} == {("no_report", 1)}
 
 
-def test_a_provider_error_after_one_retry_is_unfinished(tmp_path):
+def test_a_provider_error_after_one_retry_is_unfinished(tmp_path, monkeypatch):
     corpus, traces, failed = _setup(tmp_path)
     tries = []
 
     def broken(url, headers, payload, timeout):
         tries.append(1)
-        return 500, b'{"error": "down"}'
+        return 503, b'{"error": "down"}'
 
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-fake")
+    monkeypatch.setenv("LLM_MODEL", "test/model")
+    client = ToolClient.from_env(transport=broken, sleep=lambda s: None)  # as the CLI makes it
     out = str(tmp_path / "out")
-    summary = run(traces, failed, corpus, out, _client(broken, retries=0), 8)
-    assert len(tries) == 4  # each failure: one call, one retry
+    summary = run(traces, failed, corpus, out, client, 8)
+    assert len(tries) == 4  # each failure: one call and one retry, not the client's own retries too
     assert summary["outcomes"]["provider_error"] == 2
     assert summary["unfinished"] == 2
     assert not summary["complete"]  # 2 of 2 is more than 5%
     assert {r["cause"] for r in _read(out, "labels.jsonl")} == {"none"}
+
+
+def test_a_failure_after_a_tool_call_keeps_its_count(tmp_path):
+    corpus, traces, failed = _setup(tmp_path)
+    fine = _fake(_naming("A1"))
+
+    def flaky(url, headers, payload, timeout):
+        if "tool_call_id" in payload.decode():  # the step after diagnose_wrong_answer
+            return 500, b'{"error": "down"}'
+        return fine(url, headers, payload, timeout)
+
+    out = str(tmp_path / "out")
+    run(traces, failed, corpus, out, _client(flaky), 8)
+    assert {(r["outcome"], r["calls"]) for r in _read(out, "details.jsonl")} == {("provider_error", 1)}
 
 
 def test_a_budget_stop_leaves_the_rest_unfinished_and_stops_calling(tmp_path):
@@ -301,14 +323,51 @@ def test_inputs_are_checked(tmp_path):
     ids = tmp_path / "failed.json"
     ids.write_text(json.dumps(["q1", "q1"]))
     with pytest.raises(SystemExit, match="twice"):
-        mcp_detect.main([traces, str(ids), corpus, str(tmp_path / "o")])
+        mcp_detect.main(
+            [traces, str(ids), corpus, str(tmp_path / "o"), "--corpus-sha256", file_sha256(corpus)]
+        )
     ids.write_text(json.dumps(failed))
     with pytest.raises(SystemExit, match="--max-calls"):
-        mcp_detect.main([traces, str(ids), corpus, str(tmp_path / "o")])
+        mcp_detect.main(
+            [traces, str(ids), corpus, str(tmp_path / "o"), "--corpus-sha256", file_sha256(corpus)]
+        )
     cut = tmp_path / "cut.jsonl"
     cut.write_text(pathlib.Path(corpus).read_text().rstrip("\n"))
     with pytest.raises(SystemExit, match="cut short"):
         run(traces, failed, str(cut), str(tmp_path / "o"), _client(_fake(_naming("A1"))), 8)
+    with pytest.raises(SystemExit, match="not the sealed"):
+        _run_harness(traces, failed, corpus, str(tmp_path / "o2"), _client(_fake(_naming("A1"))), 8, "0" * 64)
+
+
+def test_a_folder_that_holds_a_run_is_refused(tmp_path):
+    corpus, traces, failed = _setup(tmp_path)
+    out = str(tmp_path / "out")
+    run(traces, failed, corpus, out, _client(_fake(_naming("A1"))), 8)
+    with pytest.raises(SystemExit, match="already holds"):
+        run(traces, failed, corpus, out, _client(_fake(_naming("A1"))), 8)
+
+
+def test_the_report_folder_is_removed_and_a_setup_failure_cleans_up(tmp_path, monkeypatch):
+    corpus, traces, failed = _setup(tmp_path)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(mcp_detect.tempfile, "tempdir", str(scratch))
+    here = os.getcwd()
+    run(traces, failed, corpus, str(tmp_path / "out"), _client(_fake(_naming("A1"))), 8)
+    monkeypatch.setattr(mcp_detect, "OFFERED", ("diagnose_wrong_answer", "no_such_tool"))
+    with pytest.raises(SystemExit, match="no tool no_such_tool"):
+        run(traces, failed, corpus, str(tmp_path / "out2"), _client(_fake(_naming("A1"))), 8)
+    assert list(scratch.iterdir()) == []
+    assert os.getcwd() == here
+
+
+def test_a_dry_run_that_doesnt_reach_the_report_fails(tmp_path):
+    corpus, traces, failed = _setup(tmp_path)
+    ids = tmp_path / "failed.json"
+    ids.write_text(json.dumps(failed))
+    args = [traces, str(ids), corpus, str(tmp_path / "o"), "--dry-run", "--max-calls", "1"]
+    with pytest.raises(SystemExit, match="didn't finish 2 of 2"):
+        mcp_detect.main([*args, "--corpus-sha256", file_sha256(corpus)])
 
 
 def test_the_dry_run_command_needs_no_key(tmp_path, monkeypatch, capsys):
@@ -317,5 +376,7 @@ def test_the_dry_run_command_needs_no_key(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     ids = tmp_path / "failed.json"
     ids.write_text(json.dumps(failed))
-    mcp_detect.main([traces, str(ids), corpus, str(tmp_path / "o"), "--dry-run"])
+    mcp_detect.main(
+        [traces, str(ids), corpus, str(tmp_path / "o"), "--dry-run", "--corpus-sha256", file_sha256(corpus)]
+    )
     assert json.loads(capsys.readouterr().out)["outcomes"]["labelled"] == 2

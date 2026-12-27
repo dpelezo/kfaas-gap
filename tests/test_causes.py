@@ -187,6 +187,20 @@ def test_t1_counts_a_none_label_as_a_miss():
     assert score["confusion"]["retrieval -> none"] == 1
 
 
+def test_none_labels_are_scored_only_for_a_finished_run(tmp_path):
+    from bench.scorer.causes import check_finished
+
+    labels = tmp_path / "labels.jsonl"
+    labels.write_text(json.dumps({"id": "q_2", "cause": "none"}) + "\n")
+    with pytest.raises(SystemExit, match="summary.json"):
+        check_finished(str(labels))
+    (tmp_path / "summary.json").write_text(json.dumps({"complete": False, "unfinished": 9}))
+    with pytest.raises(SystemExit, match="9 unfinished"):
+        check_finished(str(labels))
+    (tmp_path / "summary.json").write_text(json.dumps({"complete": True}))
+    check_finished(str(labels))
+
+
 def test_t1_refuses_unlabelled_or_unknown_labels():
     with pytest.raises(SystemExit, match="unlabelled"):
         t1_score(_rows(), [{"id": "q_2", "cause": "retrieval"}], "held_out")

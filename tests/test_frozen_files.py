@@ -53,3 +53,11 @@ def test_a_changed_file_fails_and_an_unused_one_doesnt(tmp_path, monkeypatch, ca
     (repo / "src" / "kfaas_gaps" / "late.py").write_text("Y = 2\n")
     with pytest.raises(SystemExit, match="late.py"):
         frozen_files.main(["--against", "v0"])
+
+
+def test_a_deleted_dependency_counts_as_changed(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    monkeypatch.chdir(repo)
+    (repo / "src" / "kfaas_gaps" / "helper.py").unlink()
+    with pytest.raises(SystemExit, match="helper.py"):
+        frozen_files.main(["--against", "v0"])

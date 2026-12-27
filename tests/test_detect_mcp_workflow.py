@@ -157,3 +157,12 @@ def test_held_out_is_refused_otherwise(tmp_path, summary, t1, error):
     result = _gate(tmp_path, summary, t1)
     assert result.returncode != 0
     assert error in result.stderr
+
+
+def test_runs_are_named_by_split_and_mode_and_held_out_runs_once():
+    assert "run-name: detect-mcp ${{ inputs.split }} dry_run=${{ inputs.dry_run }}" in TEXT
+    gate = _script("Check the tuning run, and that held_out hasn't run")
+    assert '"detect-mcp held_out dry_run=false"' in gate
+    assert "it runs once" in gate
+    assert '"detect-mcp tuning dry_run=false"' in gate
+    assert '--corpus-sha256 "$CORPUS_SHA256"' in jobs()["detect"]

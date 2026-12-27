@@ -1,4 +1,6 @@
 name: detect-mcp
+# the title says the split and the mode, so a later run can tell whether held_out was already spent
+run-name: detect-mcp ${{ inputs.split }} dry_run=${{ inputs.dry_run }}
 
 # T1 through the MCP server (bench/plan.md): the method `kfaas-gap mcp` ships, on the failures T1
 # diagnosed. On demand only. A dry run (the default) calls no model and needs no key: a scripted
@@ -82,7 +84,8 @@ jobs:
           python3 - <<'EOF'
           import os
           split, dry, confirm = os.environ["SPLIT"], os.environ["DRY_RUN"] == "true", os.environ["CONFIRM"]
-          # the limit and caps, set from the dry run's measurement in bench/plan.md before any paid run
+          # the limit and caps, set from the dry run's measurement in bench/plan.md before any paid run,
+          # and only once a paid run that stopped early can resume its unfinished failures alone
           PAID = {"tuning": None, "held_out": None}
           if dry and split != "tuning":
               raise SystemExit("a dry run is on tuning")
@@ -130,25 +133,45 @@ jobs:
                   raise SystemExit(f"run {run_id} is {run.get('path')} ({run.get('conclusion')}), not a successful {path} run")
               print(path, run_id, "on", run["head_sha"][:12])
           EOF
-      - name: Check the tuning run (held_out only)
+      - name: Check the tuning run, and that held_out hasn't run (held_out only)
         if: inputs.split == 'held_out'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           python3 - <<'EOF'
           import json, os, urllib.request
-          url = f"https://api.github.com/repos/{os.environ['REPO']}/actions/runs/{os.environ['TUNING_RUN']}"
-          request = urllib.request.Request(url, headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}"})
-          with urllib.request.urlopen(request, timeout=60) as r:
-              run = json.load(r)
+          api = f"https://api.github.com/repos/{os.environ['REPO']}/actions"
+          def get(path):
+              request = urllib.request.Request(f"{api}/{path}", headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}"})
+              with urllib.request.urlopen(request, timeout=60) as r:
+                  return json.load(r)
+          run = get(f"runs/{os.environ['TUNING_RUN']}")
           if run.get("path") != ".github/workflows/detect-mcp.yml" or run.get("conclusion") != "success":
               raise SystemExit(f"run {run.get('id')} is {run.get('path')} ({run.get('conclusion')}), not a successful detect-mcp.yml run")
+          if run.get("display_title") != "detect-mcp tuning dry_run=false":
+              raise SystemExit(f"run {run['id']} is {run.get('display_title')!r}, not a paid tuning run")
           if run.get("head_branch") != "main" or run.get("event") != "workflow_dispatch":
               raise SystemExit("the tuning run wasn't a dispatch on main")
           if run["head_sha"] != os.environ["SHA"]:
               raise SystemExit(f"the tuning run is on {run['head_sha'][:12]}; held_out runs on the same commit, {os.environ['SHA'][:12]}")
+          # held_out runs once: an earlier paid held_out run whose model job started spends it
+          page, spent = 1, []
+          while True:
+              runs = get(f"workflows/detect-mcp.yml/runs?per_page=100&page={page}")["workflow_runs"]
+              for r in runs:
+                  if r["id"] != int(os.environ["RUN_ID"]) and r.get("display_title") == "detect-mcp held_out dry_run=false":
+                      jobs = get(f"runs/{r['id']}/jobs")["jobs"]
+                      if any(j["name"].startswith("run the MCP session") and j.get("started_at") and j.get("conclusion") != "skipped" for j in jobs):
+                          spent.append(r["id"])
+              if len(runs) < 100:
+                  break
+              page += 1
+          if spent:
+              raise SystemExit(f"held_out already ran for this condition (run {spent[0]}): it runs once")
+          print(f"tuning run {run['id']} on {run['head_sha'][:12]}; held_out hasn't run")
           EOF
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.split == 'held_out'
@@ -315,7 +338,7 @@ jobs:
           LLM_TOKEN_BUDGET: ${{ inputs.token_budget }}
           LLM_COST_CAP_USD: ${{ inputs.max_usd }}
         run: |
-          mode=(--max-calls "$MAX_CALLS")
+          mode=(--max-calls "$MAX_CALLS" --corpus-sha256 "$CORPUS_SHA256")
           if [ "$DRY_RUN" = "true" ]; then mode+=(--dry-run); fi
           uv run python -m bench.system.mcp_detect run/traces.jsonl failed/failed_ids.json \
             data/corpus.jsonl detector-mcp "${mode[@]}" > /dev/null || status=$?

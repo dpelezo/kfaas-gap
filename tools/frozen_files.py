@@ -15,26 +15,45 @@ import ast
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 
 PACKAGE = "kfaas_gaps"
-ROOT = os.path.join("src", PACKAGE)
+ROOT = f"src/{PACKAGE}"
 START = "mcp_server"
 
 
-def _file(module: str) -> str | None:
-    """The source file of a kfaas_gaps module, or None for one outside the package."""
+Read = Callable[[str], "str | None"]  # a file's text, or None when there's no such file
+
+
+def _here(path: str) -> str | None:
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def _at(tag: str) -> Read:
+    def read(path: str) -> str | None:
+        shown = subprocess.run(["git", "show", f"{tag}:{path}"], capture_output=True, text=True)
+        return shown.stdout if shown.returncode == 0 else None
+
+    return read
+
+
+def _file(module: str, read: Read) -> tuple[str, str] | None:
+    """The source file of a kfaas_gaps module and its text, or None for one outside the package."""
     if module != PACKAGE and not module.startswith(PACKAGE + "."):
         return None
     rest = module.split(".")[1:]
-    for path in (os.path.join(ROOT, *rest) + ".py", os.path.join(ROOT, *rest, "__init__.py")):
-        if os.path.isfile(path):
-            return path
+    for path in ("/".join([ROOT, *rest]) + ".py", "/".join([ROOT, *rest, "__init__.py"])):
+        text = read(path)
+        if text is not None:
+            return path, text
     return None
 
 
-def _imports(path: str, module: str) -> set[str]:
-    with open(path, encoding="utf-8") as fh:
-        tree = ast.parse(fh.read(), path)
+def _imports(path: str, text: str, module: str) -> set[str]:
+    tree = ast.parse(text, path)
     package = module if path.endswith("__init__.py") else module.rpartition(".")[0]
     found: set[str] = set()
     for node in ast.walk(tree):
@@ -51,21 +70,23 @@ def _imports(path: str, module: str) -> set[str]:
     return found
 
 
-def frozen_files() -> list[str]:
+def frozen_files(read: Read = _here) -> list[str]:
+    """The files the server's imports reach, as `read` sees the tree: the working tree, or a tag."""
     seen: dict[str, str] = {}
     todo = [f"{PACKAGE}.{START}"]
     while todo:
         module = todo.pop()
-        path = _file(module)
-        if not path or module in seen:
+        found = _file(module, read)
+        if not found or module in seen:
             continue
+        path, text = found
         seen[module] = path
         parts = module.split(".")
         todo += [".".join(parts[:i]) for i in range(2, len(parts))]  # parent packages run first
-        todo += sorted(_imports(path, module))
-    init = os.path.join(ROOT, "__init__.py")
-    files = set(seen.values()) | ({init} if os.path.isfile(init) else set())
-    return sorted(p.replace(os.sep, "/") for p in files)
+        todo += sorted(_imports(path, text, module))
+    init = f"{ROOT}/__init__.py"
+    files = set(seen.values()) | ({init} if read(init) is not None else set())
+    return sorted(files)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -76,6 +97,8 @@ def main(argv: list[str] | None = None) -> None:
     if not args.against:
         print("\n".join(files))
         return
+    # the tag's own closure too, so a file the server needed then and is gone now counts as changed
+    files = sorted(set(files) | set(frozen_files(_at(args.against))))
     changed = subprocess.run(
         ["git", "diff", "--name-only", args.against, "--", *files], capture_output=True, text=True, check=True
     ).stdout.split()

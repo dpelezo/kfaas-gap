@@ -196,6 +196,20 @@ def t2_summary(rows: list[dict]) -> dict:
     }
 
 
+def check_finished(labels_path: str) -> None:
+    """Labels with "none" score only beside their run's summary, and only if that run finished: an
+    unfinished failure is recorded, never scored as if the run were complete."""
+    path = os.path.join(os.path.dirname(os.path.abspath(labels_path)), "summary.json")
+    if not os.path.exists(path):
+        raise SystemExit(f"labels with {UNLABELLED!r} need their run's summary.json beside them, at {path}")
+    with open(path, encoding="utf-8") as fh:
+        summary = json.load(fh)
+    if summary.get("complete") is not True:
+        raise SystemExit(
+            f"the detector run isn't complete ({summary.get('unfinished')} unfinished): not scored"
+        )
+
+
 def t1_score(rows: list[dict], labels: list[dict], split: str) -> dict:
     """T1: the detector's cause labels against the ground truth, on failed questions."""
     predicted: dict[str, str] = {}
@@ -268,7 +282,10 @@ def main(argv: list[str] | None = None) -> None:
         "t2": t2_summary(rows),
     }
     if args.detector:
-        summary["t1"] = t1_score(rows, _jsonl(args.detector), args.split)
+        labels = _jsonl(args.detector)
+        if any(label.get("cause") == UNLABELLED for label in labels):
+            check_finished(args.detector)
+        summary["t1"] = t1_score(rows, labels, args.split)
     # everything is checked before anything is written, so a refusal leaves no mixed outputs
     os.makedirs(args.out_dir, exist_ok=True)
     _write_atomic(os.path.join(args.out_dir, "causes.jsonl"), "".join(json.dumps(r) + "\n" for r in rows))
