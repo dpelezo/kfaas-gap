@@ -68,6 +68,11 @@ Chosen on tuning (`bench/results/t1-tuning.md`) and frozen here; held-out runs o
 - **Pass:** unchanged from T1: at least 70% agreement with the true cause on the 140 scored held-out failures, the 95% Wilson lower bound at 60% or more (the smallest pass is 98 of 140).
 - **Better than T1:** an exact McNemar test on the 140 shared held-out failures, gained against lost. "Improvement" only if p < 0.05; otherwise "no measured difference", whatever the raw counts.
 - **Budgets:** ceilings of 12,000,000 tokens and $1.50 on tuning, 25,000,000 tokens and $3.00 on held-out; the token cap stops the run. Before any paid run, a free dry run with scripted replies takes the longest legal path on every tuning failure (every cut passage read, one extra search) and records calls and prompt tokens per failure from the real reply sizes. The tool-call limit and the caps are set from that measurement plus a third, in a plan PR before tuning; a cap above these ceilings needs the owner's approval first. The T1 detector used 108,000 tokens a failure on held-out (15,642,746 for 145); a multi-turn conversation can use several times that.
+- **Limits, fixed from the dry run before any paid run (owner approved the caps above the ceilings, 2026-12-27):** dry runs [52065689790](https://github.com/dpelezo/kfaas-gap/actions/runs/52065689790) and [52068289505](https://github.com/dpelezo/kfaas-gap/actions/runs/52068289505) (caching estimate) finished all 68 tuning failures on the longest legal path, none left out: 11.4 tool calls a failure on average, 14 at most; 39,840,057 prompt tokens in all (estimated at 4 characters a token), 585,883 a failure on average, 934,353 at most; with automatic caching, 151,656 input-equivalent tokens a failure on average (215,202 at most); 5,129 MB of memory. Each limit is the measurement plus a third:
+  - tool calls a conversation: 19 (14 x 4/3, rounded up);
+  - tuning: 54,000,000 tokens (39,840,057 x 4/3 = 53,120,076) and $1.40 (68 x 151,656 input-equivalent tokens at $0.10 a million plus 16,808 completion tokens at $0.50 a million is $1.04; x 4/3 is $1.39);
+  - held-out: 114,000,000 tokens (145 x 585,883 x 4/3 = 113,270,752) and $3.00 (145 failures at tuning's means: $2.22; x 4/3 is $2.96).
+  - The token caps count every prompt token, cached or not, so they sit above the ceilings while the dollar caps sit within them. Whichever cap is reached first stops the run. Prices are OpenRouter's for Claude Haiku 5.5 on 2026-12-27, the same on all five providers: $0.10 a million input tokens, $0.50 output, $0.01 cache reads; cache writes at 1.25x input, per OpenRouter's caching docs.
 - **The dry run also shows** the index build time and memory over the full corpus (511,962 documents) on one runner.
 - **Reported beside it, not pass/fail:** per-cause and per-question-type agreement with 95% Wilson intervals, the confusion table, tool calls and tokens per failure, and the question-by-question comparison with the T1 detector (gained, lost, both right, both wrong).
 
@@ -134,7 +139,7 @@ Chosen on tuning (`bench/results/t1-tuning.md`) and frozen here; held-out runs o
 | T6 | corpus, duplicate finder | Done: FAIL 0/20 |
 | T7 | every step's timing | Collecting (corpus, keyword index, duplicates, vectors so far) |
 | T1, T2 | baseline agent run, evaluator, detector | Done on held-out. T1: FAIL, 81/140 (58%; 95% CI 50% to 66%); on tuning 52/67 (78%; 95% CI 66% to 86%). T2: held, 113/140 failures were retrieval (81%; 95% CI 73% to 86%); on tuning 60/67 (90%; 95% CI 80% to 95%). See `bench/results/t1-held-out.md` |
-| T1 through MCP | T1's agent and evaluate runs, the MCP session harness | Not run |
+| T1 through MCP | T1's agent and evaluate runs, the MCP session harness | Dry runs done, limits fixed; paid runs not run |
 | T3 | vectors (CI), detector | Not run |
 | T4 | baseline agent run, verifier | Not run |
 | T5 | baseline agent run, detector | Not run |
