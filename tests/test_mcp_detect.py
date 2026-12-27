@@ -399,3 +399,14 @@ def test_the_command_takes_only_the_sealed_corpus_and_binds_the_summary_to_its_l
     with open(os.path.join(out, "labels.jsonl"), "rb") as fh:
         assert summary["labels_sha256"] == hashlib.sha256(fh.read()).hexdigest()
     assert summary["settings"]["traces_sha256"] == file_sha256(traces)
+
+
+def test_relative_paths_work_as_the_workflow_passes_them(tmp_path, monkeypatch):
+    corpus, traces, failed = _setup(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    summary = run(
+        os.path.basename(traces), failed, os.path.basename(corpus), "out", _client(_fake(_naming("A1"))), 8
+    )
+    assert summary["outcomes"]["labelled"] == 2
+    assert summary["settings"]["traces_sha256"] == file_sha256(traces)
+    assert (tmp_path / "out" / "summary.json").exists()

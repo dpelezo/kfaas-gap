@@ -310,7 +310,7 @@ def run(
         raise SystemExit(f"{out_dir} already holds a run's {done[0]}: use an empty folder")
     os.makedirs(out_dir, exist_ok=True)
     started = time.monotonic()
-    actual = file_sha256(corpus)
+    actual, traces_sha256 = file_sha256(corpus), file_sha256(traces)  # before the folder changes
     if actual != corpus_sha256:
         raise SystemExit(f"the corpus is {actual[:12]}, not the sealed {corpus_sha256[:12]}")
     pages = load_pages(corpus)
@@ -340,7 +340,7 @@ def run(
             dry_run,
             started,
             loaded,
-            {"pages": len(pages), "corpus_sha256": actual, "traces_sha256": file_sha256(traces)},
+            {"pages": len(pages), "corpus_sha256": actual, "traces_sha256": traces_sha256},
         )
     finally:
         os.chdir(here)
