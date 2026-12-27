@@ -166,6 +166,7 @@ def test_runs_are_named_by_split_and_mode_and_held_out_runs_once():
     assert "it runs once" in gate
     assert '"detect-mcp tuning dry_run=false"' in gate
     assert '--corpus-sha256 "$CORPUS_SHA256"' in jobs()["detect"]
+    assert "--detector detector-mcp/labels.jsonl --mcp" in jobs()["score"]  # provenance always checked
 
 
 def test_the_harness_and_scorer_seal_the_workflows_corpus():
