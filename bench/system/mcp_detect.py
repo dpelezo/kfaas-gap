@@ -210,9 +210,11 @@ class Harness:
     max_calls: int
     report_json: str
     calls: int = 0  # in the current conversation, so a failure can say how far it got
+    prompts: list[int] = field(default_factory=list)  # each model step's prompt tokens, this conversation
 
     def _model(self, messages: list[dict[str, Any]]) -> dict:
         for attempt in (0, 1):
+            before = self.client.prompt_tokens
             try:
                 return self.client.step(messages, self.tools)[1]
             except (BudgetExceededError, BudgetUnenforceableError):
@@ -221,6 +223,10 @@ class Harness:
                 if attempt:
                     raise ProviderError(str(err)) from None
                 self.client.sleep(RETRY_SECONDS)
+            finally:
+                # every attempt the provider billed, failed ones too, counted once
+                if self.client.prompt_tokens > before:
+                    self.prompts.append(self.client.prompt_tokens - before)
         raise AssertionError("unreachable")
 
     def _scoped(self, name: str, args: Any, ids: list[str]) -> str:
@@ -246,6 +252,7 @@ class Harness:
             {"role": "user", "content": OPENING.format(trace_id=ids[0])},
         ]
         self.calls, calls, refused = 0, 0, False
+        self.prompts = []
         while True:
             if calls >= self.max_calls:
                 return Outcome("limit", calls)
@@ -398,6 +405,7 @@ def _diagnose(
         for group in Session._groups(plan):
             ids = [q.id for q in group]
             before = (client.prompt_tokens, client.completion_tokens, client.calls)
+            harness.prompts = []  # a failure skipped after a budget stop spent nothing
             if stopped:
                 got = Outcome("budget_stop")
             else:
@@ -411,6 +419,7 @@ def _diagnose(
                 "prompt_tokens": client.prompt_tokens - before[0],
                 "completion_tokens": client.completion_tokens - before[1],
                 "model_calls": client.calls - before[2],
+                "cache_equivalent_tokens": cache_equivalent(harness.prompts),
             }
             record(ids, got, used)
             if got.outcome not in ("left_out", "budget_stop"):
@@ -437,7 +446,7 @@ def _diagnose(
             "max_tokens": MAX_TOKENS,
             "extra_body": client.extra_body,
             "max_calls": max_calls,
-            "prompt_caching": "none",
+            "prompt_caching": "automatic" if "cache_control" in client.extra_body else "none",
             "opening_sha256": _sha(OPENING),
             "instructions_sha256": _sha(instructions),
             "tools_sha256": _sha(json.dumps(tools, sort_keys=True)),
@@ -457,10 +466,22 @@ def _diagnose(
     return summary
 
 
+def cache_equivalent(prompts: list[int]) -> int:
+    """A conversation's prompt tokens priced as input tokens if automatic caching holds the prompt so
+    far: each step reads the last step's prompt from the cache (0.1x the input price) and writes the
+    rest (1.25x). An estimate: it assumes every step finds the cache, within its 5 minutes."""
+    total, last = 0.0, 0
+    for prompt in prompts:
+        read = min(last, prompt)
+        total += 0.1 * read + 1.25 * (prompt - read)
+        last = prompt
+    return round(total)
+
+
 def _spread(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Per failure: the most and the mean of tool calls and tokens."""
     out: dict[str, Any] = {"failures": len(rows)}
-    for key in ("calls", "prompt_tokens", "completion_tokens"):
+    for key in ("calls", "prompt_tokens", "cache_equivalent_tokens", "completion_tokens"):
         values = [r[key] for r in rows]
         out[key] = {
             "most": max(values, default=0),

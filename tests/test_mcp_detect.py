@@ -410,3 +410,65 @@ def test_relative_paths_work_as_the_workflow_passes_them(tmp_path, monkeypatch):
     assert summary["outcomes"]["labelled"] == 2
     assert summary["settings"]["traces_sha256"] == file_sha256(traces)
     assert (tmp_path / "out" / "summary.json").exists()
+
+
+def test_cache_equivalent_prices_reads_and_writes():
+    # 1,000 written; then 1,000 read and 500 written; then 1,500 read and 100 written
+    assert mcp_detect.cache_equivalent([1_000, 1_500, 1_600]) == round(1_250 + 100 + 625 + 150 + 125)
+    assert mcp_detect.cache_equivalent([]) == 0
+
+
+def test_caching_is_recorded_and_the_cached_cost_measured(tmp_path):
+    corpus, traces, failed = _setup(tmp_path)
+    cached = ToolClient(
+        model="test/model",
+        api_key="sk-test-fake",
+        transport=_fake(_naming("A1")),
+        extra_body={"cache_control": {"type": "ephemeral"}},
+    )
+    summary = run(traces, failed, corpus, str(tmp_path / "out"), cached, 8)
+    assert summary["settings"]["prompt_caching"] == "automatic"
+    spread = summary["per_failure"]
+    assert 0 < spread["cache_equivalent_tokens"]["most"] <= 1.25 * spread["prompt_tokens"]["most"]
+    plain = run(traces, failed, corpus, str(tmp_path / "out2"), _client(_fake(_naming("A1"))), 8)
+    assert plain["settings"]["prompt_caching"] == "none"
+
+
+def test_a_billed_failed_attempt_counts_in_the_cached_cost(tmp_path):
+    corpus, traces, failed = _setup(tmp_path, {"q1": QUESTIONS["q1"]})
+
+    def billed_error(url, headers, payload, timeout):
+        reply = {
+            "choices": [{"message": {"role": "assistant", "content": ""}, "finish_reason": "error"}],
+            "usage": {"prompt_tokens": 1_000, "completion_tokens": 0, "cost": 0.0001},
+        }
+        return 200, json.dumps(reply).encode()
+
+    out = str(tmp_path / "out")
+    run(traces, failed, corpus, out, _client(billed_error), 8)
+    (row,) = _read(out, "details.jsonl")
+    assert row["outcome"] == "provider_error"
+    assert row["prompt_tokens"] == 2_000
+    assert row["cache_equivalent_tokens"] == round(1.25 * 1_000 + 0.1 * 1_000)  # the retry reads the first
+
+
+def test_failures_skipped_after_a_budget_stop_get_no_cached_cost(tmp_path):
+    corpus, traces, failed = _setup(tmp_path)
+    client = _client(_fake(_naming("A1")))
+    calls = []
+    real = client.step
+
+    def step(messages, tools):
+        calls.append(1)
+        if len(calls) == 2:
+            raise mcp_detect.BudgetExceededError("spent")
+        return real(messages, tools)
+
+    client.step = step  # type: ignore[method-assign]
+    out = str(tmp_path / "out")
+    run(traces, failed, corpus, out, client, 8)
+    rows = _read(out, "details.jsonl")
+    assert [r["outcome"] for r in rows] == ["budget_stop", "budget_stop"]
+    assert rows[0]["cache_equivalent_tokens"] > 0  # the conversation that spent keeps its estimate
+    assert rows[1]["cache_equivalent_tokens"] == 0
+    assert rows[1]["prompt_tokens"] == 0
