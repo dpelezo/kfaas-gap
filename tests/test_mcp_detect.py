@@ -447,7 +447,8 @@ def test_a_billed_failed_attempt_counts_in_the_cached_cost(tmp_path):
     out = str(tmp_path / "out")
     run(traces, failed, corpus, out, _client(billed_error), 8)
     (row,) = _read(out, "details.jsonl")
-    assert row["outcome"] == "provider_error" and row["prompt_tokens"] == 2_000
+    assert row["outcome"] == "provider_error"
+    assert row["prompt_tokens"] == 2_000
     assert row["cache_equivalent_tokens"] == round(1.25 * 1_000 + 0.1 * 1_000)  # the retry reads the first
 
 
@@ -469,4 +470,5 @@ def test_failures_skipped_after_a_budget_stop_get_no_cached_cost(tmp_path):
     rows = _read(out, "details.jsonl")
     assert [r["outcome"] for r in rows] == ["budget_stop", "budget_stop"]
     assert rows[0]["cache_equivalent_tokens"] > 0  # the conversation that spent keeps its estimate
-    assert rows[1]["cache_equivalent_tokens"] == 0 and rows[1]["prompt_tokens"] == 0
+    assert rows[1]["cache_equivalent_tokens"] == 0
+    assert rows[1]["prompt_tokens"] == 0
