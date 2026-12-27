@@ -54,6 +54,20 @@ Chosen on tuning (`bench/results/t1-tuning.md`) and frozen here; held-out runs o
 - **Reported beside T1, not pass/fail, fixed now:** (1) the evidence check, `bench/scorer/evidence.py` as merged in #44, run by `t1-rows.yml` with `evidence: true` on the held-out detect run (scorer side, no model calls): a fact counts as found in a file when 60% of its distinctive words (at least 3) fall within some 60-word stretch of it; for answered verdicts, how many cite a gold document, and facts found in the evidence against facts found in the gold documents, for evidence citing gold and citing none, with near-duplicates (80% of an evidence file's distinct words in a gold file); (2) the detector's logged problems, by kind; (3) per-cause and per-question-type agreement, each as successes out of total with its 95% Wilson interval, as the pass mark is.
 - **If a run fails partway** (a budget stop, a provider outage), the partial result is recorded as it is and the owner decides whether the condition is re-run; nothing is re-run to change a score.
 
+#### T1 through the MCP server: a new condition, fixed before any run
+
+*Question: does the method `kfaas-gap mcp` ships (an assistant reads the evidence, code decides the cause) name the true cause more often than the T1 detector?* This is a new condition, not a re-run of T1: T1's held-out result stands as recorded.
+
+- **Method, as shipped in 0.1.0:** the session in `src/kfaas_gaps/assistant.py` behind the MCP server's three tools (`find_wrong_answers`, `diagnose_wrong_answer`, `make_gap_report`), with its own keyword search (SQLite FTS5) over the full corpus as the docs folder. No vector search, no reranker: the extra search is what users get.
+- **Assistant:** `anthropic/claude-haiku-5.5`, one fresh conversation per failure, offered `diagnose_wrong_answer` and `make_gap_report` for that failure only; the harness calls `find_wrong_answers` itself, with no model. At most 8 tool calls per conversation.
+- **Labels:** the session's own rule turns the passages the assistant names into `missing_knowledge`, `retrieval` or `model`, the labels `bench/scorer/causes.py --detector` reads. The assistant never writes a label. A failure the harness can't finish (a provider error after one retry, or the tool-call limit) counts as a wrong label, and the run is INCOMPLETE if more than 5% are unfinished.
+- **Inputs, frozen:** the answers and verdicts T1 diagnosed. Tuning: agent run 49186609528, evaluate run 49189602789 (67 scored failures). Held-out: agent run 49440961511, evaluate run 49462965836 (145 diagnosed, 140 scored). No new agent or judge run.
+- **Pass:** unchanged from T1: at least 70% agreement with the true cause on held-out failures, the 95% interval's lower bound at 60% or more.
+- **Order:** tuning once, then held-out once. Held-out runs only if tuning reaches 47 of 67 (70%); below that, the tuning result is recorded as a miss and held-out is not spent. Nothing on held-out is tuned against, and no setting changes between the two.
+- **Budgets (caps, not estimates):** tuning 12,000,000 tokens and $1.50; held-out 25,000,000 tokens and $3.00. The estimate is up to 150,000 tokens a failure, against the T1 detector's measured 108,000 on held-out (15,642,746 tokens for 145).
+- **Before the paid runs:** a free dry run with scripted replies that finishes every tuning failure.
+- **Reported beside it, not pass/fail:** per-cause and per-question-type agreement with 95% Wilson intervals, the confusion table, and a question-by-question comparison with the T1 detector (gained, lost, both right, both wrong).
+
 ### T2. Most "gaps" are really retrieval
 
 *Claim: AskALCF found 76% of missing facts were already in the corpus.*
@@ -117,6 +131,7 @@ Chosen on tuning (`bench/results/t1-tuning.md`) and frozen here; held-out runs o
 | T6 | corpus, duplicate finder | Done: FAIL 0/20 |
 | T7 | every step's timing | Collecting (corpus, keyword index, duplicates, vectors so far) |
 | T1, T2 | baseline agent run, evaluator, detector | Done on held-out. T1: FAIL, 81/140 (58%; 95% CI 50% to 66%); on tuning 52/67 (78%; 95% CI 66% to 86%). T2: held, 113/140 failures were retrieval (81%; 95% CI 73% to 86%); on tuning 60/67 (90%; 95% CI 80% to 95%). See `bench/results/t1-held-out.md` |
+| T1 through MCP | T1's agent and evaluate runs, the MCP session harness | Not run |
 | T3 | vectors (CI), detector | Not run |
 | T4 | baseline agent run, verifier | Not run |
 | T5 | baseline agent run, detector | Not run |
