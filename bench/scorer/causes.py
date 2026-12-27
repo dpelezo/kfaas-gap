@@ -9,7 +9,7 @@ Rules, fixed in bench/plan.md before any run:
 - a gold id counts as retrieved if any file with that id was retrieved (four ids name two files).
 
     python -m bench.scorer.causes ANSWER_KEY_DIR RUN_DIR EVAL_INPUT EVAL_RESULTS OUT_DIR
-        [--split held_out] [--detector LABELS_JSONL]
+        [--split held_out] [--detector LABELS_JSONL [--mcp]]
 
 RUN_DIR is the baseline agent's output (answers.jsonl, traces.jsonl, summary.json); EVAL_INPUT is
 what bench.scorer.to_evaluator wrote for the evaluator; EVAL_RESULTS is the evaluator's results.
@@ -198,9 +198,11 @@ def t2_summary(rows: list[dict]) -> dict:
     }
 
 
-def check_finished(labels_path: str) -> None:
-    """Labels with "none" score only beside their run's summary, and only if that run finished: an
-    unfinished failure is recorded, never scored as if the run were complete."""
+def check_finished(labels_path: str, traces_path: str) -> None:
+    """Labels from the MCP harness (bench/system/mcp_detect.py), or any with "none", score only beside
+    their run's summary, and only if that run finished, on the sealed corpus, over these traces, and
+    the summary names these exact labels: an unfinished failure is recorded, never scored as if the
+    run were complete."""
     path = os.path.join(os.path.dirname(os.path.abspath(labels_path)), "summary.json")
     if not os.path.exists(path):
         raise SystemExit(f"labels with {UNLABELLED!r} need their run's summary.json beside them, at {path}")
@@ -213,7 +215,11 @@ def check_finished(labels_path: str) -> None:
     with open(labels_path, "rb") as fh:
         if summary.get("labels_sha256") != hashlib.sha256(fh.read()).hexdigest():
             raise SystemExit("these labels aren't the ones the summary beside them was written for")
-    corpus = (summary.get("settings") or {}).get("corpus_sha256")
+    settings = summary.get("settings") or {}
+    with open(traces_path, "rb") as fh:
+        if settings.get("traces_sha256") != hashlib.sha256(fh.read()).hexdigest():
+            raise SystemExit("the labels were made from other traces than this agent run's")
+    corpus = settings.get("corpus_sha256")
     if corpus != SEALED_CORPUS_SHA256:
         raise SystemExit(
             f"the detector ran on corpus {str(corpus)[:12]}, not the sealed {SEALED_CORPUS_SHA256[:12]}"
@@ -273,6 +279,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("out_dir")
     parser.add_argument("--split", default="held_out", choices=["all", "tuning", "held_out"])
     parser.add_argument("--detector", help='the detector\'s labels: one {"id", "cause"} per line')
+    parser.add_argument(
+        "--mcp", action="store_true", help="the labels are the MCP harness's: check their run's summary"
+    )
     args = parser.parse_args(argv)
     questions = _jsonl(f"{args.answer_key_dir}/questions.jsonl")
     with open(f"{args.answer_key_dir}/split.json", encoding="utf-8") as fh:
@@ -293,8 +302,8 @@ def main(argv: list[str] | None = None) -> None:
     }
     if args.detector:
         labels = _jsonl(args.detector)
-        if any(label.get("cause") == UNLABELLED for label in labels):
-            check_finished(args.detector)
+        if args.mcp or any(label.get("cause") == UNLABELLED for label in labels):
+            check_finished(args.detector, os.path.join(args.run_dir, "traces.jsonl"))
         summary["t1"] = t1_score(rows, labels, args.split)
     # everything is checked before anything is written, so a refusal leaves no mixed outputs
     os.makedirs(args.out_dir, exist_ok=True)

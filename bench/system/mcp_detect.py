@@ -340,7 +340,7 @@ def run(
             dry_run,
             started,
             loaded,
-            {"pages": len(pages), "corpus_sha256": actual},
+            {"pages": len(pages), "corpus_sha256": actual, "traces_sha256": file_sha256(traces)},
         )
     finally:
         os.chdir(here)

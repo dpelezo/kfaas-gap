@@ -398,3 +398,4 @@ def test_the_command_takes_only_the_sealed_corpus_and_binds_the_summary_to_its_l
     summary = run(traces, failed, corpus, out, _client(_fake(_naming("A1"))), 8)
     with open(os.path.join(out, "labels.jsonl"), "rb") as fh:
         assert summary["labels_sha256"] == hashlib.sha256(fh.read()).hexdigest()
+    assert summary["settings"]["traces_sha256"] == file_sha256(traces)

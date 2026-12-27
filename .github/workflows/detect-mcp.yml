@@ -402,7 +402,7 @@ jobs:
       - name: Score T1 through the MCP server
         run: |
           python3 -m bench.scorer.causes answer-key run evaluator-input/answers.jsonl evaluation/eval/results.json causes \
-            --split "$SPLIT" --detector detector-mcp/labels.jsonl > /dev/null
+            --split "$SPLIT" --detector detector-mcp/labels.jsonl --mcp > /dev/null
           echo "=== BEGIN causes/causes.summary.json"
           cat causes/causes.summary.json
           echo
