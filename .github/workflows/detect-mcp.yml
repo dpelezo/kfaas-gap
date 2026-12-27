@@ -64,7 +64,9 @@ env:
   EVALUATE_RUN: ${{ inputs.split == 'held_out' && '49462965836' || '49189602789' }}
   # the assistant's settings, fixed before tuning (bench/plan.md)
   MODEL: anthropic/claude-haiku-5.5
-  EXTRA_BODY: '{"reasoning":{"enabled":false},"provider":{"sort":"price"},"parallel_tool_calls":false}'
+  # automatic prompt caching (OpenRouter's top-level cache_control), as coding assistants cache: it
+  # changes the price, not what the model is sent
+  EXTRA_BODY: '{"reasoning":{"enabled":false},"provider":{"sort":"price"},"parallel_tool_calls":false,"cache_control":{"type":"ephemeral"}}'
 
 jobs:
   failures:

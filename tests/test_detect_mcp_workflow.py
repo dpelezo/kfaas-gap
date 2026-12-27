@@ -116,26 +116,18 @@ def test_the_inputs_are_checked(changes, error):
 def _gate(tmp_path, summary_changes=None, t1_changes=None):
     (tmp_path / "tuning-detector").mkdir()
     (tmp_path / "tuning-t1").mkdir()
+    env_block = TEXT.split("\nenv:\n", 1)[1].split("\njobs:\n", 1)[0]
+    found = re.search(r"EXTRA_BODY: '(.+)'", env_block)
+    assert found
+    extra = found.group(1)
     summary = {
         "dry_run": False,
-        "settings": {
-            "model": "anthropic/claude-haiku-5.5",
-            "max_calls": 12,
-            "extra_body": {
-                "reasoning": {"enabled": False},
-                "provider": {"sort": "price"},
-                "parallel_tool_calls": False,
-            },
-        },
+        "settings": {"model": "anthropic/claude-haiku-5.5", "max_calls": 12, "extra_body": json.loads(extra)},
     }
     summary.update(summary_changes or {})
     t1 = {"split": "tuning", "failed": 67, "agreement": 47, **(t1_changes or {})}
     (tmp_path / "tuning-detector" / "summary.json").write_text(json.dumps(summary))
     (tmp_path / "tuning-t1" / "causes.summary.json").write_text(json.dumps({"t1": t1}))
-    env_block = TEXT.split("\nenv:\n", 1)[1].split("\njobs:\n", 1)[0]
-    found = re.search(r"EXTRA_BODY: '(.+)'", env_block)
-    assert found
-    extra = found.group(1)
     env = {"MODEL": "anthropic/claude-haiku-5.5", "EXTRA_BODY": extra, "MAX_CALLS": "12"}
     return _run(_script("Check the tuning run reached 47 of 67"), env, cwd=tmp_path)
 
@@ -175,3 +167,10 @@ def test_the_harness_and_scorer_seal_the_workflows_corpus():
 
     assert f"CORPUS_SHA256: {mcp_detect.SEALED_CORPUS_SHA256}" in TEXT
     assert mcp_detect.SEALED_CORPUS_SHA256 == causes.SEALED_CORPUS_SHA256
+
+
+def test_prompt_caching_is_on_for_paid_runs():
+    env_block = TEXT.split("\nenv:\n", 1)[1].split("\njobs:\n", 1)[0]
+    found = re.search(r"EXTRA_BODY: '(.+)'", env_block)
+    assert found
+    assert json.loads(found.group(1))["cache_control"] == {"type": "ephemeral"}

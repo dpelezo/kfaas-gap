@@ -410,3 +410,25 @@ def test_relative_paths_work_as_the_workflow_passes_them(tmp_path, monkeypatch):
     assert summary["outcomes"]["labelled"] == 2
     assert summary["settings"]["traces_sha256"] == file_sha256(traces)
     assert (tmp_path / "out" / "summary.json").exists()
+
+
+def test_cache_equivalent_prices_reads_and_writes():
+    # 1,000 written; then 1,000 read and 500 written; then 1,500 read and 100 written
+    assert mcp_detect.cache_equivalent([1_000, 1_500, 1_600]) == round(1_250 + 100 + 625 + 150 + 125)
+    assert mcp_detect.cache_equivalent([]) == 0
+
+
+def test_caching_is_recorded_and_the_cached_cost_measured(tmp_path):
+    corpus, traces, failed = _setup(tmp_path)
+    cached = ToolClient(
+        model="test/model",
+        api_key="sk-test-fake",
+        transport=_fake(_naming("A1")),
+        extra_body={"cache_control": {"type": "ephemeral"}},
+    )
+    summary = run(traces, failed, corpus, str(tmp_path / "out"), cached, 8)
+    assert summary["settings"]["prompt_caching"] == "automatic"
+    spread = summary["per_failure"]
+    assert 0 < spread["cache_equivalent_tokens"]["most"] <= 1.25 * spread["prompt_tokens"]["most"]
+    plain = run(traces, failed, corpus, str(tmp_path / "out2"), _client(_fake(_naming("A1"))), 8)
+    assert plain["settings"]["prompt_caching"] == "none"
