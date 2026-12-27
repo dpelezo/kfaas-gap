@@ -216,15 +216,17 @@ class Harness:
         for attempt in (0, 1):
             before = self.client.prompt_tokens
             try:
-                message = self.client.step(messages, self.tools)[1]
-                self.prompts.append(self.client.prompt_tokens - before)
-                return message
+                return self.client.step(messages, self.tools)[1]
             except (BudgetExceededError, BudgetUnenforceableError):
                 raise
             except LLMError as err:
                 if attempt:
                     raise ProviderError(str(err)) from None
                 self.client.sleep(RETRY_SECONDS)
+            finally:
+                # every attempt the provider billed, failed ones too, counted once
+                if self.client.prompt_tokens > before:
+                    self.prompts.append(self.client.prompt_tokens - before)
         raise AssertionError("unreachable")
 
     def _scoped(self, name: str, args: Any, ids: list[str]) -> str:
@@ -403,6 +405,7 @@ def _diagnose(
         for group in Session._groups(plan):
             ids = [q.id for q in group]
             before = (client.prompt_tokens, client.completion_tokens, client.calls)
+            harness.prompts = []  # a failure skipped after a budget stop spent nothing
             if stopped:
                 got = Outcome("budget_stop")
             else:
