@@ -43,6 +43,9 @@ on:
       confirm:
         description: "For held_out only: type held-out once"
         default: ""
+      resume_run_id:
+        description: "Paid runs only: an incomplete paid run of this workflow, same split and commit, whose unfinished failures this run finishes"
+        default: ""
 
 permissions:
   contents: read
@@ -79,6 +82,7 @@ jobs:
       MAX_USD: ${{ inputs.max_usd }}
       TUNING_RUN: ${{ inputs.tuning_run_id }}
       CONFIRM: ${{ inputs.confirm }}
+      RESUME_RUN: ${{ inputs.resume_run_id }}
       REF: ${{ github.ref }}
     steps:
       - name: Check inputs
@@ -86,9 +90,11 @@ jobs:
           python3 - <<'EOF'
           import os
           split, dry, confirm = os.environ["SPLIT"], os.environ["DRY_RUN"] == "true", os.environ["CONFIRM"]
-          # the limit and caps, set from the dry run's measurement in bench/plan.md before any paid run,
-          # and only once a paid run that stopped early can resume its unfinished failures alone
-          PAID = {"tuning": None, "held_out": None}
+          # the limit and caps bench/plan.md fixes from the dry run ("Limits, fixed from the dry run")
+          PAID = {
+              "tuning": {"max_calls": "19", "token_budget": "54000000", "max_usd": "1.40"},
+              "held_out": {"max_calls": "19", "token_budget": "114000000", "max_usd": "3.00"},
+          }
           if dry and split != "tuning":
               raise SystemExit("a dry run is on tuning")
           if not dry:
@@ -108,6 +114,9 @@ jobs:
           tuning = os.environ["TUNING_RUN"]
           if (split == "held_out") != bool(tuning) or (tuning and not tuning.isdigit()):
               raise SystemExit("tuning_run_id is a run number, given for held_out only")
+          resume = os.environ["RESUME_RUN"]
+          if resume and (dry or not resume.isdigit()):
+              raise SystemExit("resume_run_id is a run number, given for a paid run only")
           calls = os.environ["MAX_CALLS"]
           if not (calls.isdigit() and 1 <= int(calls) <= 100):
               raise SystemExit(f"max_calls must be a whole number from 1 to 100, got {calls!r}")
@@ -142,6 +151,7 @@ jobs:
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
           RUN_ID: ${{ github.run_id }}
+          RESUME_RUN: ${{ inputs.resume_run_id }}
         run: |
           python3 - <<'EOF'
           import json, os, urllib.request
@@ -171,9 +181,12 @@ jobs:
               if len(runs) < 100:
                   break
               page += 1
-          if spent:
-              raise SystemExit(f"held_out already ran for this condition (run {spent[0]}): it runs once")
-          print(f"tuning run {run['id']} on {run['head_sha'][:12]}; held_out hasn't run")
+          # a resume finishes the latest held_out run's unfinished failures: still the one run
+          resume = int(os.environ["RESUME_RUN"]) if os.environ["RESUME_RUN"] else None
+          if spent and resume != max(spent):
+              raise SystemExit(f"held_out already ran for this condition (run {max(spent)}): it runs once, "
+                               "and only its latest run can be resumed")
+          print(f"tuning run {run['id']} on {run['head_sha'][:12]}; " + (f"resuming held_out run {resume}" if spent else "held_out hasn't run"))
           EOF
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.split == 'held_out'
@@ -208,6 +221,34 @@ jobs:
           if t1["agreement"] < 47:
               raise SystemExit(f"tuning reached {t1['agreement']} of 67, under the gate of 47: held_out isn't run")
           print(f"tuning reached {t1['agreement']} of 67 on this commit and these settings")
+          EOF
+      - name: Check the run to resume (only with resume_run_id)
+        if: inputs.resume_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, urllib.request
+          api = f"https://api.github.com/repos/{os.environ['REPO']}/actions"
+          def get(path):
+              request = urllib.request.Request(f"{api}/{path}", headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}"})
+              with urllib.request.urlopen(request, timeout=60) as r:
+                  return json.load(r)
+          run = get(f"runs/{os.environ['RESUME_RUN']}")
+          title = f"detect-mcp {os.environ['SPLIT']} dry_run=false"
+          if run.get("path") != ".github/workflows/detect-mcp.yml" or run.get("display_title") != title:
+              raise SystemExit(f"run {run.get('id')} is {run.get('path')} {run.get('display_title')!r}, not a {title!r} run")
+          if run.get("head_branch") != "main" or run.get("event") != "workflow_dispatch":
+              raise SystemExit("the run to resume wasn't a dispatch on main")
+          if run["head_sha"] != os.environ["SHA"]:
+              raise SystemExit(f"the run to resume is on {run['head_sha'][:12]}; a resume runs the same code, {os.environ['SHA'][:12]}")
+          jobs = get(f"runs/{run['id']}/jobs")["jobs"]
+          session = [j for j in jobs if j["name"].startswith("run the MCP session")]
+          if not session or session[0]["conclusion"] not in ("success", "failure"):
+              raise SystemExit("the run to resume has no MCP session job that ran to the end")
+          print(f"resuming run {run['id']} on {run['head_sha'][:12]}")
           EOF
       - name: Take the benchmark's questions at the pinned commit
         run: |
@@ -326,6 +367,33 @@ jobs:
         with:
           name: failed-ids
           path: failed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.resume_run_id != ''
+        with:
+          name: detector-mcp
+          path: previous
+          run-id: ${{ inputs.resume_run_id }}
+          github-token: ${{ github.token }}
+      - name: List the unfinished failures, and what's left of the caps (only with resume_run_id)
+        if: inputs.resume_run_id != ''
+        env:
+          BUDGET: ${{ inputs.token_budget }}
+          MAX_USD: ${{ inputs.max_usd }}
+        run: |
+          uv run python -m bench.system.merge_mcp --remaining failed/failed_ids.json previous failed/remaining_ids.json
+          python3 - <<'EOF' >> "$GITHUB_ENV"
+          import json, os
+          summary = json.load(open("previous/summary.json"))
+          if summary["settings"]["max_calls"] != int(os.environ["MAX_CALLS"]):
+              raise SystemExit("the run to resume allowed another number of tool calls")
+          u = summary["usage"]
+          tokens = int(os.environ["BUDGET"]) - (u["prompt_tokens"] + u["completion_tokens"] + (u.get("unconfirmed_tokens") or 0))
+          usd = float(os.environ["MAX_USD"]) - (u["cost_usd"] + (u.get("unconfirmed_cost_usd") or 0))
+          if tokens <= 0 or usd <= 0:
+              raise SystemExit("the caps are spent: nothing is left to resume with")
+          print(f"LEFT_TOKENS={tokens}")
+          print(f"LEFT_USD={usd:.6f}")
+          EOF
       - name: Print current prices (paid runs; a guide, the caps stop the run)
         if: inputs.dry_run == 'false'
         env:
@@ -339,11 +407,27 @@ jobs:
           LLM_EXTRA_BODY: ${{ env.EXTRA_BODY }}
           LLM_TOKEN_BUDGET: ${{ inputs.token_budget }}
           LLM_COST_CAP_USD: ${{ inputs.max_usd }}
+          RESUME_RUN: ${{ inputs.resume_run_id }}
         run: |
           mode=(--max-calls "$MAX_CALLS" --corpus-sha256 "$CORPUS_SHA256")
           if [ "$DRY_RUN" = "true" ]; then mode+=(--dry-run); fi
-          uv run python -m bench.system.mcp_detect run/traces.jsonl failed/failed_ids.json \
-            data/corpus.jsonl detector-mcp "${mode[@]}" > /dev/null || status=$?
+          failed=failed/failed_ids.json
+          out=detector-mcp
+          if [ -n "$RESUME_RUN" ]; then
+            # the whole condition stays within its caps: the resume gets only what the first run left
+            export LLM_TOKEN_BUDGET="$LEFT_TOKENS" LLM_COST_CAP_USD="$LEFT_USD"
+            failed=failed/remaining_ids.json
+            out=detector-part
+          fi
+          uv run python -m bench.system.mcp_detect run/traces.jsonl "$failed" \
+            data/corpus.jsonl "$out" "${mode[@]}" > /dev/null || status=$?
+          if [ -n "$RESUME_RUN" ] && [ -f detector-part/summary.json ]; then
+            uv run python -m bench.system.merge_mcp failed/failed_ids.json previous detector-part detector-mcp || status=$?
+            if [ -f detector-mcp/summary.json ] && [ "${status:-0}" = 2 ]; then
+              # the part stopped early, but the merged run may still be complete
+              python3 -c 'import json, sys; sys.exit(0 if json.load(open("detector-mcp/summary.json"))["complete"] else 2)' && status=0 || status=2
+            fi
+          fi
           echo "=== BEGIN detector-mcp/summary.json"
           cat detector-mcp/summary.json
           echo
