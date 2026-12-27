@@ -35,6 +35,9 @@ from bench.scorer.stats import fmt, wilson
 from bench.scorer.to_evaluator import file_sha256
 
 CAUSES = ("missing_knowledge", "retrieval", "model")
+# a detector that couldn't finish a failure labels it "none": a miss, never left out (bench/plan.md,
+# T1 through the MCP server)
+UNLABELLED = "none"
 EXCLUDED_TYPES = frozenset({"high_level"})
 NOT_ANSWERABLE = "info_not_found"
 DISPUTED = Path(__file__).with_name("disputed.json")
@@ -197,8 +200,10 @@ def t1_score(rows: list[dict], labels: list[dict], split: str) -> dict:
     """T1: the detector's cause labels against the ground truth, on failed questions."""
     predicted: dict[str, str] = {}
     for label in labels:
-        if label["cause"] not in CAUSES:
-            raise SystemExit(f"detector label {label['cause']!r} for {label['id']} is not one of {CAUSES}")
+        if label["cause"] not in (*CAUSES, UNLABELLED):
+            raise SystemExit(
+                f"detector label {label['cause']!r} for {label['id']} is not one of {(*CAUSES, UNLABELLED)}"
+            )
         if label["id"] in predicted:
             raise SystemExit(f"two detector labels for {label['id']}")
         predicted[label["id"]] = label["cause"]

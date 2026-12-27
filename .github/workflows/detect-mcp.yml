@@ -1,0 +1,392 @@
+name: detect-mcp
+
+# T1 through the MCP server (bench/plan.md): the method `kfaas-gap mcp` ships, on the failures T1
+# diagnosed. On demand only. A dry run (the default) calls no model and needs no key: a scripted
+# assistant takes the longest legal path on every failure, to measure tool calls and prompt size.
+# A paid run is refused until bench/plan.md and PAID below fix the tool-call limit and the caps
+# from that measurement. Tuning runs once, then held_out once, only if tuning reached 47 of 67.
+#
+# - failures (scorer side): checks the session code is as tagged in v0.1.0, the source runs and,
+#   for held_out, the tuning run; turns the evaluate run's verdicts into the failed questions'
+#   opaque IDs. No causes, gold documents or types leave it.
+# - detect (system side): never gets SPLIT_KEY or the answer key. Rebuilds the sealed corpus,
+#   deletes the benchmark checkout, then runs bench/system/mcp_detect.py.
+# - score (scorer side, paid runs): bench/scorer/causes.py with the labels ("none" is a miss).
+
+on:
+  workflow_dispatch:
+    inputs:
+      split:
+        description: "Split: tuning, or held_out (once, after a tuning run reached 47 of 67)"
+        type: choice
+        options: ["tuning", "held_out"]
+        default: "tuning"
+      dry_run:
+        description: "true: a scripted assistant, no model and no key (tuning only). false: the paid run"
+        type: choice
+        options: ["true", "false"]
+        default: "true"
+      max_calls:
+        description: "Tool calls per conversation (paid runs: as bench/plan.md fixes it)"
+        default: "100"
+      token_budget:
+        description: "Token cap (paid runs: as bench/plan.md fixes it)"
+        default: "12000000"
+      max_usd:
+        description: "Dollar cap (paid runs: as bench/plan.md fixes it)"
+        default: "1.50"
+      tuning_run_id:
+        description: "For held_out only: the paid tuning run of this workflow that reached 47 of 67"
+        default: ""
+      confirm:
+        description: "For held_out only: type held-out once"
+        default: ""
+
+permissions:
+  contents: read
+  actions: read # to check the source runs and download their artifacts
+
+concurrency:
+  group: detect-mcp
+  cancel-in-progress: false
+
+env:
+  BENCHMARK_REPO: https://github.com/onyx-dot-app/EnterpriseRAG-Bench
+  BENCHMARK_COMMIT: d36685e273713975ee20299bbf1ab64165575b3c
+  QUESTIONS_SHA256: f9524b9157cd43aae36b99333a124738804306ea6d07f332d49faa6d3d147905
+  CORPUS_SHA256: b6479f8b8068794552c225638c2fbd30acf5bb30eefa1bdc36f132bc4b6f09dd
+  SPLIT: ${{ inputs.split }}
+  DRY_RUN: ${{ inputs.dry_run }}
+  # the inputs T1 diagnosed, frozen by bench/plan.md
+  AGENT_RUN: ${{ inputs.split == 'held_out' && '49440961511' || '49186609528' }}
+  EVALUATE_RUN: ${{ inputs.split == 'held_out' && '49462965836' || '49189602789' }}
+  # the assistant's settings, fixed before tuning (bench/plan.md)
+  MODEL: anthropic/claude-haiku-5.5
+  EXTRA_BODY: '{"reasoning":{"enabled":false},"provider":{"sort":"price"},"parallel_tool_calls":false}'
+
+jobs:
+  failures:
+    name: list the failed questions (scorer side)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MAX_CALLS: ${{ inputs.max_calls }}
+      BUDGET: ${{ inputs.token_budget }}
+      MAX_USD: ${{ inputs.max_usd }}
+      TUNING_RUN: ${{ inputs.tuning_run_id }}
+      CONFIRM: ${{ inputs.confirm }}
+      REF: ${{ github.ref }}
+    steps:
+      - name: Check inputs
+        run: |
+          python3 - <<'EOF'
+          import os
+          split, dry, confirm = os.environ["SPLIT"], os.environ["DRY_RUN"] == "true", os.environ["CONFIRM"]
+          # the limit and caps, set from the dry run's measurement in bench/plan.md before any paid run
+          PAID = {"tuning": None, "held_out": None}
+          if dry and split != "tuning":
+              raise SystemExit("a dry run is on tuning")
+          if not dry:
+              fixed = PAID[split]
+              if fixed is None:
+                  raise SystemExit("no paid run until bench/plan.md and PAID in this workflow fix max_calls, "
+                                   "token_budget and max_usd from the dry run")
+              given = {"max_calls": os.environ["MAX_CALLS"], "token_budget": os.environ["BUDGET"],
+                       "max_usd": os.environ["MAX_USD"]}
+              differ = [k for k, v in fixed.items() if given[k] != v]
+              if differ:
+                  raise SystemExit(f"a paid run uses the settings bench/plan.md fixes; these differ: {', '.join(differ)}")
+              if os.environ["REF"] != "refs/heads/main":
+                  raise SystemExit(f"a paid run runs from main, not {os.environ['REF']}")
+          if confirm != {"tuning": "", "held_out": "held-out once"}[split]:
+              raise SystemExit("a held_out run needs confirm set to: held-out once (and a tuning run, confirm empty)")
+          tuning = os.environ["TUNING_RUN"]
+          if (split == "held_out") != bool(tuning) or (tuning and not tuning.isdigit()):
+              raise SystemExit("tuning_run_id is a run number, given for held_out only")
+          calls = os.environ["MAX_CALLS"]
+          if not (calls.isdigit() and 1 <= int(calls) <= 100):
+              raise SystemExit(f"max_calls must be a whole number from 1 to 100, got {calls!r}")
+          EOF
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the session code is as tagged in v0.1.0
+        run: |
+          git fetch -q --depth 1 origin tag v0.1.0
+          python3 -I tools/frozen_files.py --against v0.1.0
+      - name: Check the source runs are successful runs of the right workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, urllib.request
+          for run_id, path in ((os.environ["AGENT_RUN"], "agent.yml"), (os.environ["EVALUATE_RUN"], "evaluate.yml")):
+              url = f"https://api.github.com/repos/{os.environ['REPO']}/actions/runs/{run_id}"
+              request = urllib.request.Request(url, headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}"})
+              with urllib.request.urlopen(request, timeout=60) as r:
+                  run = json.load(r)
+              if run.get("path") != f".github/workflows/{path}" or run.get("conclusion") != "success":
+                  raise SystemExit(f"run {run_id} is {run.get('path')} ({run.get('conclusion')}), not a successful {path} run")
+              print(path, run_id, "on", run["head_sha"][:12])
+          EOF
+      - name: Check the tuning run (held_out only)
+        if: inputs.split == 'held_out'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, urllib.request
+          url = f"https://api.github.com/repos/{os.environ['REPO']}/actions/runs/{os.environ['TUNING_RUN']}"
+          request = urllib.request.Request(url, headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}"})
+          with urllib.request.urlopen(request, timeout=60) as r:
+              run = json.load(r)
+          if run.get("path") != ".github/workflows/detect-mcp.yml" or run.get("conclusion") != "success":
+              raise SystemExit(f"run {run.get('id')} is {run.get('path')} ({run.get('conclusion')}), not a successful detect-mcp.yml run")
+          if run.get("head_branch") != "main" or run.get("event") != "workflow_dispatch":
+              raise SystemExit("the tuning run wasn't a dispatch on main")
+          if run["head_sha"] != os.environ["SHA"]:
+              raise SystemExit(f"the tuning run is on {run['head_sha'][:12]}; held_out runs on the same commit, {os.environ['SHA'][:12]}")
+          EOF
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.split == 'held_out'
+        with:
+          name: detector-mcp
+          path: tuning-detector
+          run-id: ${{ inputs.tuning_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.split == 'held_out'
+        with:
+          name: t1-mcp
+          path: tuning-t1
+          run-id: ${{ inputs.tuning_run_id }}
+          github-token: ${{ github.token }}
+      - name: Check the tuning run reached 47 of 67, paid, with these settings (held_out only)
+        if: inputs.split == 'held_out'
+        run: |
+          python3 - <<'EOF'
+          import json, os
+          summary = json.load(open("tuning-detector/summary.json"))
+          t1 = json.load(open("tuning-t1/causes.summary.json"))["t1"]
+          if summary["dry_run"]:
+              raise SystemExit("the tuning run was a dry run")
+          s = summary["settings"]
+          if s["model"] != os.environ["MODEL"] or s["extra_body"] != json.loads(os.environ["EXTRA_BODY"]):
+              raise SystemExit("the tuning run used another model or other model settings")
+          if str(s["max_calls"]) != os.environ["MAX_CALLS"]:
+              raise SystemExit(f"the tuning run allowed {s['max_calls']} tool calls, not {os.environ['MAX_CALLS']}")
+          if t1["split"] != "tuning" or t1["failed"] != 67:
+              raise SystemExit(f"the tuning score is on {t1['split']}, {t1['failed']} failures, not tuning's 67")
+          if t1["agreement"] < 47:
+              raise SystemExit(f"tuning reached {t1['agreement']} of 67, under the gate of 47: held_out isn't run")
+          print(f"tuning reached {t1['agreement']} of 67 on this commit and these settings")
+          EOF
+      - name: Take the benchmark's questions at the pinned commit
+        run: |
+          git init -q bench-src
+          git -C bench-src fetch -q --depth 1 "$BENCHMARK_REPO" "$BENCHMARK_COMMIT"
+          mkdir -p answer-key system
+          git -C bench-src show FETCH_HEAD:questions.jsonl > answer-key/questions.jsonl
+          rm -rf bench-src
+          echo "$QUESTIONS_SHA256  answer-key/questions.jsonl" | sha256sum -c -
+      - name: Rebuild the split with the same key
+        env:
+          SPLIT_KEY: ${{ secrets.SPLIT_KEY }}
+        run: python3 -m bench.scorer.make_split answer-key system
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: evaluator-input
+          path: evaluator-input
+          run-id: ${{ env.AGENT_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: evaluation
+          path: evaluation
+          run-id: ${{ env.EVALUATE_RUN }}
+          github-token: ${{ github.token }}
+      - name: Check the evaluation judged this agent run's answers
+        run: |
+          python3 - <<'EOF'
+          import hashlib, json, os
+          if not os.path.exists("evaluation/eval/source.json"):
+              if os.environ["SPLIT"] == "held_out":
+                  raise SystemExit("the evaluation doesn't record which answers it judged")
+              print("an older evaluation without its source record: not checked")
+              raise SystemExit(0)
+          source = json.load(open("evaluation/eval/source.json"))
+          sha = hashlib.sha256(open("evaluator-input/answers.jsonl", "rb").read()).hexdigest()
+          if source.get("agent_run_id") != os.environ["AGENT_RUN"] or source.get("answers_sha256") != sha:
+              raise SystemExit("the evaluation judged other answers than this agent run's")
+          if source.get("split") != os.environ["SPLIT"]:
+              raise SystemExit(f"the evaluation judged {source.get('split')}, not {os.environ['SPLIT']}")
+          print("the evaluation judged agent run", source["agent_run_id"], "answers", sha[:12])
+          EOF
+      - name: Write the failed questions' opaque IDs
+        run: |
+          mkdir -p failed
+          python3 - <<'EOF'
+          import json, os
+          from bench.scorer.causes import read_verdicts
+          verdicts = read_verdicts(json.load(open("evaluation/eval/results.json")))
+          judged = {json.loads(line)["question_id"] for line in open("evaluator-input/answers.jsonl") if line.strip()}
+          if set(verdicts) != judged:
+              raise SystemExit("the evaluate run judged other answers than this agent run's")
+          mapping = json.load(open("answer-key/split.json"))["questions"]
+          to_opaque = {m["question_id"]: o for o, m in mapping.items() if m["split"] == os.environ["SPLIT"]}
+          failed = sorted(to_opaque[q] for q, ok in verdicts.items() if not ok and q in to_opaque)
+          json.dump(failed, open("failed/failed_ids.json", "w"))
+          print(f"{len(failed)} of {len(to_opaque)} {os.environ['SPLIT']} questions were judged wrong")
+          EOF
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: failed-ids
+          path: failed/failed_ids.json
+          retention-days: 90
+          if-no-files-found: error
+
+  detect:
+    name: run the MCP session on each failure (system side)
+    needs: failures
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      PYTHONPATH: src
+      MAX_CALLS: ${{ inputs.max_calls }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install (fails if uv.lock is out of date)
+        run: uv sync --locked --all-extras --python 3.12
+      - name: Fetch the benchmark at the pinned commit (no checkout of its files)
+        run: |
+          git init -q bench-src
+          git -C bench-src fetch -q --depth 1 "$BENCHMARK_REPO" "$BENCHMARK_COMMIT"
+          git -C bench-src update-ref --no-deref HEAD FETCH_HEAD
+          test "$(git -C bench-src rev-parse HEAD)" = "$BENCHMARK_COMMIT"
+      - name: Export in two parts, then merge and seal the corpus
+        run: |
+          mkdir -p data
+          python3 -I tools/export_corpus.py bench-src data/corpus.jsonl 0 2 & p0=$!
+          python3 -I tools/export_corpus.py bench-src data/corpus.jsonl 1 2 & p1=$!
+          wait "$p0"
+          wait "$p1"
+          python3 -I tools/export_corpus.py --merge bench-src data/corpus.jsonl 2
+      - name: Delete the benchmark checkout (the session sees only the corpus)
+        run: rm -rf bench-src
+      - name: Check the corpus is the sealed one
+        run: |
+          python3 - <<'EOF'
+          import json, os
+          sealed = json.load(open("data/corpus.jsonl.manifest.json"))["corpus_sha256"]
+          if sealed != os.environ["CORPUS_SHA256"]:
+              raise SystemExit(f"the corpus is {sealed[:12]}, not the sealed {os.environ['CORPUS_SHA256'][:12]}")
+          print("corpus", sealed[:12])
+          EOF
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-run
+          path: run
+          run-id: ${{ env.AGENT_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: failed-ids
+          path: failed
+      - name: Print current prices (paid runs; a guide, the caps stop the run)
+        if: inputs.dry_run == 'false'
+        env:
+          BUDGET: ${{ inputs.token_budget }}
+          MAX_USD: ${{ inputs.max_usd }}
+        run: python3 -I tools/price_check.py "$MODEL" "$BUDGET" "$MAX_USD" 0.01
+      - name: Run the MCP session
+        env:
+          OPENROUTER_API_KEY: ${{ inputs.dry_run == 'false' && secrets.OPENROUTER_API_KEY || '' }}
+          LLM_MODEL: ${{ env.MODEL }}
+          LLM_EXTRA_BODY: ${{ env.EXTRA_BODY }}
+          LLM_TOKEN_BUDGET: ${{ inputs.token_budget }}
+          LLM_COST_CAP_USD: ${{ inputs.max_usd }}
+        run: |
+          mode=(--max-calls "$MAX_CALLS")
+          if [ "$DRY_RUN" = "true" ]; then mode+=(--dry-run); fi
+          uv run python -m bench.system.mcp_detect run/traces.jsonl failed/failed_ids.json \
+            data/corpus.jsonl detector-mcp "${mode[@]}" > /dev/null || status=$?
+          echo "=== BEGIN detector-mcp/summary.json"
+          cat detector-mcp/summary.json
+          echo
+          echo "=== END"
+          exit "${status:-0}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: detector-mcp
+          path: detector-mcp
+          retention-days: 90
+          if-no-files-found: warn
+
+  score:
+    name: score the labels against the true causes (scorer side)
+    needs: detect
+    if: inputs.dry_run == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Take the benchmark's questions at the pinned commit
+        run: |
+          git init -q bench-src
+          git -C bench-src fetch -q --depth 1 "$BENCHMARK_REPO" "$BENCHMARK_COMMIT"
+          mkdir -p answer-key system
+          git -C bench-src show FETCH_HEAD:questions.jsonl > answer-key/questions.jsonl
+          rm -rf bench-src
+          echo "$QUESTIONS_SHA256  answer-key/questions.jsonl" | sha256sum -c -
+      - name: Rebuild the split with the same key
+        env:
+          SPLIT_KEY: ${{ secrets.SPLIT_KEY }}
+        run: python3 -m bench.scorer.make_split answer-key system
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-run
+          path: run
+          run-id: ${{ env.AGENT_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: evaluator-input
+          path: evaluator-input
+          run-id: ${{ env.AGENT_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: evaluation
+          path: evaluation
+          run-id: ${{ env.EVALUATE_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: detector-mcp
+          path: detector-mcp
+      - name: Score T1 through the MCP server
+        run: |
+          python3 -m bench.scorer.causes answer-key run evaluator-input/answers.jsonl evaluation/eval/results.json causes \
+            --split "$SPLIT" --detector detector-mcp/labels.jsonl > /dev/null
+          echo "=== BEGIN causes/causes.summary.json"
+          cat causes/causes.summary.json
+          echo
+          echo "=== END"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t1-mcp
+          path: causes
+          retention-days: 90
+          if-no-files-found: error

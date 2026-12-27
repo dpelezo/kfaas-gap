@@ -1,0 +1,321 @@
+"""T1 through the MCP server (bench/system/mcp_detect.py): scripted assistants, no network."""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+from collections.abc import Callable
+
+import pytest
+
+pytest.importorskip("mcp")
+
+from bench.system import mcp_detect  # noqa: E402
+from bench.system.baseline_agent import Retrieved, make_trace  # noqa: E402
+from bench.system.mcp_detect import ToolClient, run  # noqa: E402
+
+from kfaas_gaps.keyword_index import Hit  # noqa: E402
+
+DOCS = {
+    "wiki/vpn.md": ("VPN setup", "To connect to the VPN, open the client and choose the Austin gateway."),
+    "wiki/badges.md": ("Badges", "Lost badges are replaced at the front desk in building 2 within a day."),
+    "wiki/parking.md": ("Parking", "Visitors park in lot C. The parking office closes at 6 pm on Fridays."),
+}
+QUESTIONS = {
+    "q1": ("Which gateway does the VPN use?", ["wiki/vpn.md"]),
+    "q2": ("When does the parking office close on Fridays?", ["wiki/badges.md"]),
+}
+
+
+def _corpus(folder: str, extra: dict[str, tuple[str, str]] | None = None) -> str:
+    path = os.path.join(folder, "corpus.jsonl")
+    with open(path, "w", encoding="utf-8") as fh:
+        for n, (p, (title, text)) in enumerate({**DOCS, **(extra or {})}.items()):
+            fh.write(
+                json.dumps(
+                    {"doc_id": f"d{n}", "source": "wiki", "path": p, "title": title, "text": text, "date": ""}
+                )
+                + "\n"
+            )
+    return path
+
+
+def _traces(folder: str, questions: dict[str, tuple[str, list[str]]] = QUESTIONS) -> str:
+    path = os.path.join(folder, "traces.jsonl")
+    ids = {p: f"d{n}" for n, p in enumerate(DOCS)}
+    with open(path, "w", encoding="utf-8") as fh:
+        for qid, (question, paths) in questions.items():
+            docs = [
+                Retrieved(Hit(ids.get(p, "dx"), "wiki", p, "", p, 1.0), DOCS.get(p, ("", "gone"))[1], False)
+                for p in paths
+            ]
+            given = "\n".join(d.text for d in docs)
+            messages = [
+                {"role": "system", "content": "Answer from the documents."},
+                {"role": "user", "content": f"{given}\n\nQuestion: {question}"},
+            ]
+            trace = make_trace(
+                {"id": qid, "question": question, "split": "tuning"},
+                docs,
+                messages,
+                None,
+                "I don't know.",
+                [],
+                [],
+                None,
+            )
+            fh.write(json.dumps(trace) + "\n")
+    return path
+
+
+def _setup(tmp_path, questions=QUESTIONS, extra=None) -> tuple[str, str, list[str]]:
+    return _corpus(str(tmp_path), extra), _traces(str(tmp_path), questions), list(questions)
+
+
+Turn = Callable[[list[dict], str], tuple[str, dict] | str]
+
+
+def _fake(turn: Turn, cost: float = 0.0001) -> Callable:
+    """A model whose next move `turn` picks from the conversation so far: a (tool, arguments) call,
+    or text to end with."""
+
+    def transport(url, headers, payload, timeout):
+        messages = json.loads(payload)["messages"]
+        trace_id = messages[1]["content"].rsplit("trace_id: ", 1)[1]
+        move = turn(messages, trace_id)
+        if isinstance(move, str):
+            message = {"role": "assistant", "content": move}
+        else:
+            name, args = move
+            message = {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": f"c{len(messages)}",
+                        "type": "function",
+                        "function": {"name": name, "arguments": json.dumps(args)},
+                    }
+                ],
+            }
+        usage = {"prompt_tokens": 100, "completion_tokens": 10, "cost": cost}
+        return 200, json.dumps({"choices": [{"message": message}], "usage": usage}).encode()
+
+    return transport
+
+
+def _client(transport, **kw) -> ToolClient:
+    return ToolClient(
+        model="test/model", api_key="sk-test-fake", transport=transport, sleep=lambda s: None, **kw
+    )
+
+
+def _results(messages: list[dict]) -> list[str]:
+    return [m["content"] for m in messages if m["role"] == "tool"]
+
+
+def _naming(*passages: str) -> Turn:
+    def turn(messages, trace_id):
+        if not _results(messages):
+            return ("diagnose_wrong_answer", {"trace_id": trace_id})
+        if not passages and "also_search" not in json.dumps(messages):
+            return ("diagnose_wrong_answer", {"trace_id": trace_id, "also_search": ["parking office Friday"]})
+        return ("make_gap_report", {"findings": [{"trace_id": trace_id, "passages": list(passages)}]})
+
+    return turn
+
+
+def _read(out: str, name: str) -> list[dict]:
+    with open(os.path.join(out, name), encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh]
+
+
+def test_dry_run_takes_the_longest_path_and_labels_every_failure(tmp_path):
+    corpus, traces, failed = _setup(tmp_path)
+    out = str(tmp_path / "out")
+    client = ToolClient(model="dry-run/scripted", api_key="", transport=mcp_detect.scripted)
+    summary = run(traces, failed, corpus, out, client, 100, dry_run=True)
+    labels = _read(out, "labels.jsonl")
+    assert sorted(r["id"] for r in labels) == failed
+    assert {r["cause"] for r in labels} == {"missing_knowledge"}  # it names nothing
+    assert summary["outcomes"]["labelled"] == 2
+    assert summary["complete"]
+    assert summary["per_failure"]["calls"]["most"] == 3  # diagnose, one extra search, report
+    assert summary["per_failure"]["prompt_tokens"]["most"] > 0
+    assert summary["dry_run"]
+    assert "estimated" in summary["token_note"]
+
+
+def test_the_session_decides_the_cause_from_the_passages_named(tmp_path):
+    corpus, traces, failed = _setup(tmp_path)
+
+    def turn(messages, trace_id):
+        if not _results(messages):
+            return ("diagnose_wrong_answer", {"trace_id": trace_id})
+        first = _results(messages)[0]
+        # q1's answer is in what search returned (A1); q2's only in a page search missed
+        names = ["A1"] if "VPN" in first.split("FROM THE DOCS")[0] else ["B1"]
+        assert "B1" in first or names == ["A1"]
+        return ("make_gap_report", {"findings": [{"trace_id": trace_id, "passages": names}]})
+
+    out = str(tmp_path / "out")
+    summary = run(traces, failed, corpus, out, _client(_fake(turn)), 8)
+    causes = {r["id"]: r["cause"] for r in _read(out, "labels.jsonl")}
+    assert causes == {"q1": "model", "q2": "retrieval"}
+    details = {r["id"]: r for r in _read(out, "details.jsonl")}
+    assert details["q1"]["named"] == ["A1"]
+    assert details["q1"]["calls"] == 2
+    assert "text" not in json.dumps(details)  # no document text in the details
+    assert summary["settings"]["max_calls"] == 8
+    assert summary["settings"]["prompt_caching"] == "none"
+
+
+def test_the_tool_call_limit_is_a_wrong_label_not_unfinished(tmp_path):
+    corpus, traces, failed = _setup(tmp_path)
+    out = str(tmp_path / "out")
+    summary = run(traces, failed, corpus, out, _client(_fake(_naming("A1"))), 1)
+    assert {r["cause"] for r in _read(out, "labels.jsonl")} == {"none"}
+    assert summary["outcomes"]["limit"] == 2
+    assert summary["unfinished"] == 0
+    assert summary["complete"]
+
+
+def test_ending_without_a_report_and_a_refused_report_are_wrong_labels(tmp_path):
+    corpus, traces, failed = _setup(tmp_path)
+
+    def turn(messages, trace_id):
+        if not _results(messages):
+            return ("diagnose_wrong_answer", {"trace_id": trace_id})
+        if trace_id == traces_of["q1"]:
+            return "I think it's the prompt."
+        if len(_results(messages)) == 1:
+            return ("make_gap_report", {"findings": [{"trace_id": trace_id, "passages": ["Z9"]}]})
+        assert "has no passage" in _results(messages)[-1]  # the server's own refusal
+        return "Done."
+
+    with open(traces, encoding="utf-8") as fh:
+        traces_of = {json.loads(line)["input"]["question_id"]: json.loads(line)["id"] for line in fh}
+    out = str(tmp_path / "out")
+    summary = run(traces, failed, corpus, out, _client(_fake(turn)), 8)
+    outcomes = {r["id"]: r["outcome"] for r in _read(out, "details.jsonl")}
+    assert outcomes == {"q1": "no_report", "q2": "refused_report"}
+    assert {r["cause"] for r in _read(out, "labels.jsonl")} == {"none"}
+    assert summary["complete"]
+
+
+def test_a_call_about_another_failure_is_refused_and_counted(tmp_path):
+    corpus, traces, failed = _setup(tmp_path)
+
+    def turn(messages, trace_id):
+        results = _results(messages)
+        if not results:
+            return ("diagnose_wrong_answer", {"trace_id": "someone-else"})
+        assert results[-1] == f"Error: this conversation is about trace_id {trace_id} only"
+        return "Stopping."
+
+    out = str(tmp_path / "out")
+    run(traces, failed, corpus, out, _client(_fake(turn)), 8)
+    assert {(r["outcome"], r["calls"]) for r in _read(out, "details.jsonl")} == {("no_report", 1)}
+
+
+def test_a_provider_error_after_one_retry_is_unfinished(tmp_path):
+    corpus, traces, failed = _setup(tmp_path)
+    tries = []
+
+    def broken(url, headers, payload, timeout):
+        tries.append(1)
+        return 500, b'{"error": "down"}'
+
+    out = str(tmp_path / "out")
+    summary = run(traces, failed, corpus, out, _client(broken, retries=0), 8)
+    assert len(tries) == 4  # each failure: one call, one retry
+    assert summary["outcomes"]["provider_error"] == 2
+    assert summary["unfinished"] == 2
+    assert not summary["complete"]  # 2 of 2 is more than 5%
+    assert {r["cause"] for r in _read(out, "labels.jsonl")} == {"none"}
+
+
+def test_a_budget_stop_leaves_the_rest_unfinished_and_stops_calling(tmp_path):
+    corpus, traces, failed = _setup(tmp_path)
+    calls = []
+
+    def transport(*args):
+        calls.append(1)
+        return _fake(_naming("A1"))(*args)
+
+    out = str(tmp_path / "out")
+    summary = run(traces, failed, corpus, out, _client(transport, budget=1_000), 8)
+    assert calls == []  # the first estimate doesn't fit
+    assert summary["outcomes"]["budget_stop"] == 2
+    assert summary["stopped_reason"]
+    assert not summary["complete"]
+
+
+def test_a_failure_whose_documents_arent_in_the_corpus_is_left_out(tmp_path):
+    questions = {**QUESTIONS, "q3": ("What is the wifi password?", ["wiki/gone.md"])}
+    corpus, traces, failed = _setup(tmp_path, questions)
+    out = str(tmp_path / "out")
+    summary = run(traces, failed, corpus, out, _client(_fake(_naming("A1"))), 8)
+    assert summary["outcomes"]["left_out"] == 1
+    assert summary["outcomes"]["labelled"] == 2
+    assert {r["id"]: r["cause"] for r in _read(out, "labels.jsonl")}["q3"] == "none"
+
+
+def test_the_tools_and_instructions_come_from_the_server(tmp_path):
+    corpus, traces, failed = _setup(tmp_path)
+    seen: dict = {}
+
+    def transport(url, headers, payload, timeout):
+        body = json.loads(payload)
+        seen.update(
+            tools=[t["function"]["name"] for t in body["tools"]],
+            system=body["messages"][0]["content"],
+            temperature=body["temperature"],
+            max_tokens=body["max_tokens"],
+        )
+        return _fake(_naming("A1"))(url, headers, payload, timeout)
+
+    run(traces, failed, corpus, str(tmp_path / "out"), _client(transport), 8)
+    from kfaas_gaps.mcp_server import INSTRUCTIONS
+
+    assert seen == {
+        "tools": ["diagnose_wrong_answer", "make_gap_report"],
+        "system": INSTRUCTIONS,
+        "temperature": 0.0,
+        "max_tokens": mcp_detect.MAX_TOKENS,
+    }
+
+
+def test_the_client_refuses_settings_the_harness_owns():
+    with pytest.raises(Exception, match="tools"):
+        ToolClient(model="m", api_key="k", extra_body={"tools": []})
+    with pytest.raises(Exception, match="recorded"):
+        ToolClient(model="m", api_key="k", recording="record", recording_path="x")
+
+
+def test_inputs_are_checked(tmp_path):
+    corpus, traces, failed = _setup(tmp_path)
+    with pytest.raises(SystemExit, match="no trace"):
+        run(traces, ["q9"], corpus, str(tmp_path / "o"), _client(_fake(_naming("A1"))), 8)
+    ids = tmp_path / "failed.json"
+    ids.write_text(json.dumps(["q1", "q1"]))
+    with pytest.raises(SystemExit, match="twice"):
+        mcp_detect.main([traces, str(ids), corpus, str(tmp_path / "o")])
+    ids.write_text(json.dumps(failed))
+    with pytest.raises(SystemExit, match="--max-calls"):
+        mcp_detect.main([traces, str(ids), corpus, str(tmp_path / "o")])
+    cut = tmp_path / "cut.jsonl"
+    cut.write_text(pathlib.Path(corpus).read_text().rstrip("\n"))
+    with pytest.raises(SystemExit, match="cut short"):
+        run(traces, failed, str(cut), str(tmp_path / "o"), _client(_fake(_naming("A1"))), 8)
+
+
+def test_the_dry_run_command_needs_no_key(tmp_path, monkeypatch, capsys):
+    corpus, traces, failed = _setup(tmp_path)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    ids = tmp_path / "failed.json"
+    ids.write_text(json.dumps(failed))
+    mcp_detect.main([traces, str(ids), corpus, str(tmp_path / "o"), "--dry-run"])
+    assert json.loads(capsys.readouterr().out)["outcomes"]["labelled"] == 2

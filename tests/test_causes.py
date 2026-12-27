@@ -176,6 +176,17 @@ def test_t1_gives_no_pass_verdict_off_held_out():
     assert t1_score(_rows(), labels, "tuning")["pass"] is None
 
 
+def test_t1_counts_a_none_label_as_a_miss():
+    labels = [
+        {"id": "q_2", "cause": "none"},
+        {"id": "q_3", "cause": "model"},
+        {"id": "q_4", "cause": "none"},
+    ]
+    score = t1_score(_rows(), labels, "tuning")
+    assert (score["agreement"], score["failed"]) == (1, 3)
+    assert score["confusion"]["retrieval -> none"] == 1
+
+
 def test_t1_refuses_unlabelled_or_unknown_labels():
     with pytest.raises(SystemExit, match="unlabelled"):
         t1_score(_rows(), [{"id": "q_2", "cause": "retrieval"}], "held_out")
