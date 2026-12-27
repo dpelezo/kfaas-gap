@@ -52,8 +52,11 @@ def _load(directory: str) -> tuple[dict, list[dict], list[dict]]:
     if any(label["cause"] != detail["cause"] for label, detail in zip(labels, details, strict=True)):
         raise SystemExit(f"{directory}: a detail's cause isn't its label's")
     counted = Counter(r["outcome"] for r in details)
-    if any(counted[o] != n for o, n in (summary.get("outcomes") or {}).items()):
+    kinds = ("labelled", *WRONG, *UNFINISHED)
+    if summary.get("outcomes") != {o: counted[o] for o in kinds} or sum(counted.values()) != len(details):
         raise SystemExit(f"{directory}: the details' outcomes aren't the summary's")
+    if summary.get("unfinished") != sum(counted[o] for o in UNFINISHED):
+        raise SystemExit(f"{directory}: the summary's unfinished count isn't the details'")
     if len({r["id"] for r in labels}) != len(labels) or summary.get("failures") != len(labels):
         raise SystemExit(
             f"{directory}: the summary counts {summary.get('failures')} failures, the files {len(labels)}"

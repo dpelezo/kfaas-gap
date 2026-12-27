@@ -133,3 +133,14 @@ def test_unconfirmed_dollars_carry_across_merges(tmp_path):
     merged = merge_mcp.merge(ids, first, second, str(tmp_path / "merged"))
     assert merged["usage"]["unconfirmed_cost_usd"] == 0.2
     assert merged["per_failure_note"].startswith("each failure's last attempt")
+
+
+def test_outcome_and_unfinished_counts_must_match_the_details(tmp_path):
+    _, _, _, ids, first, summary = _first(tmp_path)
+    _edit_summary(first, unfinished=0)
+    with pytest.raises(SystemExit, match="unfinished count"):
+        merge_mcp.remaining(ids, first)
+    for outcomes in ({}, None, {**summary["outcomes"], "labelled": 2}):
+        _edit_summary(first, unfinished=summary["unfinished"], outcomes=outcomes)
+        with pytest.raises(SystemExit, match="outcomes aren't the summary's"):
+            merge_mcp.remaining(ids, first)
