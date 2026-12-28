@@ -426,6 +426,8 @@ def _diagnose(
                 per_failure.append({"calls": got.calls, **used})
     with open(labels_part, "rb") as fh:
         labels_sha256 = hashlib.sha256(fh.read()).hexdigest()  # binds the summary to these labels
+    with open(details_part, "rb") as fh:
+        details_sha256 = hashlib.sha256(fh.read()).hexdigest()  # and to these details
     for part in (labels_part, details_part):
         os.replace(part, part.removesuffix(".part"))
     unfinished = sum(outcomes[o] for o in UNFINISHED)
@@ -438,6 +440,7 @@ def _diagnose(
         "unfinished": unfinished,
         "by_cause": dict(causes),
         "labels_sha256": labels_sha256,
+        "details_sha256": details_sha256,
         "per_failure": _spread(per_failure),
         "settings": {
             "method": "kfaas_gaps.assistant.Session behind kfaas_gaps.mcp_server.make_server",

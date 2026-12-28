@@ -85,6 +85,20 @@ INPUTS = {
     "BUDGET": "12000000",
     "MAX_USD": "1.50",
     "REF": "refs/heads/feat",
+    "RESUME_RUN": "",
+}
+
+
+# the limits bench/plan.md fixes ("Limits, fixed from the dry run")
+PAID_TUNING = {"DRY_RUN": "false", "MAX_CALLS": "19", "BUDGET": "54000000", "MAX_USD": "1.40"}
+PAID_HELD_OUT = {
+    "DRY_RUN": "false",
+    "SPLIT": "held_out",
+    "CONFIRM": "held-out once",
+    "TUNING_RUN": "5",
+    "MAX_CALLS": "19",
+    "BUDGET": "114000000",
+    "MAX_USD": "3.00",
 }
 
 
@@ -92,11 +106,16 @@ INPUTS = {
     ("changes", "error"),
     [
         ({}, None),
-        ({"DRY_RUN": "false"}, "no paid run until bench/plan.md"),
-        (
-            {"DRY_RUN": "false", "SPLIT": "held_out", "CONFIRM": "held-out once", "TUNING_RUN": "5"},
-            "no paid run",
-        ),
+        ({**PAID_TUNING, "REF": "refs/heads/main"}, None),
+        ({**PAID_TUNING, "REF": "refs/heads/main", "RESUME_RUN": "7"}, None),
+        ({**PAID_HELD_OUT, "REF": "refs/heads/main"}, None),
+        ({**PAID_TUNING}, "runs from main"),
+        ({**PAID_TUNING, "REF": "refs/heads/main", "MAX_USD": "2.00"}, "these differ: max_usd"),
+        ({**PAID_TUNING, "REF": "refs/heads/main", "MAX_CALLS": "20"}, "these differ: max_calls"),
+        ({**PAID_HELD_OUT, "REF": "refs/heads/main", "BUDGET": "54000000"}, "these differ: token_budget"),
+        ({"DRY_RUN": "false"}, "these differ"),
+        ({"RESUME_RUN": "7"}, "resume_run_id"),
+        ({**PAID_TUNING, "REF": "refs/heads/main", "RESUME_RUN": "x"}, "resume_run_id"),
         ({"SPLIT": "held_out", "CONFIRM": "held-out once", "TUNING_RUN": "5"}, "a dry run is on tuning"),
         ({"CONFIRM": "held-out once"}, "confirm"),
         ({"TUNING_RUN": "5"}, "tuning_run_id"),
@@ -151,14 +170,23 @@ def test_held_out_is_refused_otherwise(tmp_path, summary, t1, error):
     assert error in result.stderr
 
 
-def test_runs_are_named_by_split_and_mode_and_held_out_runs_once():
+def test_runs_are_named_by_split_and_mode_and_paid_runs_join_one_chain():
     assert "run-name: detect-mcp ${{ inputs.split }} dry_run=${{ inputs.dry_run }}" in TEXT
-    gate = _script("Check the tuning run, and that held_out hasn't run")
-    assert '"detect-mcp held_out dry_run=false"' in gate
-    assert "it runs once" in gate
-    assert '"detect-mcp tuning dry_run=false"' in gate
+    failures = jobs()["failures"]
+    assert 'python3 -I tools/mcp_lineage.py admit "$SPLIT" "$RUN_ID" "$RESUME_RUN"' in failures
+    assert 'test "$RUN_ATTEMPT" = 1' in failures  # a re-run keeps its ID: it isn't allowed
+    assert 'python3 -I tools/mcp_lineage.py latest tuning "$RUN_ID"' in failures
+    assert failures.index("mcp_lineage.py admit") < failures.index("Write the failed questions")
+    assert '"detect-mcp tuning dry_run=false"' in _script("Check the tuning run (held_out only)")
     assert '--corpus-sha256 "$CORPUS_SHA256"' in jobs()["detect"]
     assert "--detector detector-mcp/labels.jsonl --mcp" in jobs()["score"]  # provenance always checked
+
+
+def test_a_complete_run_is_scored_even_after_an_allowed_stop_and_a_resumes_part_is_kept():
+    detect = jobs()["detect"]
+    assert 'json.load(open("detector-mcp/summary.json"))["complete"]' in detect
+    assert detect.index("bench.system.merge_mcp failed/failed_ids.json") < detect.index('["complete"]')
+    assert "name: detector-mcp-part" in detect
 
 
 def test_the_harness_and_scorer_seal_the_workflows_corpus():
@@ -174,3 +202,45 @@ def test_prompt_caching_is_on_for_paid_runs():
     found = re.search(r"EXTRA_BODY: '(.+)'", env_block)
     assert found
     assert json.loads(found.group(1))["cache_control"] == {"type": "ephemeral"}
+
+
+def test_a_resume_stays_within_the_conditions_caps_and_merges():
+    detect = jobs()["detect"]
+    assert 'export LLM_TOKEN_BUDGET="$LEFT_TOKENS" LLM_COST_CAP_USD="$LEFT_USD"' in detect
+    assert "bench.system.merge_mcp --remaining failed/failed_ids.json previous" in detect
+    assert "bench.system.merge_mcp failed/failed_ids.json previous detector-part detector-mcp" in detect
+
+
+def _left(tmp_path, usage, max_calls=19):
+    (tmp_path / "previous").mkdir()
+    summary = {"settings": {"max_calls": max_calls}, "usage": usage}
+    (tmp_path / "previous" / "summary.json").write_text(json.dumps(summary))
+    step = TEXT[TEXT.index("- name: List the unfinished failures") :]
+    script = textwrap.dedent(step.split("<<'EOF' >> \"$GITHUB_ENV\"\n", 1)[1].split("\n          EOF", 1)[0])
+    env = {"BUDGET": "54000000", "MAX_USD": "1.40", "MAX_CALLS": "19"}
+    return _run(script, env, cwd=tmp_path)
+
+
+def test_a_resume_gets_only_whats_left_of_the_caps(tmp_path):
+    usage = {
+        "prompt_tokens": 50_000_000,
+        "completion_tokens": 10_000,
+        "unconfirmed_tokens": 0,
+        "cost_usd": 1.0,
+        "unconfirmed_cost_usd": 0.0,
+    }
+    result = _left(tmp_path, usage)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["LEFT_TOKENS=3990000", "LEFT_USD=0.400000"]
+
+
+def test_a_resume_is_refused_when_the_caps_are_spent_or_the_limit_differs(tmp_path):
+    spent = {"prompt_tokens": 1, "completion_tokens": 0, "cost_usd": 1.40}
+    result = _left(tmp_path, spent)
+    assert result.returncode != 0
+    assert "caps are spent" in result.stderr
+    other = tmp_path / "other"
+    other.mkdir()
+    result = _left(other, {"prompt_tokens": 1, "completion_tokens": 0, "cost_usd": 0.1}, max_calls=12)
+    assert result.returncode != 0
+    assert "tool calls" in result.stderr
