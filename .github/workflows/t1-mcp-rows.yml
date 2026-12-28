@@ -137,7 +137,7 @@ jobs:
           EOF
       - name: Break it down per question
         run: |
-          python3 -m bench.scorer.t1_mcp_rows t1-mcp/causes.jsonl detector-mcp detector t1-mcp-rows.json
+          python3 -m bench.scorer.t1_mcp_rows t1-mcp/causes.jsonl detector-mcp detector agent-run/traces.jsonl t1-mcp-rows.json
           echo "=== BEGIN t1-mcp-rows.json"
           cat t1-mcp-rows.json
           echo

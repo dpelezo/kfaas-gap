@@ -52,9 +52,17 @@ def _dirs(tmp_path, details=DETAILS, t1=T1, **summary_changes):
     ):
         texts[name] = "".join(json.dumps(r) + "\n" for r in rows)
         (mcp / name).write_text(texts[name])
+    traces = tmp_path / "traces.jsonl"
+    traces.write_text('{"id": "t"}\n')
+    from bench.scorer.causes import SEALED_CORPUS_SHA256
+
     summary = {
         "complete": True,
         "dry_run": False,
+        "settings": {
+            "corpus_sha256": SEALED_CORPUS_SHA256,
+            "traces_sha256": hashlib.sha256(traces.read_bytes()).hexdigest(),
+        },
         "failures": len(details),
         "labels_sha256": hashlib.sha256(texts["labels.jsonl"].encode()).hexdigest(),
         "details_sha256": hashlib.sha256(texts["details.jsonl"].encode()).hexdigest(),
@@ -65,7 +73,9 @@ def _dirs(tmp_path, details=DETAILS, t1=T1, **summary_changes):
     (t1_dir / "summary.json").write_text(json.dumps({"complete": True, "labelled": len(t1)}))
     causes = tmp_path / "causes.jsonl"
     causes.write_text("".join(json.dumps(r) + "\n" for r in CAUSES))
-    return str(causes), str(mcp), str(t1_dir)
+    scored = sum(r["cause"] is not None for r in CAUSES)
+    (tmp_path / "causes.summary.json").write_text(json.dumps({"t1": {"failed": scored}}))
+    return str(causes), str(mcp), str(t1_dir), str(traces)
 
 
 def test_the_output_names_no_benchmark_question_and_no_type_beside_an_id(tmp_path):
@@ -91,10 +101,33 @@ def test_only_a_complete_mcp_run_whose_summary_names_its_files_is_broken_down(tm
 
 
 def test_an_incomplete_t1_run_is_refused(tmp_path):
-    causes, mcp, t1 = _dirs(tmp_path)
+    causes, mcp, t1, traces = _dirs(tmp_path)
     pathlib.Path(t1, "summary.json").write_text(json.dumps({"complete": True, "labelled": 2}))
     with pytest.raises(SystemExit, match="T1 detector run isn't complete"):
-        main([causes, mcp, t1, str(tmp_path / "rows.json")])
+        main([causes, mcp, t1, traces, str(tmp_path / "rows.json")])
+
+
+def test_the_true_causes_need_their_summary_and_every_scored_failure(tmp_path):
+    causes, mcp, t1, traces = _dirs(tmp_path)
+    rows = pathlib.Path(causes).read_text().splitlines()
+    pathlib.Path(causes).write_text("\n".join(rows[1:]) + "\n")  # one scored failure dropped
+    with pytest.raises(SystemExit, match="scores 2 failures, its summary 3"):
+        main([causes, mcp, t1, traces, str(tmp_path / "rows.json")])
+    pathlib.Path(tmp_path, "causes.summary.json").unlink()
+    with pytest.raises(SystemExit, match="causes.summary.json"):
+        main([causes, mcp, t1, traces, str(tmp_path / "rows.json")])
+
+
+def test_the_mcp_run_must_have_read_these_traces_on_the_sealed_corpus(tmp_path):
+    causes, mcp, t1, traces = _dirs(tmp_path)
+    pathlib.Path(traces).write_text('{"id": "other"}\n')
+    with pytest.raises(SystemExit, match="other traces"):
+        main([causes, mcp, t1, traces, str(tmp_path / "rows.json")])
+    summary = json.loads(pathlib.Path(mcp, "summary.json").read_text())
+    summary["settings"]["corpus_sha256"] = "1" * 64
+    pathlib.Path(mcp, "summary.json").write_text(json.dumps(summary))
+    with pytest.raises(SystemExit, match="sealed corpus"):
+        main([causes, mcp, t1, traces, str(tmp_path / "rows.json")])
 
 
 def test_a_question_listed_twice_is_refused():
