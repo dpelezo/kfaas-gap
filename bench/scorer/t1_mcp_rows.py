@@ -14,6 +14,12 @@ the assistant named and how many tool calls it made, and the T1 detector's cause
 question-by-question comparison (right in both, gained, lost, wrong in both), and agreement by
 question type with 95% intervals.
 
+Provenance: the MCP run is bound to the traces by its summary. The T1 detector's files and
+causes.jsonl record no traces of their own (the T1 runs predate that), so the command can't prove
+they come from the same agent and evaluate runs; .github/workflows/t1-mcp-rows.yml does, from both
+runs' logs of their source runs, and is how results are made. Run directly, the operator vouches
+for them (AGENTS.md: the benchmark tools are run by one trusted operator).
+
 The rows name questions by opaque ID only. Question types appear only as totals, never beside an
 ID, and no gold document is named, so the output can go in a public log.
 """
