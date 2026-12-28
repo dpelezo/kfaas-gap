@@ -1,0 +1,97 @@
+# T1 through the MCP server, per question, beside the T1 detector on the same failures: the true
+# cause, the MCP outcome and cause, and the T1 detector's cause, by opaque ID. Free: no model calls.
+#
+# Scorer side: it reads the true causes. The log names questions by opaque ID only; question types
+# appear only as totals, and no gold document is named.
+
+name: t1-mcp-rows
+
+on:
+  workflow_dispatch:
+    inputs:
+      mcp_run_id:
+        description: "A paid run of detect-mcp to break down"
+        required: true
+      t1_detect_run_id:
+        description: "The T1 detect run to compare with, on the same agent and evaluate runs"
+        required: true
+
+permissions:
+  contents: read
+  actions: read # to check the runs and download their artifacts
+
+jobs:
+  rows:
+    name: T1 through MCP per question (scorer side)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check the runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          MCP_RUN: ${{ inputs.mcp_run_id }}
+          T1_RUN: ${{ inputs.t1_detect_run_id }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, urllib.request
+          def run(run_id):
+              if not run_id.isdigit():
+                  raise SystemExit(f"run IDs are numbers, got {run_id!r}")
+              url = f"https://api.github.com/repos/{os.environ['REPO']}/actions/runs/{run_id}"
+              request = urllib.request.Request(url, headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}"})
+              with urllib.request.urlopen(request, timeout=60) as r:
+                  return json.load(r)
+          mcp, t1 = run(os.environ["MCP_RUN"]), run(os.environ["T1_RUN"])
+          if (mcp.get("path") or "").split("@")[0] != ".github/workflows/detect-mcp.yml" or mcp.get("conclusion") != "success":
+              raise SystemExit(f"run {mcp.get('id')} isn't a successful detect-mcp.yml run")
+          if not (mcp.get("display_title") or "").endswith("dry_run=false"):
+              raise SystemExit("a dry run isn't scored")
+          if (t1.get("path") or "").split("@")[0] != ".github/workflows/detect.yml" or t1.get("conclusion") != "success":
+              raise SystemExit(f"run {t1.get('id')} isn't a successful detect.yml run")
+          print("detect-mcp", mcp["id"], "and detect", t1["id"])
+          EOF
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: t1-mcp
+          path: t1-mcp
+          run-id: ${{ inputs.mcp_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: detector-mcp
+          path: detector-mcp
+          run-id: ${{ inputs.mcp_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: t1
+          path: t1
+          run-id: ${{ inputs.t1_detect_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: detector
+          path: detector
+          run-id: ${{ inputs.t1_detect_run_id }}
+          github-token: ${{ github.token }}
+      - name: Check both runs diagnosed the same failures, with the same true causes
+        run: |
+          python3 - <<'EOF'
+          import json
+          def scored(path):
+              return {(r["id"], r["cause"]) for r in map(json.loads, open(path)) if r["cause"] is not None}
+          if scored("t1-mcp/causes.jsonl") != scored("t1/causes.jsonl"):
+              raise SystemExit("the two runs' scored failures or true causes differ: not the same agent and evaluate runs")
+          print(len(scored("t1-mcp/causes.jsonl")), "scored failures in both")
+          EOF
+      - name: Break it down per question
+        run: |
+          python3 -m bench.scorer.t1_mcp_rows t1-mcp/causes.jsonl detector-mcp/details.jsonl detector/labels.jsonl t1-mcp-rows.json
+          echo "=== BEGIN t1-mcp-rows.json"
+          cat t1-mcp-rows.json
+          echo
+          echo "=== END"
