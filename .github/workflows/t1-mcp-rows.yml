@@ -15,6 +15,12 @@ on:
       t1_detect_run_id:
         description: "The T1 detect run to compare with, on the same agent and evaluate runs"
         required: true
+      agent_run_id:
+        description: "The agent run both diagnosed"
+        required: true
+      evaluate_run_id:
+        description: "The evaluate run both diagnosed"
+        required: true
 
 permissions:
   contents: read
@@ -51,6 +57,31 @@ jobs:
               raise SystemExit(f"run {t1.get('id')} isn't a successful detect.yml run")
           print("detect-mcp", mcp["id"], "and detect", t1["id"])
           EOF
+      - name: Check both runs diagnosed the given agent and evaluate runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          MCP_RUN: ${{ inputs.mcp_run_id }}
+          T1_RUN: ${{ inputs.t1_detect_run_id }}
+          AGENT_RUN: ${{ inputs.agent_run_id }}
+          EVALUATE_RUN: ${{ inputs.evaluate_run_id }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, re, urllib.request
+          api = f"https://api.github.com/repos/{os.environ['REPO']}/actions"
+          def get(path, raw=False):
+              request = urllib.request.Request(f"{api}/{path}", headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}"})
+              with urllib.request.urlopen(request, timeout=120) as r:
+                  return r.read().decode("utf-8", "replace") if raw else json.load(r)
+          for run in (os.environ["MCP_RUN"], os.environ["T1_RUN"]):
+              logs = "".join(get(f"jobs/{j['id']}/logs", raw=True) for j in get(f"runs/{run}/jobs")["jobs"])
+              # both workflows log each source run they checked: "agent.yml <id> on <sha>"
+              for name, want in (("agent.yml", os.environ["AGENT_RUN"]), ("evaluate.yml", os.environ["EVALUATE_RUN"])):
+                  found = set(re.findall(rf"Z {re.escape(name)} (\d+) on [0-9a-f]{{12}}", logs))
+                  if found != {want}:
+                      raise SystemExit(f"run {run} logged {name} runs {sorted(found)}, not {want}")
+          print("both diagnosed agent run", os.environ["AGENT_RUN"], "and evaluate run", os.environ["EVALUATE_RUN"])
+          EOF
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -66,6 +97,22 @@ jobs:
           path: detector-mcp
           run-id: ${{ inputs.mcp_run_id }}
           github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-run
+          path: agent-run
+          run-id: ${{ inputs.agent_run_id }}
+          github-token: ${{ github.token }}
+      - name: Check the MCP run read this agent run's traces
+        run: |
+          python3 - <<'EOF'
+          import hashlib, json
+          summary = json.load(open("detector-mcp/summary.json"))
+          traces = hashlib.sha256(open("agent-run/traces.jsonl", "rb").read()).hexdigest()
+          if summary["settings"].get("traces_sha256") != traces:
+              raise SystemExit("the MCP run read other traces than this agent run's")
+          print("the MCP run read agent run traces", traces[:12])
+          EOF
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: t1
@@ -90,7 +137,7 @@ jobs:
           EOF
       - name: Break it down per question
         run: |
-          python3 -m bench.scorer.t1_mcp_rows t1-mcp/causes.jsonl detector-mcp/details.jsonl detector/labels.jsonl t1-mcp-rows.json
+          python3 -m bench.scorer.t1_mcp_rows t1-mcp/causes.jsonl detector-mcp detector t1-mcp-rows.json
           echo "=== BEGIN t1-mcp-rows.json"
           cat t1-mcp-rows.json
           echo
