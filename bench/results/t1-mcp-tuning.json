@@ -1,0 +1,201 @@
+{
+ "result": "MISS at the tuning gate (bench/plan.md: held-out runs only if tuning reaches 47 of 67); held-out not run",
+ "detect_mcp_run": "52388426830",
+ "commit": "8a80ff8",
+ "inputs": {
+  "agent_run": "49186609528",
+  "evaluate_run": "49189602789"
+ },
+ "breakdown_run": "52405808136",
+ "compared_with": {
+  "detect_run": "49432028295",
+  "agree": 52,
+  "text": "52/67 (78%; 95% CI 66% to 86%)"
+ },
+ "score": {
+  "agreement": 20,
+  "text": "20/67 (30%; 95% CI 20% to 42%)",
+  "ci95": [
+   0.2023,
+   0.4166
+  ]
+ },
+ "failed": 67,
+ "compare": {
+  "right in both": 17,
+  "gained": 3,
+  "lost": 35,
+  "wrong in both": 12
+ },
+ "gained": [
+  "q_969156c5e710",
+  "q_a384f52cd1bf",
+  "q_bb3b363a776b"
+ ],
+ "lost": [
+  "q_00e634cb2833",
+  "q_1117856b9520",
+  "q_12eff55ac800",
+  "q_3c458e6909e3",
+  "q_3f8ffa2dca86",
+  "q_410e03c29d1b",
+  "q_54be29b21c49",
+  "q_5bb75ebb4b50",
+  "q_5ddc011660ae",
+  "q_601157cbfe8b",
+  "q_62d8ee14e9da",
+  "q_6974b45e5a67",
+  "q_7d700fc1e5aa",
+  "q_7e40293ce98f",
+  "q_7e4fe321ea9f",
+  "q_7f40b6e725d8",
+  "q_7f6325f73cf1",
+  "q_80ede746cdbf",
+  "q_9ff6b4b1395b",
+  "q_a0089f662cc7",
+  "q_a229bfd9ece0",
+  "q_a9b397120cdd",
+  "q_af4a00b1dff7",
+  "q_b6a09cd23b3a",
+  "q_c1463562ba8f",
+  "q_cc26edf2a543",
+  "q_cdbc5026d972",
+  "q_d425c7699856",
+  "q_d6b1ecafa060",
+  "q_dc6967b70f14",
+  "q_ddf1151c118b",
+  "q_e2f2ff56406b",
+  "q_e484e441a36c",
+  "q_ed8034dedc46",
+  "q_f3671dbfaa0f"
+ ],
+ "lost_by": {
+  "retrieval -> model": 19,
+  "retrieval -> missing_knowledge": 12,
+  "retrieval -> none": 4
+ },
+ "wrong_in_both": {
+  "retrieval -> MCP missing_knowledge, T1 missing_knowledge": 5,
+  "retrieval -> MCP model, T1 model": 5,
+  "model -> MCP missing_knowledge, T1 missing_knowledge": 1,
+  "retrieval -> MCP missing_knowledge, T1 model": 1
+ },
+ "true_to_mcp": {
+  "retrieval -> model (labelled)": 24,
+  "retrieval -> missing_knowledge (labelled)": 18,
+  "retrieval -> retrieval (labelled)": 14,
+  "model -> model (labelled)": 6,
+  "retrieval -> none (refused_report)": 4,
+  "model -> missing_knowledge (labelled)": 1
+ },
+ "by_type": {
+  "basic": "10/23 (43%; 95% CI 26% to 63%)",
+  "completeness": "1/3 (33%; 95% CI 6% to 79%)",
+  "constrained": "1/3 (33%; 95% CI 6% to 79%)",
+  "miscellaneous": "1/2 (50%; 95% CI 9% to 91%)",
+  "project_related": "2/10 (20%; 95% CI 6% to 51%)",
+  "semantic": "5/26 (19%; 95% CI 9% to 38%)"
+ },
+ "retrieval_called_model": {
+  "count": 24,
+  "all_named_only_retrieved_passages": true,
+  "passages_named": {
+   "5": 2,
+   "7": 3,
+   "2": 5,
+   "1": 10,
+   "4": 2,
+   "6": 1,
+   "10": 1
+  }
+ },
+ "missing_knowledge_named_nothing": 19,
+ "detector_summary": {
+  "complete": true,
+  "stopped_reason": null,
+  "failures": 68,
+  "outcomes": {
+   "labelled": 64,
+   "limit": 0,
+   "no_report": 0,
+   "refused_report": 4,
+   "left_out": 0,
+   "provider_error": 0,
+   "budget_stop": 0
+  },
+  "unfinished": 0,
+  "by_cause": {
+   "model": 30,
+   "missing_knowledge": 20,
+   "retrieval": 14,
+   "none": 4
+  },
+  "per_failure": {
+   "failures": 68,
+   "calls": {
+    "most": 8,
+    "mean": 4.1
+   },
+   "prompt_tokens": {
+    "most": 393725,
+    "mean": 138098.1
+   },
+   "cache_equivalent_tokens": {
+    "most": 134554,
+    "mean": 75307.8
+   },
+   "completion_tokens": {
+    "most": 2151,
+    "mean": 924.1
+   }
+  },
+  "seconds": 895.6,
+  "max_memory_mb": 5128,
+  "token_note": "as the replies report them"
+ },
+ "settings": {
+  "method": "kfaas_gaps.assistant.Session behind kfaas_gaps.mcp_server.make_server",
+  "model": "anthropic/claude-haiku-5.5",
+  "temperature": 0.0,
+  "max_tokens": 2000,
+  "extra_body": {
+   "reasoning": {
+    "enabled": false
+   },
+   "provider": {
+    "sort": "price"
+   },
+   "parallel_tool_calls": false,
+   "cache_control": {
+    "type": "ephemeral"
+   }
+  },
+  "max_calls": 19,
+  "prompt_caching": "automatic",
+  "opening_sha256": "02dfd2f7ef2ac75fccb0fd7f8bdf120074e3bc6ad3b90548b5d240ac9f85fed1",
+  "instructions_sha256": "2e029703f17443e81e1347d418424d3bb9563692fdb511d37a3a4266b6b22660",
+  "tools_sha256": "c65a18085952d146940fb4d4b768b9847d5f50ba8361c38d59b94b54b4f10a3c",
+  "pages": 511961,
+  "corpus_sha256": "b6479f8b8068794552c225638c2fbd30acf5bb30eefa1bdc36f132bc4b6f09dd",
+  "traces_sha256": "f5e9be2a764e4a76101cec4f19813f048e3d5b03f0fe84297a93ef2be5749fd6"
+ },
+ "usage": {
+  "model": "anthropic/claude-haiku-5.5",
+  "calls": 280,
+  "prompt_tokens": 9390670,
+  "completion_tokens": 62837,
+  "budget": 54000000,
+  "cost_usd": 0.544539,
+  "cost_cap_usd": 1.4,
+  "unconfirmed_tokens": 0,
+  "unconfirmed_cost_usd": 0.0,
+  "budget_unenforceable": null,
+  "providers": {
+   "Anthropic": 79,
+   "Google": 53,
+   "Claude Platform on AWS": 70,
+   "Amazon Bedrock": 44,
+   "Azure": 34
+  }
+ }
+}
