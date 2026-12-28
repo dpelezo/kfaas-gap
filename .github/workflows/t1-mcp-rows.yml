@@ -70,7 +70,8 @@ jobs:
           for run in "$MCP_RUN" "$T1_RUN"; do
             : > "logs-$run.txt"
             for job in $(gh api "repos/$REPO/actions/runs/$run/jobs" --jq '.jobs[].id'); do
-              gh api "repos/$REPO/actions/jobs/$job/logs" >> "logs-$run.txt"
+              # job logs hold terminal colour codes, which a newer gh refuses to print without this
+              gh api --allow-escape-sequences "repos/$REPO/actions/jobs/$job/logs" >> "logs-$run.txt"
             done
           done
           python3 - <<'EOF'
