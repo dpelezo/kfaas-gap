@@ -76,6 +76,27 @@ Chosen on tuning (`bench/results/t1-tuning.md`) and frozen here; held-out runs o
 - **The dry run also shows** the index build time and memory over the full corpus (511,962 documents) on one runner.
 - **Reported beside it, not pass/fail:** per-cause and per-question-type agreement with 95% Wilson intervals, the confusion table, tool calls and tokens per failure, and the question-by-question comparison with the T1 detector (gained, lost, both right, both wrong).
 
+#### T1 through the MCP server, search before "the agent had it": a second condition, fixed before any run
+
+*Question: does requiring the extra search before the session may say "the agent had it", with the assistant asked to cover every part of the question, name the true cause more often?* The first condition missed at the tuning gate, 20/67 ([results](results/t1-mcp-tuning.md)). Its largest miss: 24 retrieval failures called model, in each of which the assistant named only passages from pages the agent retrieved, usually after about 3 tool calls and before any extra search. True cause retrieval means at least one gold document wasn't retrieved. The T1 detector, which always searched deeper and checked completeness, called 19 of those 24 right. This condition was designed after that tuning result, so tuning isn't fresh for it; held-out is.
+
+- **The change, in the session (`src/kfaas_gaps/assistant.py`), one PR:**
+  - Naming only passages from what the agent retrieved (a finding the rule calls "the agent had it") is refused until that failure's extra search has run (`looked_again`, as naming nothing already requires).
+  - The diagnose reply asks the assistant to name the passages that together answer every part of the question, including any found by the extra search.
+  - The rule that turns named passages into a cause is unchanged.
+- **Recorded, not scored:**
+  - The harness writes each named passage's corpus document IDs into `details.jsonl` (system side: IDs of pages it was shown, not the answer key).
+  - `bench/scorer/t1_mcp_rows.py` counts, per true cause and outcome, how many findings named at least one gold document. It prints counts only, never gold IDs.
+  - This separates the "named nothing" misses into search and judgment.
+- **Everything else as in the first condition:**
+  - frozen inputs, the Haiku 5.5 assistant, settings, labels and the unfinished and resume rules;
+  - the pass mark on held-out (at least 70%, lower bound at least 60%), and the tuning gate of 47 of 67;
+  - the "better than T1" McNemar rule, and one chain of paid runs per split.
+  - The session code is frozen at the merge commit of the change PR, not v0.1.0, and `frozen_files.py --against` checks it.
+- **Also reported, against the first condition on tuning:** gained and lost question by question, and the retrieval → model count (24 in the first).
+- **Budgets:** the extra search is now required more often, so tool calls rise. A free dry run measures the longest legal path again, and a plan PR sets the limit and caps from it plus a third before any paid run. The first condition's caps, 54,000,000 tokens and $1.40 on tuning and 114,000,000 and $3.00 on held-out, are the ceilings; above them needs the owner's approval.
+- **Order:** the change PR, then the dry run, the limits PR, paid tuning once, and held-out once if tuning reaches 47 of 67.
+
 ### T2. Most "gaps" are really retrieval
 
 *Claim: AskALCF found 76% of missing facts were already in the corpus.*
@@ -140,6 +161,7 @@ Chosen on tuning (`bench/results/t1-tuning.md`) and frozen here; held-out runs o
 | T7 | every step's timing | Collecting (corpus, keyword index, duplicates, vectors so far) |
 | T1, T2 | baseline agent run, evaluator, detector | Done on held-out. T1: FAIL, 81/140 (58%; 95% CI 50% to 66%); on tuning 52/67 (78%; 95% CI 66% to 86%). T2: held, 113/140 failures were retrieval (81%; 95% CI 73% to 86%); on tuning 60/67 (90%; 95% CI 80% to 95%). See `bench/results/t1-held-out.md` |
 | T1 through MCP | T1's agent and evaluate runs, the MCP session harness | MISS on tuning, 20/67 (30%; 95% CI 20% to 42%) against a gate of 47; held-out not run ([results](results/t1-mcp-tuning.md)) |
+| T1 through MCP, search first | the same, with the session change | Not run |
 | T3 | vectors (CI), detector | Not run |
 | T4 | baseline agent run, verifier | Not run |
 | T5 | baseline agent run, detector | Not run |
