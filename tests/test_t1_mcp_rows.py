@@ -170,3 +170,10 @@ def test_the_workflow_is_free_on_demand_and_pinned():
     assert "bench.scorer.t1_mcp_rows t1-mcp/causes.jsonl detector-mcp detector" in text
     assert "agent_run_id" in text
     assert "traces_sha256" in text
+
+
+def test_logs_are_fetched_with_gh_which_doesnt_send_the_token_to_storage():
+    text = (ROOT / ".github" / "workflows" / "t1-mcp-rows.yml").read_text()
+    step = text[text.index("- name: Check both runs diagnosed") : text.index("- uses: actions/checkout")]
+    assert 'gh api "repos/$REPO/actions/jobs/$job/logs"' in step
+    assert "urllib.request" not in step
