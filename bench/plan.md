@@ -85,13 +85,14 @@ Chosen on tuning (`bench/results/t1-tuning.md`) and frozen here; held-out runs o
   - The diagnose reply asks the assistant to name the passages that together answer every part of the question, including any found by the extra search.
   - The rule that turns named passages into a cause is unchanged.
 - **Recorded, not scored:**
-  - The harness writes each named passage's corpus document IDs into `details.jsonl` (system side: IDs of pages it was shown, not the answer key).
-  - `bench/scorer/t1_mcp_rows.py` counts, per true cause and outcome, how many findings named at least one gold document. It prints counts only, never gold IDs.
-  - This separates the "named nothing" misses into search and judgment.
+  - The harness writes into `details.jsonl` the corpus document IDs of every page the assistant was shown for a failure (the agent's retrieved pages and the extra search's), and of each named passage. These are system-side IDs of pages it saw, not the answer key.
+  - `bench/scorer/t1_mcp_rows.py` counts, per true cause and outcome, how many failures had a gold document shown and how many had one named. It prints counts only, never gold IDs.
+  - A miss with a gold document shown but none named is the assistant's judgment; one with none shown is search.
 - **Everything else as in the first condition:**
   - frozen inputs, the Haiku 5.5 assistant, settings, labels and the unfinished and resume rules;
   - the pass mark on held-out (at least 70%, lower bound at least 60%), and the tuning gate of 47 of 67;
-  - the "better than T1" McNemar rule, and one chain of paid runs per split.
+  - the "better than T1" McNemar rule;
+  - one chain of paid runs per split **and condition**. The change PR adds a `condition` input to `detect-mcp.yml`, one of `mcp-v0.1.0` (the first) and `mcp-search-first` (this one). The run title carries it, and `tools/mcp_lineage.py` keeps a chain per split and condition. The first condition's completed tuning run doesn't block this one's first paid run, and neither condition can resume the other's.
   - The session code is frozen at the merge commit of the change PR, not v0.1.0, and `frozen_files.py --against` checks it.
 - **Also reported, against the first condition on tuning:** gained and lost question by question, and the retrieval → model count (24 in the first).
 - **Budgets:** the extra search is now required more often, so tool calls rise. A free dry run measures the longest legal path again, and a plan PR sets the limit and caps from it plus a third before any paid run. The first condition's caps, 54,000,000 tokens and $1.40 on tuning and 114,000,000 and $3.00 on held-out, are the ceilings; above them needs the owner's approval.
