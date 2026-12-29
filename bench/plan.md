@@ -97,6 +97,14 @@ Chosen on tuning (`bench/results/t1-tuning.md`) and frozen here; held-out runs o
 - **Also reported, against the first condition on tuning:** gained and lost question by question, and the retrieval → model count (24 in the first).
 - **Budgets:** the extra search is now required more often, so tool calls rise. A free dry run measures the longest legal path again, and a plan PR sets the limit and caps from it plus a third before any paid run. The first condition's caps, 54,000,000 tokens and $1.40 on tuning and 114,000,000 and $3.00 on held-out, are the ceilings; above them needs the owner's approval.
 - **Order:** the change PR, then the dry run, the limits PR, paid tuning once, and held-out once if tuning reaches 47 of 67.
+- **Frozen and limited, from the dry run, before any paid run:**
+  - The session code is frozen at 2dc9858, the merge of the change PR (#113).
+  - Dry run [52473169558](https://github.com/dpelezo/kfaas-gap/actions/runs/52473169558) finished all 68 tuning failures on the longest legal path, none left out.
+  - It averaged 11.4 tool calls a failure, 14 at most. Prompt tokens were 39,938,115 in all (estimated at 4 characters a token), 587,325 a failure on average and 936,514 at most. With automatic caching, 152,085 input-equivalent tokens a failure on average, 215,772 at most. Memory peaked at 5,181 MB.
+  - Each limit is the measurement plus a third, the same as the first condition's, within its ceilings:
+    - tool calls a conversation: 19 (14 x 4/3, rounded up);
+    - tuning: 54,000,000 tokens (39,938,115 x 4/3 = 53,250,820) and $1.40 (68 failures at $0.10 a million input-equivalent tokens plus completion at $0.50 a million is $1.04; x 4/3 is $1.39);
+    - held-out: 114,000,000 tokens (145 x 587,325 x 4/3 = 113,549,538) and $3.00 (145 failures at tuning's means: $2.22; x 4/3 is $2.96).
 
 ### T2. Most "gaps" are really retrieval
 
@@ -162,7 +170,7 @@ Chosen on tuning (`bench/results/t1-tuning.md`) and frozen here; held-out runs o
 | T7 | every step's timing | Collecting (corpus, keyword index, duplicates, vectors so far) |
 | T1, T2 | baseline agent run, evaluator, detector | Done on held-out. T1: FAIL, 81/140 (58%; 95% CI 50% to 66%); on tuning 52/67 (78%; 95% CI 66% to 86%). T2: held, 113/140 failures were retrieval (81%; 95% CI 73% to 86%); on tuning 60/67 (90%; 95% CI 80% to 95%). See `bench/results/t1-held-out.md` |
 | T1 through MCP | T1's agent and evaluate runs, the MCP session harness | MISS on tuning, 20/67 (30%; 95% CI 20% to 42%) against a gate of 47; held-out not run ([results](results/t1-mcp-tuning.md)) |
-| T1 through MCP, search first | the same, with the session change | Not run |
+| T1 through MCP, search first | the same, with the session change | Dry run done, frozen at 2dc9858, limits fixed; paid runs not run |
 | T3 | vectors (CI), detector | Not run |
 | T4 | baseline agent run, verifier | Not run |
 | T5 | baseline agent run, detector | Not run |

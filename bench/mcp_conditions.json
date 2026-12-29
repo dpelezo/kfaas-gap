@@ -3,12 +3,31 @@
  "mcp-v0.1.0": {
   "frozen": "v0.1.0",
   "paid": {
-   "tuning": {"max_calls": "19", "token_budget": "54000000", "max_usd": "1.40"},
-   "held_out": {"max_calls": "19", "token_budget": "114000000", "max_usd": "3.00"}
+   "tuning": {
+    "max_calls": "19",
+    "token_budget": "54000000",
+    "max_usd": "1.40"
+   },
+   "held_out": {
+    "max_calls": "19",
+    "token_budget": "114000000",
+    "max_usd": "3.00"
+   }
   }
  },
  "mcp-search-first": {
-  "frozen": null,
-  "paid": {"tuning": null, "held_out": null}
+  "frozen": "2dc9858c6e9e0e2fba680fad1d6a6e887f73e142",
+  "paid": {
+   "tuning": {
+    "max_calls": "19",
+    "token_budget": "54000000",
+    "max_usd": "1.40"
+   },
+   "held_out": {
+    "max_calls": "19",
+    "token_budget": "114000000",
+    "max_usd": "3.00"
+   }
+  }
  }
 }
