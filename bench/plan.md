@@ -104,7 +104,7 @@ Chosen on tuning (`bench/results/t1-tuning.md`) and frozen here; held-out runs o
   - Each limit is the measurement plus a third, the same as the first condition's, within its ceilings:
     - tool calls a conversation: 19 (14 x 4/3, rounded up);
     - tuning: 54,000,000 tokens (39,938,115 x 4/3 = 53,250,820) and $1.40 (68 failures at $0.10 a million input-equivalent tokens plus completion at $0.50 a million is $1.04; x 4/3 is $1.39);
-    - held-out: 114,000,000 tokens (145 x 587,325 x 4/3 = 113,549,538) and $3.00 (145 failures at tuning's means: $2.22; x 4/3 is $2.96).
+    - held-out: 114,000,000 tokens (145 x 587,325.2 x 4/3 = 113,549,539, from the unrounded mean of 39,938,115 / 68) and $3.00 (145 failures at tuning's means: $2.22; x 4/3 is $2.96).
 
 ### T2. Most "gaps" are really retrieval
 
