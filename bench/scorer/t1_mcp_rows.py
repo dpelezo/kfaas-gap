@@ -31,6 +31,7 @@ import hashlib
 import json
 import os
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 
 from bench.scorer.causes import SEALED_CORPUS_SHA256
 from bench.scorer.stats import fmt, wilson
@@ -103,13 +104,27 @@ def load_t1(directory: str) -> list[dict]:
     return labels
 
 
-def gold_of(questions_path: str) -> dict[str, set[str]]:
-    """Each benchmark question's gold documents, from the answer key's questions.jsonl."""
-    return {q["question_id"]: set(q.get("expected_doc_ids") or []) for q in _jsonl(questions_path)}
+def gold_of(questions_path: str) -> dict[str, set[str] | None]:
+    """Each benchmark question's gold documents, from the answer key's questions.jsonl: None where
+    the record has no expected_doc_ids (refused if such a question is scored). Refuses a question
+    listed twice and a malformed list."""
+    gold: dict[str, set[str] | None] = {}
+    for q in _jsonl(questions_path):
+        qid = q["question_id"]
+        if qid in gold:
+            raise SystemExit(f"questions.jsonl lists {qid} more than once")
+        docs = q.get("expected_doc_ids")
+        if docs is not None and not (isinstance(docs, list) and all(isinstance(d, str) for d in docs)):
+            raise SystemExit(f"{qid}'s expected_doc_ids isn't a list of document IDs")
+        gold[qid] = None if docs is None else set(docs)
+    return gold
 
 
 def breakdown(
-    causes: list[dict], details: list[dict], t1_labels: list[dict], gold: dict[str, set[str]] | None = None
+    causes: list[dict],
+    details: list[dict],
+    t1_labels: list[dict],
+    gold: Mapping[str, set[str] | None] | None = None,
 ) -> dict:
     for rows, what in (
         (causes, "the true causes"),
@@ -154,7 +169,9 @@ def breakdown(
         )
         if gold is not None and "shown_docs" in conversation:
             # whether a gold document was in front of the assistant, and whether it named one: never which
-            wanted = gold[r["question_id"]]
+            wanted = gold.get(r["question_id"])
+            if wanted is None:
+                raise SystemExit("a scored question has no expected_doc_ids in questions.jsonl")
             shown = bool(wanted & set(conversation["shown_docs"]))
             named_gold = bool(wanted & set(conversation["named_docs"]))
             rows[-1].update({"gold_shown": shown, "gold_named": named_gold})

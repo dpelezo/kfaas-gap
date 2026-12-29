@@ -204,3 +204,33 @@ def test_without_shown_documents_the_gold_counts_are_left_out():
     out = breakdown(CAUSES, DETAILS, T1, {"secret-1": {"g1"}, "secret-2": set(), "secret-3": set()})
     assert out["gold_shown_named"] == {}
     assert "gold_shown" not in out["rows"][0]
+
+
+def test_the_questions_file_is_checked_before_gold_is_counted(tmp_path):
+    from bench.scorer.t1_mcp_rows import gold_of
+
+    path = tmp_path / "questions.jsonl"
+    path.write_text(
+        json.dumps({"question_id": "a", "expected_doc_ids": ["g"]})
+        + "\n"
+        + json.dumps({"question_id": "a", "expected_doc_ids": []})
+        + "\n"
+    )
+    with pytest.raises(SystemExit, match="lists a more than once"):
+        gold_of(str(path))
+    path.write_text(json.dumps({"question_id": "a", "expected_doc_ids": "g"}) + "\n")
+    with pytest.raises(SystemExit, match="isn't a list"):
+        gold_of(str(path))
+    path.write_text(
+        json.dumps({"question_id": "a", "expected_doc_ids": []})
+        + "\n"
+        + json.dumps({"question_id": "b"})
+        + "\n"
+    )
+    assert gold_of(str(path)) == {"a": set(), "b": None}  # an empty list is valid; a missing one is None
+
+
+def test_a_scored_question_without_gold_documents_is_refused():
+    details = [{**d, "shown_docs": [], "named_docs": []} for d in DETAILS]
+    with pytest.raises(SystemExit, match="no expected_doc_ids"):
+        breakdown(CAUSES, details, T1, {"secret-1": None, "secret-2": set(), "secret-3": set()})
