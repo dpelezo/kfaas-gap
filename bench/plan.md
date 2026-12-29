@@ -170,7 +170,7 @@ Chosen on tuning (`bench/results/t1-tuning.md`) and frozen here; held-out runs o
 | T7 | every step's timing | Collecting (corpus, keyword index, duplicates, vectors so far) |
 | T1, T2 | baseline agent run, evaluator, detector | Done on held-out. T1: FAIL, 81/140 (58%; 95% CI 50% to 66%); on tuning 52/67 (78%; 95% CI 66% to 86%). T2: held, 113/140 failures were retrieval (81%; 95% CI 73% to 86%); on tuning 60/67 (90%; 95% CI 80% to 95%). See `bench/results/t1-held-out.md` |
 | T1 through MCP | T1's agent and evaluate runs, the MCP session harness | MISS on tuning, 20/67 (30%; 95% CI 20% to 42%) against a gate of 47; held-out not run ([results](results/t1-mcp-tuning.md)) |
-| T1 through MCP, search first | the same, with the session change | Dry run done, frozen at 2dc9858, limits fixed; paid runs not run |
+| T1 through MCP, search first | the same, with the session change | MISS on tuning, 26/67 (39%; 95% CI 28% to 51%) against a gate of 47; held-out not run ([results](results/t1-mcp-search-first-tuning.md)) |
 | T3 | vectors (CI), detector | Not run |
 | T4 | baseline agent run, verifier | Not run |
 | T5 | baseline agent run, detector | Not run |
