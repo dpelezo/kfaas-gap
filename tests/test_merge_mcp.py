@@ -34,7 +34,7 @@ def _first(tmp_path):
     ids = tmp_path / "failed.json"
     ids.write_text(json.dumps(failed))
     first = str(tmp_path / "first")
-    summary = run(traces, failed, corpus, first, _stopping(2), 8)  # q1's two steps, then the stop
+    summary = run(traces, failed, corpus, first, _stopping(3), 8)  # q1's three steps, then the stop
     return corpus, traces, failed, str(ids), first, summary
 
 
@@ -56,7 +56,7 @@ def test_an_incomplete_run_resumes_only_its_unfinished_failures(tmp_path):
     with open(os.path.join(out, "labels.jsonl"), "rb") as fh:
         assert merged["labels_sha256"] == hashlib.sha256(fh.read()).hexdigest()
     first_usage = json.load(open(os.path.join(first, "summary.json")))["usage"]  # noqa: SIM115
-    assert merged["usage"]["calls"] == first_usage["calls"] + 2
+    assert merged["usage"]["calls"] == first_usage["calls"] + 3
     assert len(merged["usage"]["parts"]) == 2
     assert merged["merged"] == {"resumed": 1, "runs": [first, second]}
     assert merged["settings"] == summary["settings"]

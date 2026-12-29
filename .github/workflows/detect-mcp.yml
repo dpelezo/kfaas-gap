@@ -1,6 +1,7 @@
 name: detect-mcp
-# the title says the split and the mode, so a later run can find the split's chain of paid runs (tools/mcp_lineage.py)
-run-name: detect-mcp ${{ inputs.split }} dry_run=${{ inputs.dry_run }}
+# the title says the condition, the split and the mode, so a later run can find its chain of paid
+# runs (tools/mcp_lineage.py)
+run-name: detect-mcp ${{ inputs.condition }} ${{ inputs.split }} dry_run=${{ inputs.dry_run }}
 
 # T1 through the MCP server (bench/plan.md): the method `kfaas-gap mcp` ships, on the failures T1
 # diagnosed. On demand only. A dry run (the default) calls no model and needs no key: a scripted
@@ -18,6 +19,11 @@ run-name: detect-mcp ${{ inputs.split }} dry_run=${{ inputs.dry_run }}
 on:
   workflow_dispatch:
     inputs:
+      condition:
+        description: "The condition (bench/plan.md; frozen code and limits in bench/mcp_conditions.json)"
+        type: choice
+        options: ["mcp-search-first", "mcp-v0.1.0"]
+        default: "mcp-search-first"
       split:
         description: "Split: tuning, or held_out (once, after a tuning run reached 47 of 67)"
         type: choice
@@ -60,6 +66,7 @@ env:
   BENCHMARK_COMMIT: d36685e273713975ee20299bbf1ab64165575b3c
   QUESTIONS_SHA256: f9524b9157cd43aae36b99333a124738804306ea6d07f332d49faa6d3d147905
   CORPUS_SHA256: b6479f8b8068794552c225638c2fbd30acf5bb30eefa1bdc36f132bc4b6f09dd
+  CONDITION: ${{ inputs.condition }}
   SPLIT: ${{ inputs.split }}
   DRY_RUN: ${{ inputs.dry_run }}
   # the inputs T1 diagnosed, frozen by bench/plan.md
@@ -85,16 +92,20 @@ jobs:
       RESUME_RUN: ${{ inputs.resume_run_id }}
       REF: ${{ github.ref }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Check inputs
         run: |
           python3 - <<'EOF'
-          import os
+          import json, os
           split, dry, confirm = os.environ["SPLIT"], os.environ["DRY_RUN"] == "true", os.environ["CONFIRM"]
-          # the limit and caps bench/plan.md fixes from the dry run ("Limits, fixed from the dry run")
-          PAID = {
-              "tuning": {"max_calls": "19", "token_budget": "54000000", "max_usd": "1.40"},
-              "held_out": {"max_calls": "19", "token_budget": "114000000", "max_usd": "3.00"},
-          }
+          # each condition's limits, fixed in bench/plan.md from its dry run
+          conditions = json.load(open("bench/mcp_conditions.json"))
+          condition = conditions[os.environ["CONDITION"]]
+          PAID = condition["paid"]
+          if not dry and condition["frozen"] is None:
+              raise SystemExit("no paid run until bench/mcp_conditions.json freezes this condition's session code")
           if dry and split != "tuning":
               raise SystemExit("a dry run is on tuning")
           if not dry:
@@ -121,13 +132,18 @@ jobs:
           if not (calls.isdigit() and 1 <= int(calls) <= 100):
               raise SystemExit(f"max_calls must be a whole number from 1 to 100, got {calls!r}")
           EOF
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check the session code is as tagged in v0.1.0
+      - name: Check the session code is as the condition freezes it
         run: |
-          git fetch -q --depth 1 origin tag v0.1.0
-          python3 -I tools/frozen_files.py --against v0.1.0
+          frozen="$(python3 -c 'import json, os; print(json.load(open("bench/mcp_conditions.json"))[os.environ["CONDITION"]]["frozen"] or "")')"
+          if [ -z "$frozen" ]; then
+            echo "not frozen yet: a dry run only (a paid run was refused above)"
+          elif [ "${frozen#v}" != "$frozen" ]; then
+            git fetch -q --depth 1 origin tag "$frozen"
+            python3 -I tools/frozen_files.py --against "$frozen"
+          else
+            git fetch -q --depth 1 origin "$frozen"
+            python3 -I tools/frozen_files.py --against FETCH_HEAD
+          fi
       - name: Check this paid run continues the split's one chain (paid only)
         if: inputs.dry_run == 'false'
         env:
@@ -139,7 +155,7 @@ jobs:
         run: |
           # a re-run keeps its run ID, so it would spend again unseen: a paid run runs once, as dispatched
           test "$RUN_ATTEMPT" = 1 || { echo "a paid run isn't re-run: dispatch a resume of it instead"; exit 1; }
-          python3 -I tools/mcp_lineage.py admit "$SPLIT" "$RUN_ID" "$RESUME_RUN"
+          python3 -I tools/mcp_lineage.py admit "$CONDITION" "$SPLIT" "$RUN_ID" "$RESUME_RUN"
       - name: Check the tuning run is the end of tuning's chain (held_out only)
         if: inputs.split == 'held_out'
         env:
@@ -147,7 +163,7 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          latest="$(python3 -I tools/mcp_lineage.py latest tuning "$RUN_ID")"
+          latest="$(python3 -I tools/mcp_lineage.py latest "$CONDITION" tuning "$RUN_ID")"
           test "$latest" = "$TUNING_RUN" || { echo "tuning's chain ends at run $latest, not $TUNING_RUN"; exit 1; }
       - name: Check the source runs are successful runs of the right workflows
         env:
@@ -182,8 +198,11 @@ jobs:
           run = get(f"runs/{os.environ['TUNING_RUN']}")
           if run.get("path") != ".github/workflows/detect-mcp.yml" or run.get("conclusion") != "success":
               raise SystemExit(f"run {run.get('id')} is {run.get('path')} ({run.get('conclusion')}), not a successful detect-mcp.yml run")
-          if run.get("display_title") != "detect-mcp tuning dry_run=false":
-              raise SystemExit(f"run {run['id']} is {run.get('display_title')!r}, not a paid tuning run")
+          titles = {f"detect-mcp {os.environ['CONDITION']} tuning dry_run=false"}
+          if os.environ["CONDITION"] == "mcp-v0.1.0":
+              titles.add("detect-mcp tuning dry_run=false")  # runs from before the condition input
+          if run.get("display_title") not in titles:
+              raise SystemExit(f"run {run['id']} is {run.get('display_title')!r}, not a paid tuning run of this condition")
           if run.get("head_branch") != "main" or run.get("event") != "workflow_dispatch":
               raise SystemExit("the tuning run wasn't a dispatch on main")
           if run["head_sha"] != os.environ["SHA"]:
@@ -214,6 +233,8 @@ jobs:
           if summary["dry_run"]:
               raise SystemExit("the tuning run was a dry run")
           s = summary["settings"]
+          if s.get("condition", "mcp-v0.1.0") != os.environ["CONDITION"]:
+              raise SystemExit(f"the tuning run is condition {s.get('condition', 'mcp-v0.1.0')}, not {os.environ['CONDITION']}")
           if s["model"] != os.environ["MODEL"] or s["extra_body"] != json.loads(os.environ["EXTRA_BODY"]):
               raise SystemExit("the tuning run used another model or other model settings")
           if str(s["max_calls"]) != os.environ["MAX_CALLS"]:
@@ -239,7 +260,7 @@ jobs:
               with urllib.request.urlopen(request, timeout=60) as r:
                   return json.load(r)
           run = get(f"runs/{os.environ['RESUME_RUN']}")
-          title = f"detect-mcp {os.environ['SPLIT']} dry_run=false"
+          title = f"detect-mcp {os.environ['CONDITION']} {os.environ['SPLIT']} dry_run=false"
           if run.get("path") != ".github/workflows/detect-mcp.yml" or run.get("display_title") != title:
               raise SystemExit(f"run {run.get('id')} is {run.get('path')} {run.get('display_title')!r}, not a {title!r} run")
           if run.get("head_branch") != "main" or run.get("event") != "workflow_dispatch":
@@ -411,7 +432,7 @@ jobs:
           LLM_COST_CAP_USD: ${{ inputs.max_usd }}
           RESUME_RUN: ${{ inputs.resume_run_id }}
         run: |
-          mode=(--max-calls "$MAX_CALLS" --corpus-sha256 "$CORPUS_SHA256")
+          mode=(--max-calls "$MAX_CALLS" --corpus-sha256 "$CORPUS_SHA256" --condition "$CONDITION")
           if [ "$DRY_RUN" = "true" ]; then mode+=(--dry-run); fi
           failed=failed/failed_ids.json
           out=detector-mcp

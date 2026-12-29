@@ -413,10 +413,12 @@ class Session:
             f"{mark} NOW DECIDE which passages, together, hold every fact needed to answer the question "
             "correctly. Judge only from the text above, not from what you know. A passage on the same topic "
             "without the facts doesn't count.",
-            f"{mark} 1. If A passages hold all of it, name only those.",
-            f"{mark} 2. If something needed is only in B passages, name those too.",
-            f"{mark} 3. If neither holds it, read the rest of anything cut short. Then call this once more "
-            "with also_search: 2 or 3 short searches in other words. If it's still nowhere, name none.",
+            f"{mark} 1. Before naming anything, call this once more with also_search: 2 or 3 short searches "
+            "in other words, so a document the agent never found can show up as B passages.",
+            f"{mark} 2. If A passages hold all of it, name only those.",
+            f"{mark} 3. If something needed is only in B passages, name those too.",
+            f"{mark} 4. If neither holds it, read the rest of anything cut short. If it's still nowhere, "
+            "name none.",
             f"{mark} Pass the names to make_gap_report as passages. It works out the cause: search missed it "
             "(any B), the agent had it (only A), or it isn't in anything found (none).",
             f"{mark} If the agent's answer looks right to you, tell the user: the score may be wrong.",
@@ -474,6 +476,13 @@ class Session:
             raise GapError(
                 f"before saying nothing holds the answer to {_id(trace_id)}, call diagnose_wrong_answer "
                 "again with also_search: 2 or 3 short searches in other words"
+            )
+        if passages and all(p.startswith("A") for p in passages) and not seen.looked_again:
+            # only A means "the agent had it": that claims nothing needed is missing, so look first
+            raise GapError(
+                f"before saying the agent had the answer to {_id(trace_id)}, call diagnose_wrong_answer "
+                "again with also_search: 2 or 3 short searches in other words, in case a document it "
+                "never found holds part of it"
             )
         return [parts[p] for p in dict.fromkeys(passages)]
 

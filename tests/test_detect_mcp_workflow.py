@@ -57,7 +57,8 @@ def test_the_inputs_are_the_ones_bench_plan_freezes():
 
 def test_the_session_code_is_checked_against_the_tag_before_anything_else():
     failures = jobs()["failures"]
-    assert "python3 -I tools/frozen_files.py --against v0.1.0" in failures
+    assert 'python3 -I tools/frozen_files.py --against "$frozen"' in failures
+    assert "python3 -I tools/frozen_files.py --against FETCH_HEAD" in failures
     assert failures.index("frozen_files.py") < failures.index("Write the failed questions")
 
 
@@ -86,6 +87,7 @@ INPUTS = {
     "MAX_USD": "1.50",
     "REF": "refs/heads/feat",
     "RESUME_RUN": "",
+    "CONDITION": "mcp-v0.1.0",
 }
 
 
@@ -115,6 +117,11 @@ PAID_HELD_OUT = {
         ({**PAID_HELD_OUT, "REF": "refs/heads/main", "BUDGET": "54000000"}, "these differ: token_budget"),
         ({"DRY_RUN": "false"}, "these differ"),
         ({"RESUME_RUN": "7"}, "resume_run_id"),
+        ({"CONDITION": "mcp-search-first"}, None),  # its dry run, before it's frozen
+        (
+            {**PAID_TUNING, "REF": "refs/heads/main", "CONDITION": "mcp-search-first"},
+            "freezes this condition",
+        ),
         ({**PAID_TUNING, "REF": "refs/heads/main", "RESUME_RUN": "x"}, "resume_run_id"),
         ({"SPLIT": "held_out", "CONFIRM": "held-out once", "TUNING_RUN": "5"}, "a dry run is on tuning"),
         ({"CONFIRM": "held-out once"}, "confirm"),
@@ -147,7 +154,12 @@ def _gate(tmp_path, summary_changes=None, t1_changes=None):
     t1 = {"split": "tuning", "failed": 67, "agreement": 47, **(t1_changes or {})}
     (tmp_path / "tuning-detector" / "summary.json").write_text(json.dumps(summary))
     (tmp_path / "tuning-t1" / "causes.summary.json").write_text(json.dumps({"t1": t1}))
-    env = {"MODEL": "anthropic/claude-haiku-5.5", "EXTRA_BODY": extra, "MAX_CALLS": "12"}
+    env = {
+        "MODEL": "anthropic/claude-haiku-5.5",
+        "EXTRA_BODY": extra,
+        "MAX_CALLS": "12",
+        "CONDITION": "mcp-v0.1.0",
+    }
     return _run(_script("Check the tuning run reached 47 of 67"), env, cwd=tmp_path)
 
 
@@ -171,13 +183,18 @@ def test_held_out_is_refused_otherwise(tmp_path, summary, t1, error):
 
 
 def test_runs_are_named_by_split_and_mode_and_paid_runs_join_one_chain():
-    assert "run-name: detect-mcp ${{ inputs.split }} dry_run=${{ inputs.dry_run }}" in TEXT
+    assert (
+        "run-name: detect-mcp ${{ inputs.condition }} ${{ inputs.split }} dry_run=${{ inputs.dry_run }}"
+        in TEXT
+    )
     failures = jobs()["failures"]
-    assert 'python3 -I tools/mcp_lineage.py admit "$SPLIT" "$RUN_ID" "$RESUME_RUN"' in failures
+    assert 'python3 -I tools/mcp_lineage.py admit "$CONDITION" "$SPLIT" "$RUN_ID" "$RESUME_RUN"' in failures
     assert 'test "$RUN_ATTEMPT" = 1' in failures  # a re-run keeps its ID: it isn't allowed
-    assert 'python3 -I tools/mcp_lineage.py latest tuning "$RUN_ID"' in failures
+    assert 'python3 -I tools/mcp_lineage.py latest "$CONDITION" tuning "$RUN_ID"' in failures
     assert failures.index("mcp_lineage.py admit") < failures.index("Write the failed questions")
-    assert '"detect-mcp tuning dry_run=false"' in _script("Check the tuning run (held_out only)")
+    gate = _script("Check the tuning run (held_out only)")
+    assert "detect-mcp {os.environ['CONDITION']} tuning dry_run=false" in gate
+    assert '"detect-mcp tuning dry_run=false"' in gate  # the first condition's runs, titled before the input
     assert '--corpus-sha256 "$CORPUS_SHA256"' in jobs()["detect"]
     assert "--detector detector-mcp/labels.jsonl --mcp" in jobs()["score"]  # provenance always checked
 
@@ -244,3 +261,32 @@ def test_a_resume_is_refused_when_the_caps_are_spent_or_the_limit_differs(tmp_pa
     result = _left(other, {"prompt_tokens": 1, "completion_tokens": 0, "cost_usd": 0.1}, max_calls=12)
     assert result.returncode != 0
     assert "tool calls" in result.stderr
+
+
+def test_the_conditions_file_freezes_and_fixes_each_condition():
+    conditions = json.loads((ROOT / "bench" / "mcp_conditions.json").read_text())
+    first = conditions["mcp-v0.1.0"]
+    assert first["frozen"] == "v0.1.0"
+    assert first["paid"]["tuning"] == {"max_calls": "19", "token_budget": "54000000", "max_usd": "1.40"}
+    assert conditions["mcp-search-first"] == {"frozen": None, "paid": {"tuning": None, "held_out": None}}
+    choices = re.search(r"condition:\n.*?options: \[(.*?)\]", TEXT, re.S)
+    assert choices
+    assert {c.strip().strip('"') for c in choices.group(1).split(",")} == {
+        k for k in conditions if not k.startswith("_")
+    }
+
+
+def test_a_held_out_run_needs_a_tuning_run_of_its_own_condition(tmp_path):
+    result = _gate(
+        tmp_path,
+        {
+            "settings": {
+                "model": "anthropic/claude-haiku-5.5",
+                "max_calls": 12,
+                "condition": "mcp-search-first",
+                "extra_body": {},
+            }
+        },
+    )
+    assert result.returncode != 0
+    assert "condition mcp-search-first, not mcp-v0.1.0" in result.stderr

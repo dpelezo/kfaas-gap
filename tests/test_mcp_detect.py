@@ -120,11 +120,17 @@ def _results(messages: list[dict]) -> list[str]:
     return [m["content"] for m in messages if m["role"] == "tool"]
 
 
+def _searched(messages: list[dict]) -> bool:
+    """Whether the assistant has made the extra search (its own calls, not the guidance text)."""
+    calls = [tc for m in messages if m["role"] == "assistant" for tc in m.get("tool_calls") or []]
+    return any("also_search" in json.loads(tc["function"]["arguments"]) for tc in calls)
+
+
 def _naming(*passages: str) -> Turn:
     def turn(messages, trace_id):
         if not _results(messages):
             return ("diagnose_wrong_answer", {"trace_id": trace_id})
-        if not passages and "also_search" not in json.dumps(messages):
+        if not _searched(messages):  # the extra search comes before any finding
             return ("diagnose_wrong_answer", {"trace_id": trace_id, "also_search": ["parking office Friday"]})
         return ("make_gap_report", {"findings": [{"trace_id": trace_id, "passages": list(passages)}]})
 
@@ -158,6 +164,8 @@ def test_the_session_decides_the_cause_from_the_passages_named(tmp_path):
     def turn(messages, trace_id):
         if not _results(messages):
             return ("diagnose_wrong_answer", {"trace_id": trace_id})
+        if len(_results(messages)) == 1:
+            return ("diagnose_wrong_answer", {"trace_id": trace_id, "also_search": ["gateway parking"]})
         first = _results(messages)[0]
         # q1's answer is in what search returned (A1); q2's only in a page search missed
         names = ["A1"] if "VPN" in first.split("FROM THE DOCS")[0] else ["B1"]
@@ -170,7 +178,12 @@ def test_the_session_decides_the_cause_from_the_passages_named(tmp_path):
     assert causes == {"q1": "model", "q2": "retrieval"}
     details = {r["id"]: r for r in _read(out, "details.jsonl")}
     assert details["q1"]["named"] == ["A1"]
-    assert details["q1"]["calls"] == 2
+    assert details["q1"]["calls"] == 3  # diagnose, the extra search, report
+    # the corpus document IDs of what each was shown and what it named (vpn.md is d0, parking.md d2)
+    assert details["q1"]["named_docs"] == ["d0"]
+    assert "d0" in details["q1"]["shown_docs"]
+    assert details["q2"]["named_docs"] == ["d2"]
+    assert set(details["q2"]["shown_docs"]) >= {"d1", "d2"}
     assert "text" not in json.dumps(details)  # no document text in the details
     assert summary["settings"]["max_calls"] == 8
     assert summary["settings"]["prompt_caching"] == "none"
@@ -472,3 +485,13 @@ def test_failures_skipped_after_a_budget_stop_get_no_cached_cost(tmp_path):
     assert rows[0]["cache_equivalent_tokens"] > 0  # the conversation that spent keeps its estimate
     assert rows[1]["cache_equivalent_tokens"] == 0
     assert rows[1]["prompt_tokens"] == 0
+
+
+def test_a_failure_that_names_nothing_still_records_what_it_was_shown(tmp_path):
+    corpus, traces, failed = _setup(tmp_path, {"q1": QUESTIONS["q1"]})
+    out = str(tmp_path / "out")
+    run(traces, failed, corpus, out, _client(_fake(_naming())), 8)
+    (row,) = _read(out, "details.jsonl")
+    assert row["cause"] == "missing_knowledge"
+    assert row["named_docs"] == []
+    assert "d0" in row["shown_docs"]  # what the agent retrieved was shown

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **The MCP server searches before it can say "the agent had it".** Naming only passages from what the agent retrieved is now refused until the assistant has run an extra search in other words, as naming nothing already was. The guidance asks for that search first. A test on the benchmark showed the assistant often stopped at a retrieved passage, and called search failures "the agent had it" ([results](bench/results/t1-mcp-tuning.md)). Whether this helps is being measured (bench/plan.md, "search before the agent had it").
+
 ## 0.1.0 (2026-12-23)
 
 The first release: an early preview.

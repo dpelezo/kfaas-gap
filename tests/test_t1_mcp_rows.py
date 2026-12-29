@@ -177,3 +177,30 @@ def test_logs_are_fetched_with_gh_which_doesnt_send_the_token_to_storage():
     step = text[text.index("- name: Check both runs diagnosed") : text.index("- uses: actions/checkout")]
     assert 'gh api --allow-escape-sequences "repos/$REPO/actions/jobs/$job/logs"' in step
     assert "urllib.request" not in step
+
+
+def test_gold_shown_and_named_are_counted_never_listed():
+    details = [
+        {**DETAILS[0], "shown_docs": ["g1", "x"], "named_docs": ["g1"]},  # retrieval -> retrieval: gold named
+        {**DETAILS[1], "shown_docs": ["x"], "named_docs": ["x"]},  # retrieval -> model: gold never shown
+        {**DETAILS[2], "shown_docs": ["g3"], "named_docs": []},  # model: gold shown, nothing named
+    ]
+    gold = {"secret-1": {"g1"}, "secret-2": {"g2"}, "secret-3": {"g3"}}
+    out = breakdown(CAUSES, details, T1, gold)
+    assert out["gold_shown_named"] == {
+        "model -> none: gold shown yes, named no": 1,
+        "retrieval -> model: gold shown no, named no": 1,
+        "retrieval -> retrieval: gold shown yes, named yes": 1,
+    }
+    text = json.dumps(out)
+    assert "g1" not in text
+    assert "g3" not in text
+    rows = {r["id"]: r for r in out["rows"]}
+    assert rows["q_b"]["gold_shown"] is False
+    assert rows["q_a"]["gold_named"] is True
+
+
+def test_without_shown_documents_the_gold_counts_are_left_out():
+    out = breakdown(CAUSES, DETAILS, T1, {"secret-1": {"g1"}, "secret-2": set(), "secret-3": set()})
+    assert out["gold_shown_named"] == {}
+    assert "gold_shown" not in out["rows"][0]

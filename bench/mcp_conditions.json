@@ -1,0 +1,14 @@
+{
+ "_about": "T1 through the MCP server: each condition's frozen session code and paid limits (bench/plan.md). detect-mcp.yml reads this; a null freezes or fixes nothing yet, and a paid run is refused until it's set.",
+ "mcp-v0.1.0": {
+  "frozen": "v0.1.0",
+  "paid": {
+   "tuning": {"max_calls": "19", "token_budget": "54000000", "max_usd": "1.40"},
+   "held_out": {"max_calls": "19", "token_budget": "114000000", "max_usd": "3.00"}
+  }
+ },
+ "mcp-search-first": {
+  "frozen": null,
+  "paid": {"tuning": null, "held_out": null}
+ }
+}

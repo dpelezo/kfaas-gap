@@ -126,8 +126,9 @@ def file_sha256(path: str) -> str:
     return digest.hexdigest()
 
 
-def load_pages(corpus: str) -> list[Page]:
-    """One page per corpus document, named by its path, in parts as a docs folder's files are."""
+def load_pages(corpus: str, doc_of: dict[str, str] | None = None) -> list[Page]:
+    """One page per corpus document, named by its path, in parts as a docs folder's files are.
+    With doc_of, also fills it with each page's corpus document ID by path."""
     pages: list[Page] = []
     with open(corpus, encoding="utf-8") as fh:
         for n, line in enumerate(fh, 1):
@@ -137,6 +138,8 @@ def load_pages(corpus: str) -> list[Page]:
             parts = split(row["text"])
             if parts:
                 pages.append(Page(row["path"], row.get("title") or row["path"], tuple(parts)))
+                if doc_of is not None:
+                    doc_of[row["path"]] = row["doc_id"]
     if len({p.path for p in pages}) != len(pages):
         raise SystemExit(f"{corpus} holds two documents with one path")
     pages.sort(key=lambda p: p.path)
@@ -209,6 +212,8 @@ class Harness:
     instructions: str
     max_calls: int
     report_json: str
+    session: Any = None  # to read which pages each failure was shown
+    doc_of: dict[str, str] = field(default_factory=dict)  # corpus path -> document ID
     calls: int = 0  # in the current conversation, so a failure can say how far it got
     prompts: list[int] = field(default_factory=list)  # each model step's prompt tokens, this conversation
 
@@ -287,6 +292,21 @@ class Harness:
                     refused = True
                 messages.append({"role": "tool", "tool_call_id": tc.get("id"), "content": text})
 
+    def documents(self, trace_id: str, names: list[str] | None = None) -> list[str]:
+        """The corpus document IDs of the pages a failure was shown, or of the passages named.
+        System side: pages the assistant saw, not the answer key."""
+        seen = getattr(self.session, "_seen", {}).get(trace_id) if self.session else None
+        if seen is None:
+            return []
+        by_name = {name: part for part, name in seen.names.items()}
+        parts = (
+            [by_name[n] for n in names if n in by_name]
+            if names is not None
+            else [p for p, n in seen.sent.items() if n > 0]
+        )
+        paths = {self.session._page_of[p].path for p in parts}
+        return sorted({self.doc_of[path] for path in paths if path in self.doc_of})
+
     def _labelled(self, ids: list[str], args: dict, calls: int) -> Outcome:
         with open(self.report_json, encoding="utf-8") as fh:
             rows = {r["id"]: r for r in json.load(fh)["questions"]}
@@ -310,6 +330,7 @@ def run(
     max_calls: int,
     corpus_sha256: str,
     dry_run: bool = False,
+    condition: str = "mcp-search-first",
 ) -> dict[str, Any]:
     out_dir = os.path.abspath(out_dir)
     done = [f for f in FINAL if os.path.exists(os.path.join(out_dir, f))]
@@ -320,7 +341,8 @@ def run(
     actual, traces_sha256 = file_sha256(corpus), file_sha256(traces)  # before the folder changes
     if actual != corpus_sha256:
         raise SystemExit(f"the corpus is {actual[:12]}, not the sealed {corpus_sha256[:12]}")
-    pages = load_pages(corpus)
+    doc_of: dict[str, str] = {}
+    pages = load_pages(corpus, doc_of)
     plan, question_of = make_plan(traces, failed, pages)
     session = Session(docs=os.path.basename(corpus))
     loop = asyncio.new_event_loop()
@@ -334,7 +356,15 @@ def run(
         instructions = server.instructions or ""
         os.chdir(work)  # the server saves its report in the working folder
         harness = Harness(
-            server, loop, client, tools, instructions, max_calls, os.path.join(work, OUT, "report.json")
+            server,
+            loop,
+            client,
+            tools,
+            instructions,
+            max_calls,
+            os.path.join(work, OUT, "report.json"),
+            session,
+            doc_of,
         )
         return _diagnose(
             plan,
@@ -347,7 +377,12 @@ def run(
             dry_run,
             started,
             loaded,
-            {"pages": len(pages), "corpus_sha256": actual, "traces_sha256": traces_sha256},
+            {
+                "condition": condition,
+                "pages": len(pages),
+                "corpus_sha256": actual,
+                "traces_sha256": traces_sha256,
+            },
         )
     finally:
         os.chdir(here)
@@ -392,8 +427,12 @@ def _diagnose(
                     "cause": got.cause,
                     "same_as": question_of[trace_ids[0]],
                 }
-                if i == 0:  # one conversation: its calls and tokens once
+                if i == 0:  # one conversation: its calls, tokens and documents once
                     row.update({"calls": got.calls, "named": got.named, **used})
+                    row["shown_docs"] = harness.documents(trace_ids[0])
+                    row["named_docs"] = (
+                        harness.documents(trace_ids[0], got.named) if got.outcome == "labelled" else []
+                    )
                 details.write(json.dumps(row) + "\n")
                 outcomes[got.outcome] += 1
                 causes[got.cause] += 1
@@ -559,6 +598,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--corpus-sha256", required=True, help="the sealed corpus's hash; any other is refused"
     )
+    parser.add_argument(
+        "--condition",
+        default="mcp-search-first",
+        choices=("mcp-v0.1.0", "mcp-search-first"),
+        help="the bench/plan.md condition this run belongs to, recorded in its settings",
+    )
     args = parser.parse_args(argv)
     if args.corpus_sha256 != SEALED_CORPUS_SHA256:
         raise SystemExit(f"--corpus-sha256 must be the sealed corpus, {SEALED_CORPUS_SHA256[:12]}")
@@ -578,7 +623,15 @@ def main(argv: list[str] | None = None) -> None:
         assert isinstance(client, ToolClient)
         max_calls = args.max_calls
     summary = run(
-        args.traces, failed, args.corpus, args.out_dir, client, max_calls, args.corpus_sha256, args.dry_run
+        args.traces,
+        failed,
+        args.corpus,
+        args.out_dir,
+        client,
+        max_calls,
+        args.corpus_sha256,
+        args.dry_run,
+        args.condition,
     )
     json.dump(
         {k: summary[k] for k in ("complete", "stopped_reason", "outcomes", "per_failure")},
