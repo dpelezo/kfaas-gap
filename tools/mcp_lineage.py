@@ -1,11 +1,12 @@
-"""T1 through the MCP server runs once per split (bench/plan.md): one chain of paid runs, each a
-resume of the one before. This decides whether a paid run of detect-mcp.yml may start.
+"""T1 through the MCP server runs once per condition and split (bench/plan.md): one chain of paid
+runs, each a resume of the one before. This decides whether a paid run of detect-mcp.yml may start.
 
-    python3 -I tools/mcp_lineage.py admit SPLIT CURRENT_RUN_ID [RESUME_RUN_ID]
-    python3 -I tools/mcp_lineage.py latest SPLIT CURRENT_RUN_ID
+    python3 -I tools/mcp_lineage.py admit CONDITION SPLIT CURRENT_RUN_ID [RESUME_RUN_ID]
+    python3 -I tools/mcp_lineage.py latest CONDITION SPLIT CURRENT_RUN_ID
 
-Needs GH_TOKEN and REPO. Standard library only. A paid run of the split "spent" if its model step
-("Run the MCP session") started. Every spent run must have uploaded its record (the detector-mcp
+Needs GH_TOKEN and REPO. Standard library only. A run belongs to a condition and split by its
+title; runs from before the condition input count as mcp-v0.1.0's. A paid run "spent" if its
+model step ("Run the MCP session") started. Every spent run must have uploaded its record (the detector-mcp
 artifact); one that may have spent without leaving one stops the chain for the owner to look at.
 `admit` allows a first run only when none has spent, and otherwise only a resume of the latest
 spent run. `latest` prints the latest spent run, the chain's end: what held-out's gate must name.
@@ -31,8 +32,12 @@ class Run:
     recorded: bool  # it uploaded its record
 
 
-def title(split: str) -> str:
-    return f"detect-mcp {split} dry_run=false"
+def titles(condition: str, split: str) -> set[str]:
+    """The titles of a condition's paid runs on a split."""
+    named = {f"detect-mcp {condition} {split} dry_run=false"}
+    if condition == "mcp-v0.1.0":
+        named.add(f"detect-mcp {split} dry_run=false")  # titled before the condition input
+    return named
 
 
 def chain_end(runs: list[Run]) -> int | None:
@@ -65,13 +70,13 @@ def admit(runs: list[Run], resume: int | None) -> str:
 Get = Callable[[str], dict]
 
 
-def runs_of(get: Get, split: str, current: int) -> list[Run]:
+def runs_of(get: Get, condition: str, split: str, current: int) -> list[Run]:
     out: list[Run] = []
     page = 1
     while True:
         listed = get(f"workflows/detect-mcp.yml/runs?per_page=100&page={page}")["workflow_runs"]
         for r in listed:
-            if r["id"] == current or r.get("display_title") != title(split):
+            if r["id"] == current or r.get("display_title") not in titles(condition, split):
                 continue
             steps = [s for j in get(f"runs/{r['id']}/jobs")["jobs"] for s in j.get("steps", [])]
             spent = any(
@@ -101,22 +106,23 @@ def _api() -> Get:
 def main(argv: list[str] | None = None, get: Get | None = None) -> None:
     args = sys.argv[1:] if argv is None else argv
     if (
-        len(args) not in (3, 4)
+        len(args) not in (4, 5)
         or args[0] not in ("admit", "latest")
-        or (args[0] == "latest" and len(args) != 3)
+        or (args[0] == "latest" and len(args) != 4)
     ):
         raise SystemExit(
-            "usage: mcp_lineage.py admit SPLIT CURRENT_RUN_ID [RESUME_RUN_ID] | latest SPLIT CURRENT_RUN_ID"
+            "usage: mcp_lineage.py admit CONDITION SPLIT CURRENT_RUN_ID [RESUME_RUN_ID]"
+            " | latest CONDITION SPLIT CURRENT_RUN_ID"
         )
-    command, split, current = args[0], args[1], int(args[2])
-    runs = runs_of(get or _api(), split, current)
+    command, condition, split, current = args[0], args[1], args[2], int(args[3])
+    runs = runs_of(get or _api(), condition, split, current)
     if command == "latest":
         end = chain_end(runs)
         if end is None:
-            raise SystemExit(f"no paid {split} run has spent")
+            raise SystemExit(f"no paid {condition} {split} run has spent")
         print(end)
         return
-    print(admit(runs, int(args[3]) if len(args) == 4 and args[3] else None))
+    print(admit(runs, int(args[4]) if len(args) == 5 and args[4] else None))
 
 
 if __name__ == "__main__":

@@ -83,6 +83,8 @@ def test_each_cause_comes_from_the_passages_named(session, tmp_path):
     assert _names(session.diagnose("missed")) == {"A1": OFFLINE[1], "B1": REFUND[1]}
     session.diagnose("nowhere")
     session.diagnose("nowhere", ["songs", "sound"])
+    session.diagnose("had", ["yearly refund"])  # "the agent had it" needs the extra search first
+    session.diagnose("never", ["offline notebooks"])
     said = session.report(
         [("had", ["A1"]), ("never", ["A1"]), ("missed", ["A1", "B1"]), ("nowhere", [])], str(tmp_path / "out")
     )
@@ -112,6 +114,7 @@ def test_a_question_asked_twice_is_diagnosed_once_and_reported_for_both(session,
     assert "trace_id t1, asked 2 times" in listed
     assert "t2" not in listed
     session.diagnose("t2")  # either ID works
+    session.diagnose("t1", ["refund"])
     session.report([("t2", ["A1"])], str(tmp_path / "out"))
     assert [(r["id"], r["same_as"]) for r in _report(tmp_path)["questions"]] == [("t1", "t1"), ("t2", "t1")]
 
@@ -119,6 +122,7 @@ def test_a_question_asked_twice_is_diagnosed_once_and_reported_for_both(session,
 def test_a_wrong_answer_nobody_diagnosed_is_listed_with_its_reason(session, tmp_path):
     _hold(session, [*_trace("a", "Refund yearly?", [REFUND]), *_trace("b", "Offline notebooks?", [OFFLINE])])
     session.diagnose("a")
+    session.diagnose("a", ["yearly refund"])
     session.report([("a", ["A1"])], str(tmp_path / "out"))
     made = _report(tmp_path)
     assert made["not_diagnosed"] == [
@@ -131,7 +135,7 @@ def test_a_wrong_answer_nobody_diagnosed_is_listed_with_its_reason(session, tmp_
     ("findings", "why"),
     [
         ([], "findings is empty"),
-        ([("a", ["A1"]), ("a", ["A1"])], "is there twice"),
+        ([("a", ["A1"])], "before saying the agent had the answer"),
         ([("a", ["A9"])], 'no passage "A9"'),
         ([("a", ["B1"])], 'no passage "B1"'),
         ([("a", [])], "also_search"),
@@ -146,6 +150,30 @@ def test_a_finding_that_cant_be_right_is_refused_and_nothing_is_saved(session, t
     with pytest.raises(GapError, match=re.escape(why)):
         session.report(findings, str(tmp_path / "out"))
     assert not (tmp_path / "out").exists()
+
+
+def test_a_question_named_twice_is_refused(session, tmp_path):
+    _hold(session, _trace("a", "What is a zebra?", [REFUND]))
+    session.diagnose("a")
+    session.diagnose("a", ["zebra"])
+    with pytest.raises(GapError, match="is there twice"):
+        session.report([("a", ["A1"]), ("a", ["A1"])], str(tmp_path / "out"))
+
+
+def test_the_guidance_asks_for_the_extra_search_first_and_a_b_passage_needs_none(session, tmp_path):
+    _hold(
+        session,
+        [
+            *_trace("had", "Can I get a refund on a yearly plan?", [REFUND]),
+            *_trace("missed", "Is there a refund for a yearly plan?", [OFFLINE]),
+        ],
+    )
+    told = session.diagnose("missed")
+    assert "1. Before naming anything, call this once more with also_search" in told
+    session.report(
+        [("missed", ["A1", "B1"])], str(tmp_path / "out")
+    )  # a B passage: retrieval, no search needed
+    assert [r["cause"] for r in _report(tmp_path)["questions"]] == ["retrieval"]
 
 
 def test_nothing_works_before_the_wrong_answers_are_found(session, tmp_path):

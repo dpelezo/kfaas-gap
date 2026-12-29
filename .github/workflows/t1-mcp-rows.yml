@@ -22,6 +22,11 @@ on:
         description: "The evaluate run both diagnosed"
         required: true
 
+env:
+  BENCHMARK_REPO: https://github.com/onyx-dot-app/EnterpriseRAG-Bench
+  BENCHMARK_COMMIT: d36685e273713975ee20299bbf1ab64165575b3c
+  QUESTIONS_SHA256: f9524b9157cd43aae36b99333a124738804306ea6d07f332d49faa6d3d147905
+
 permissions:
   contents: read
   actions: read # to check the runs and download their artifacts
@@ -138,9 +143,18 @@ jobs:
               raise SystemExit("the two runs' scored failures or true causes differ: not the same agent and evaluate runs")
           print(len(scored("t1-mcp/causes.jsonl")), "scored failures in both")
           EOF
+      - name: Take the benchmark's questions at the pinned commit (for gold shown and named; counts only)
+        run: |
+          git init -q bench-src
+          git -C bench-src fetch -q --depth 1 "$BENCHMARK_REPO" "$BENCHMARK_COMMIT"
+          mkdir -p answer-key
+          git -C bench-src show FETCH_HEAD:questions.jsonl > answer-key/questions.jsonl
+          rm -rf bench-src
+          echo "$QUESTIONS_SHA256  answer-key/questions.jsonl" | sha256sum -c -
       - name: Break it down per question
         run: |
-          python3 -m bench.scorer.t1_mcp_rows t1-mcp/causes.jsonl detector-mcp detector agent-run/traces.jsonl t1-mcp-rows.json
+          python3 -m bench.scorer.t1_mcp_rows t1-mcp/causes.jsonl detector-mcp detector agent-run/traces.jsonl t1-mcp-rows.json \
+            --questions answer-key/questions.jsonl
           echo "=== BEGIN t1-mcp-rows.json"
           cat t1-mcp-rows.json
           echo

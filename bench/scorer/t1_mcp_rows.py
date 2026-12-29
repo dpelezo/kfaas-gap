@@ -31,6 +31,7 @@ import hashlib
 import json
 import os
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 
 from bench.scorer.causes import SEALED_CORPUS_SHA256
 from bench.scorer.stats import fmt, wilson
@@ -103,7 +104,28 @@ def load_t1(directory: str) -> list[dict]:
     return labels
 
 
-def breakdown(causes: list[dict], details: list[dict], t1_labels: list[dict]) -> dict:
+def gold_of(questions_path: str) -> dict[str, set[str] | None]:
+    """Each benchmark question's gold documents, from the answer key's questions.jsonl: None where
+    the record has no expected_doc_ids (refused if such a question is scored). Refuses a question
+    listed twice and a malformed list."""
+    gold: dict[str, set[str] | None] = {}
+    for q in _jsonl(questions_path):
+        qid = q["question_id"]
+        if qid in gold:
+            raise SystemExit(f"questions.jsonl lists {qid} more than once")
+        docs = q.get("expected_doc_ids")
+        if docs is not None and not (isinstance(docs, list) and all(isinstance(d, str) for d in docs)):
+            raise SystemExit(f"{qid}'s expected_doc_ids isn't a list of document IDs")
+        gold[qid] = None if docs is None else set(docs)
+    return gold
+
+
+def breakdown(
+    causes: list[dict],
+    details: list[dict],
+    t1_labels: list[dict],
+    gold: Mapping[str, set[str] | None] | None = None,
+) -> dict:
     for rows, what in (
         (causes, "the true causes"),
         (details, "the MCP details"),
@@ -118,13 +140,12 @@ def breakdown(causes: list[dict], details: list[dict], t1_labels: list[dict]) ->
         raise SystemExit(
             f"{len(missing)} scored failures have no MCP detail or T1 label, for example {missing[0]}"
         )
-    rows, compare, by_type = [], Counter(), defaultdict(lambda: [0, 0])
+    rows, compare, by_type, gold_seen = [], Counter(), defaultdict(lambda: [0, 0]), Counter()
     for r in sorted(scored, key=lambda r: r["id"]):
         d = mcp[r["id"]]
         # a group of the same question shares one conversation: its passages are on the first member
-        named = (mcp.get(d.get("same_as"), d) if d.get("same_as") not in (None, r["id"]) else d).get(
-            "named"
-        ) or []
+        conversation = mcp.get(d.get("same_as"), d) if d.get("same_as") not in (None, r["id"]) else d
+        named = conversation.get("named") or []
         mcp_right, t1_right = d["cause"] == r["cause"], t1[r["id"]] == r["cause"]
         compare[
             {(True, True): "right in both", (True, False): "gained", (False, True): "lost"}.get(
@@ -146,6 +167,16 @@ def breakdown(causes: list[dict], details: list[dict], t1_labels: list[dict]) ->
                 "t1": t1[r["id"]],
             }
         )
+        if gold is not None and "shown_docs" in conversation:
+            # whether a gold document was in front of the assistant, and whether it named one: never which
+            wanted = gold.get(r["question_id"])
+            if wanted is None:
+                raise SystemExit("a scored question has no expected_doc_ids in questions.jsonl")
+            shown = bool(wanted & set(conversation["shown_docs"]))
+            named_gold = bool(wanted & set(conversation["named_docs"]))
+            rows[-1].update({"gold_shown": shown, "gold_named": named_gold})
+            seen_word, named_word = ("yes" if shown else "no"), ("yes" if named_gold else "no")
+            gold_seen[f"{r['cause']} -> {d['cause']}: gold shown {seen_word}, named {named_word}"] += 1
     n = len(rows)
     right = sum(r["mcp"] == r["true"] for r in rows)
     t1_right = sum(r["t1"] == r["true"] for r in rows)
@@ -157,6 +188,7 @@ def breakdown(causes: list[dict], details: list[dict], t1_labels: list[dict]) ->
         "compare": {k: compare[k] for k in ("right in both", "gained", "lost", "wrong in both")},
         "mcp_by_truth": dict(Counter(f"{r['true']} -> {r['mcp']} ({r['outcome']})" for r in rows)),
         "by_type": {t: fmt(a, m) for t, (a, m) in sorted(by_type.items())},
+        "gold_shown_named": dict(sorted(gold_seen.items())),
         "rows": rows,
     }
 
@@ -168,8 +200,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("t1_dir")
     parser.add_argument("traces")
     parser.add_argument("out")
+    parser.add_argument(
+        "--questions", help="the answer key's questions.jsonl: count gold documents shown and named"
+    )
     args = parser.parse_args(argv)
-    out = breakdown(load_causes(args.causes), load_mcp(args.mcp_dir, args.traces), load_t1(args.t1_dir))
+    gold = gold_of(args.questions) if args.questions else None
+    out = breakdown(load_causes(args.causes), load_mcp(args.mcp_dir, args.traces), load_t1(args.t1_dir), gold)
     tmp = args.out + ".part"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(out, fh, indent=1)

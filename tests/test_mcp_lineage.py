@@ -61,16 +61,31 @@ def _api(runs):
 
 def test_the_command_reads_the_split_runs_and_prints_the_chain_end(capsys):
     runs = {
-        5: ("detect-mcp tuning dry_run=false", True, ["detector-mcp"]),
-        6: ("detect-mcp tuning dry_run=true", True, ["detector-mcp"]),  # a dry run isn't in the chain
-        7: ("detect-mcp held_out dry_run=false", True, ["detector-mcp"]),  # another split
-        9: ("detect-mcp tuning dry_run=false", False, []),
+        5: ("detect-mcp mcp-search-first tuning dry_run=false", True, ["detector-mcp"]),
+        6: ("detect-mcp mcp-search-first tuning dry_run=true", True, ["detector-mcp"]),  # a dry run
+        7: ("detect-mcp mcp-search-first held_out dry_run=false", True, ["detector-mcp"]),  # another split
+        9: ("detect-mcp mcp-search-first tuning dry_run=false", False, []),
     }
-    lineage.main(["latest", "tuning", "99"], get=_api(runs))
+    lineage.main(["latest", "mcp-search-first", "tuning", "99"], get=_api(runs))
     assert capsys.readouterr().out.strip() == "5"
-    lineage.main(["admit", "tuning", "99", "5"], get=_api(runs))
+    lineage.main(["admit", "mcp-search-first", "tuning", "99", "5"], get=_api(runs))
     assert "resuming run 5" in capsys.readouterr().out
     with pytest.raises(SystemExit, match="can only resume"):
-        lineage.main(["admit", "tuning", "5", ""], get=_api({**runs, 3: runs[5]}))  # 5 is current; 3 spent
+        lineage.main(["admit", "mcp-search-first", "tuning", "5", ""], get=_api({**runs, 3: runs[5]}))
     with pytest.raises(SystemExit, match="usage"):
-        lineage.main(["latest", "tuning"], get=_api(runs))
+        lineage.main(["latest", "tuning", "99"], get=_api(runs))
+
+
+def test_each_condition_keeps_its_own_chain(capsys):
+    runs = {
+        4: ("detect-mcp tuning dry_run=false", True, ["detector-mcp"]),  # the first condition, untitled then
+        8: ("detect-mcp mcp-v0.1.0 tuning dry_run=false", True, ["detector-mcp"]),
+    }
+    # the first condition's spent tuning runs don't block the second's first paid run
+    lineage.main(["admit", "mcp-search-first", "tuning", "99"], get=_api(runs))
+    assert "first paid run" in capsys.readouterr().out
+    # the first condition's chain, old title included, ends at its latest run
+    lineage.main(["latest", "mcp-v0.1.0", "tuning", "99"], get=_api(runs))
+    assert capsys.readouterr().out.strip() == "8"
+    with pytest.raises(SystemExit, match="nothing to resume"):
+        lineage.main(["admit", "mcp-search-first", "tuning", "99", "8"], get=_api(runs))
