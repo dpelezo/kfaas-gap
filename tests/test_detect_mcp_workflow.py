@@ -117,11 +117,11 @@ PAID_HELD_OUT = {
         ({**PAID_HELD_OUT, "REF": "refs/heads/main", "BUDGET": "54000000"}, "these differ: token_budget"),
         ({"DRY_RUN": "false"}, "these differ"),
         ({"RESUME_RUN": "7"}, "resume_run_id"),
-        ({"CONDITION": "mcp-search-first"}, None),  # its dry run, before it's frozen
+        ({"CONDITION": "mcp-search-first"}, None),  # its dry run
         (
             {**PAID_TUNING, "REF": "refs/heads/main", "CONDITION": "mcp-search-first"},
-            "freezes this condition",
-        ),
+            None,
+        ),  # frozen, limits fixed
         ({**PAID_TUNING, "REF": "refs/heads/main", "RESUME_RUN": "x"}, "resume_run_id"),
         ({"SPLIT": "held_out", "CONFIRM": "held-out once", "TUNING_RUN": "5"}, "a dry run is on tuning"),
         ({"CONFIRM": "held-out once"}, "confirm"),
@@ -268,7 +268,9 @@ def test_the_conditions_file_freezes_and_fixes_each_condition():
     first = conditions["mcp-v0.1.0"]
     assert first["frozen"] == "v0.1.0"
     assert first["paid"]["tuning"] == {"max_calls": "19", "token_budget": "54000000", "max_usd": "1.40"}
-    assert conditions["mcp-search-first"] == {"frozen": None, "paid": {"tuning": None, "held_out": None}}
+    second = conditions["mcp-search-first"]
+    assert second["frozen"] == "2dc9858c6e9e0e2fba680fad1d6a6e887f73e142"  # the merge of #113
+    assert second["paid"] == first["paid"]  # the same limits, from its own dry run
     choices = re.search(r"condition:\n.*?options: \[(.*?)\]", TEXT, re.S)
     assert choices
     assert {c.strip().strip('"') for c in choices.group(1).split(",")} == {
@@ -290,3 +292,15 @@ def test_a_held_out_run_needs_a_tuning_run_of_its_own_condition(tmp_path):
     )
     assert result.returncode != 0
     assert "condition mcp-search-first, not mcp-v0.1.0" in result.stderr
+
+
+def test_a_condition_not_yet_frozen_has_no_paid_run(tmp_path):
+    (tmp_path / "bench").mkdir()
+    unfrozen = {"mcp-v0.1.0": {"frozen": None, "paid": {"tuning": None, "held_out": None}}}
+    (tmp_path / "bench" / "mcp_conditions.json").write_text(json.dumps(unfrozen))
+    paid = {**INPUTS, **PAID_TUNING, "REF": "refs/heads/main"}
+    result = _run(_script("Check inputs"), paid, cwd=tmp_path)
+    assert result.returncode != 0
+    assert "freezes this condition" in result.stderr
+    dry = _run(_script("Check inputs"), INPUTS, cwd=tmp_path)
+    assert dry.returncode == 0, dry.stderr  # its dry run still runs
