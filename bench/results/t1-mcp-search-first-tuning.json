@@ -1,0 +1,277 @@
+{
+ "result": "MISS at the tuning gate (bench/plan.md: held-out runs only if tuning reaches 47 of 67); held-out not run",
+ "condition": "mcp-search-first",
+ "detect_mcp_run": "52475511081",
+ "commit": "ebb2735",
+ "session_frozen_at": "2dc9858",
+ "inputs": {
+  "agent_run": "49186609528",
+  "evaluate_run": "49189602789"
+ },
+ "breakdown_run": "52481799434",
+ "score": {
+  "agreement": 26,
+  "text": "26/67 (39%; 95% CI 28% to 51%)",
+  "ci95": [
+   0.2805,
+   0.5078
+  ]
+ },
+ "failed": 67,
+ "compared_with_first_condition": {
+  "detect_mcp_run": "52388426830",
+  "breakdown_run": "52405808136",
+  "agreement": 20,
+  "text": "20/67 (30%; 95% CI 20% to 42%)",
+  "compare": {
+   "gained": 10,
+   "wrong in both": 37,
+   "right in both": 16,
+   "lost": 4
+  },
+  "gained": [
+   "q_00e634cb2833",
+   "q_1117856b9520",
+   "q_2a827f2017ee",
+   "q_2b54fc544ad8",
+   "q_3c458e6909e3",
+   "q_5ddc011660ae",
+   "q_a229bfd9ece0",
+   "q_dea4459bb1fc",
+   "q_e484e441a36c",
+   "q_ed8034dedc46"
+  ],
+  "lost": [
+   "q_4dc084f8ef90",
+   "q_4eafd5eba065",
+   "q_969156c5e710",
+   "q_a384f52cd1bf"
+  ],
+  "gained_by": {
+   "retrieval -> was model, now retrieval": 6,
+   "retrieval -> was missing_knowledge, now retrieval": 3,
+   "retrieval -> was none, now retrieval": 1
+  },
+  "lost_by": {
+   "retrieval -> was retrieval, now missing_knowledge": 3,
+   "retrieval -> was retrieval, now model": 1
+  },
+  "wrong_in_both_by": {
+   "retrieval -> was model, now model": 13,
+   "retrieval -> was missing_knowledge, now missing_knowledge": 14,
+   "retrieval -> was missing_knowledge, now model": 1,
+   "retrieval -> was none, now none": 3,
+   "retrieval -> was model, now none": 2,
+   "model -> was missing_knowledge, now missing_knowledge": 1,
+   "retrieval -> was model, now missing_knowledge": 3
+  }
+ },
+ "compared_with_t1_detector": {
+  "detect_run": "49432028295",
+  "agree": 52,
+  "compare": {
+   "right in both": 22,
+   "gained": 4,
+   "lost": 30,
+   "wrong in both": 11
+  }
+ },
+ "true_to_mcp": {
+  "retrieval -> retrieval (labelled)": 20,
+  "retrieval -> model (labelled)": 15,
+  "model -> model (labelled)": 6,
+  "retrieval -> missing_knowledge (labelled)": 20,
+  "retrieval -> none (refused_report)": 5,
+  "model -> missing_knowledge (labelled)": 1
+ },
+ "gold_shown_named": {
+  "model -> missing_knowledge: gold shown yes, named no": 1,
+  "model -> model: gold shown yes, named no": 1,
+  "model -> model: gold shown yes, named yes": 5,
+  "retrieval -> missing_knowledge: gold shown no, named no": 19,
+  "retrieval -> missing_knowledge: gold shown yes, named no": 1,
+  "retrieval -> model: gold shown no, named no": 8,
+  "retrieval -> model: gold shown yes, named no": 1,
+  "retrieval -> model: gold shown yes, named yes": 6,
+  "retrieval -> none: gold shown no, named no": 2,
+  "retrieval -> none: gold shown yes, named no": 3,
+  "retrieval -> retrieval: gold shown no, named no": 7,
+  "retrieval -> retrieval: gold shown yes, named yes": 13
+ },
+ "by_type": {
+  "basic": "11/23 (48%; 95% CI 29% to 67%)",
+  "completeness": "1/3 (33%; 95% CI 6% to 79%)",
+  "constrained": "3/3 (100%; 95% CI 44% to 100%)",
+  "miscellaneous": "1/2 (50%; 95% CI 9% to 91%)",
+  "project_related": "3/10 (30%; 95% CI 11% to 60%)",
+  "semantic": "7/26 (27%; 95% CI 14% to 46%)"
+ },
+ "retrieval_called_model": {
+  "count": 15,
+  "first_condition": 24,
+  "all_named_only_retrieved_passages": true,
+  "gold_named": 6,
+  "gold_shown_not_named": 1,
+  "gold_not_shown": 8,
+  "mean_calls": 4.6
+ },
+ "retrieval_called_missing_knowledge": {
+  "count": 20,
+  "first_condition": 18,
+  "gold_not_shown": 19,
+  "mean_calls": 5.7
+ },
+ "retrieval_called_retrieval": {
+  "count": 20,
+  "gold_named": 13,
+  "gold_not_shown": 7
+ },
+ "detector_summary": {
+  "complete": true,
+  "stopped_reason": null,
+  "failures": 68,
+  "outcomes": {
+   "labelled": 63,
+   "limit": 0,
+   "no_report": 0,
+   "refused_report": 5,
+   "left_out": 0,
+   "provider_error": 0,
+   "budget_stop": 0
+  },
+  "unfinished": 0,
+  "by_cause": {
+   "retrieval": 20,
+   "model": 21,
+   "missing_knowledge": 22,
+   "none": 5
+  },
+  "labels_sha256": "c3f5aa075d644b766e4894b07af67e0bafab81b6922bfaa22442f9e8d255a1f9",
+  "details_sha256": "b55cb6f3f78338a520ff0c810f081d68e7d4c1466555dc63fa6768f68922294b",
+  "per_failure": {
+   "failures": 68,
+   "calls": {
+    "most": 10,
+    "mean": 5.5
+   },
+   "prompt_tokens": {
+    "most": 613121,
+    "mean": 209630.8
+   },
+   "cache_equivalent_tokens": {
+    "most": 194609,
+    "mean": 93082.4
+   },
+   "completion_tokens": {
+    "most": 2824,
+    "mean": 1215.6
+   }
+  }
+ },
+ "settings": {
+  "method": "kfaas_gaps.assistant.Session behind kfaas_gaps.mcp_server.make_server",
+  "model": "anthropic/claude-haiku-5.5",
+  "temperature": 0.0,
+  "max_tokens": 2000,
+  "extra_body": {
+   "reasoning": {
+    "enabled": false
+   },
+   "provider": {
+    "sort": "price"
+   },
+   "parallel_tool_calls": false,
+   "cache_control": {
+    "type": "ephemeral"
+   }
+  },
+  "max_calls": 19,
+  "prompt_caching": "automatic",
+  "opening_sha256": "02dfd2f7ef2ac75fccb0fd7f8bdf120074e3bc6ad3b90548b5d240ac9f85fed1",
+  "instructions_sha256": "2e029703f17443e81e1347d418424d3bb9563692fdb511d37a3a4266b6b22660",
+  "tools_sha256": "c65a18085952d146940fb4d4b768b9847d5f50ba8361c38d59b94b54b4f10a3c",
+  "condition": "mcp-search-first",
+  "pages": 511961,
+  "corpus_sha256": "b6479f8b8068794552c225638c2fbd30acf5bb30eefa1bdc36f132bc4b6f09dd",
+  "traces_sha256": "f5e9be2a764e4a76101cec4f19813f048e3d5b03f0fe84297a93ef2be5749fd6"
+ },
+ "usage": {
+  "model": "anthropic/claude-haiku-5.5",
+  "calls": 378,
+  "prompt_tokens": 14254896,
+  "completion_tokens": 82658,
+  "budget": 54000000,
+  "budget_unenforceable": null,
+  "unconfirmed_tokens": 0,
+  "cost_usd": 0.690185,
+  "unpriced_calls": 0,
+  "cost_cap_usd": 1.4,
+  "unconfirmed_cost_usd": 0.0,
+  "providers": {
+   "Claude Platform on AWS": 119,
+   "Google": 44,
+   "Azure": 63,
+   "Amazon Bedrock": 40,
+   "Anthropic": 112
+  },
+  "by_provider": {
+   "Amazon Bedrock": {
+    "calls": 40,
+    "prompt_tokens": 1385158,
+    "completion_tokens": 8240,
+    "cost_usd": 0.072106,
+    "usd_per_million_tokens": 0.0517
+   },
+   "Anthropic": {
+    "calls": 112,
+    "prompt_tokens": 4133268,
+    "completion_tokens": 25163,
+    "cost_usd": 0.20926,
+    "usd_per_million_tokens": 0.0503
+   },
+   "Azure": {
+    "calls": 63,
+    "prompt_tokens": 2508201,
+    "completion_tokens": 14655,
+    "cost_usd": 0.112431,
+    "usd_per_million_tokens": 0.0446
+   },
+   "Claude Platform on AWS": {
+    "calls": 119,
+    "prompt_tokens": 4478376,
+    "completion_tokens": 25478,
+    "cost_usd": 0.219167,
+    "usd_per_million_tokens": 0.0487
+   },
+   "Google": {
+    "calls": 44,
+    "prompt_tokens": 1749893,
+    "completion_tokens": 9122,
+    "cost_usd": 0.077221,
+    "usd_per_million_tokens": 0.0439
+   }
+  }
+ },
+ "seconds": 1072.5,
+ "causes_summary_t1": {
+  "split": "tuning",
+  "agreement": 26,
+  "failed": 67,
+  "share": 0.3881,
+  "ci95": [
+   0.2805,
+   0.5078
+  ],
+  "text": "26/67 (39%; 95% CI 28% to 51%)",
+  "pass": null,
+  "bar": "at least 70%, lower bound at least 60%, on held-out",
+  "confusion": {
+   "model -> missing_knowledge": 1,
+   "model -> model": 6,
+   "retrieval -> missing_knowledge": 20,
+   "retrieval -> model": 15,
+   "retrieval -> none": 5,
+   "retrieval -> retrieval": 20
+  }
+ }
+}
