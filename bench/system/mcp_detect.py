@@ -72,6 +72,8 @@ DRY_RUN_MAX_CALLS = 100
 RETRY_SECONDS = 5.0
 # the sealed corpus (bench/results/phase0.md): the command refuses any other
 SEALED_CORPUS_SHA256 = "b6479f8b8068794552c225638c2fbd30acf5bb30eefa1bdc36f132bc4b6f09dd"
+CONDITIONS = ("mcp-v0.1.0", "mcp-search-first", "mcp-vector-search")
+VECTOR_CONDITION = "mcp-vector-search"  # the one that searches with vectors (bench/plan.md)
 OPENING = (
     "find_wrong_answers has already run. Diagnose this one wrong answer with diagnose_wrong_answer, "
     "then call make_gap_report once, with your finding for it alone.\ntrace_id: {trace_id}"
@@ -331,7 +333,17 @@ def run(
     corpus_sha256: str,
     dry_run: bool = False,
     condition: str = "mcp-search-first",
+    vectors_dir: str = "",
+    vectors_run: str = "",
+    embedder: Any = None,
 ) -> dict[str, Any]:
+    """With vectors_dir (the third condition only), the session's extra search pools keyword and
+    vector search over those shards' vectors, resolved to its parts (kfaas_gaps.part_vectors).
+    `embedder` stands in for the real model in tests."""
+    if (condition == VECTOR_CONDITION) != bool(vectors_dir) or bool(vectors_dir) != bool(vectors_run):
+        raise SystemExit(
+            f"--vectors and --vectors-run are for {VECTOR_CONDITION}, and that condition needs both"
+        )
     out_dir = os.path.abspath(out_dir)
     done = [f for f in FINAL if os.path.exists(os.path.join(out_dir, f))]
     if done:
@@ -344,7 +356,12 @@ def run(
     doc_of: dict[str, str] = {}
     pages = load_pages(corpus, doc_of)
     plan, question_of = make_plan(traces, failed, pages)
-    session = Session(docs=os.path.basename(corpus))
+    make_vectors, vector_settings = None, None
+    if vectors_dir:
+        make_vectors, vector_settings = shard_vectors(
+            vectors_dir, corpus_sha256, pages, vectors_run, embedder
+        )
+    session = Session(docs=os.path.basename(corpus), vectors=make_vectors)
     loop = asyncio.new_event_loop()
     here = os.getcwd()
     work = tempfile.mkdtemp(prefix="mcp-detect-")
@@ -379,6 +396,7 @@ def run(
             loaded,
             {
                 "condition": condition,
+                "extra_search": vector_settings or {"kind": "keyword"},
                 "pages": len(pages),
                 "corpus_sha256": actual,
                 "traces_sha256": traces_sha256,
@@ -389,6 +407,52 @@ def run(
         loop.close()
         session.close()
         shutil.rmtree(work, ignore_errors=True)
+
+
+def shard_vectors(
+    vectors_dir: str, corpus_sha256: str, pages: list[Page], vectors_run: str, embedder: Any = None
+) -> tuple[Any, dict[str, Any]]:
+    """The session's vectors from kfaas_gaps.vectors' shards: checked against the sealed corpus and
+    the query model, resolved to these pages' parts, and refused unless every page has vectors."""
+    from urllib.parse import quote
+
+    from kfaas_gaps.assistant import VECTOR_POOL, VECTOR_READ
+    from kfaas_gaps.detector import REWRITE_K
+    from kfaas_gaps.part_vectors import from_shards
+    from kfaas_gaps.vector_index import VectorIndex
+    from kfaas_gaps.vectors import fastembed_embedder
+
+    embedder = embedder or fastembed_embedder()
+    index = VectorIndex.load(vectors_dir, corpus_sha256, embedder.model_sha256, verify=True)
+    have = {path for _, path in index.files()}
+    missing = [p.path for p in pages if p.path not in have]
+    if missing:
+        raise SystemExit(f"{len(missing)} pages have no vectors, for example {missing[0]}")
+    vectors = from_shards(index, pages, embedder.embed, embedder.model_sha256)
+    kept = {key.partition("#")[0] for shard in vectors.index.shards for key in shard.docs.tolist()}
+    lost = [p.path for p in pages if quote(p.path, safe="/") not in kept]
+    if lost:
+        raise SystemExit(
+            f"{len(lost)} pages have no vector left after resolving to parts, for example {lost[0]}"
+        )
+    chunks = sum(len(s.docs) for s in vectors.index.shards)
+    every = sum(len(s.docs) for s in index.shards)
+
+    def make(session_pages: list[Page]) -> Any:
+        if session_pages is not pages:
+            raise SystemExit("the session's pages aren't the ones the vectors were resolved to")
+        return vectors
+
+    settings = {
+        "kind": "keyword+vector",
+        "question": {"keyword": VECTOR_POOL, "vector": VECTOR_POOL, "read": VECTOR_READ},
+        "also_search": {"keyword": REWRITE_K, "vector": REWRITE_K},
+        "vectors_run": vectors_run,
+        "embedding_model_sha256": embedder.model_sha256,
+        "chunks": chunks,
+        "chunks_left_out": every - chunks,
+    }
+    return make, settings
 
 
 def _diagnose(
@@ -601,8 +665,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--condition",
         default="mcp-search-first",
-        choices=("mcp-v0.1.0", "mcp-search-first"),
+        choices=CONDITIONS,
         help="the bench/plan.md condition this run belongs to, recorded in its settings",
+    )
+    parser.add_argument("--vectors", default="", help=f"vector shards, for {VECTOR_CONDITION} only")
+    parser.add_argument(
+        "--vectors-run", default="", help="the vectors run the shards came from, for the record"
     )
     args = parser.parse_args(argv)
     if args.corpus_sha256 != SEALED_CORPUS_SHA256:
@@ -632,6 +700,8 @@ def main(argv: list[str] | None = None) -> None:
         args.corpus_sha256,
         args.dry_run,
         args.condition,
+        args.vectors,
+        args.vectors_run,
     )
     json.dump(
         {k: summary[k] for k in ("complete", "stopped_reason", "outcomes", "per_failure")},

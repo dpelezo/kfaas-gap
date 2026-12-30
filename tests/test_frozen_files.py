@@ -19,7 +19,8 @@ def test_it_follows_the_imports_of_the_real_server(monkeypatch):
     files = frozen_files.frozen_files()
     for name in ("mcp_server.py", "assistant.py", "report.py", "llm.py", "docs_folder.py", "__init__.py"):
         assert f"src/kfaas_gaps/{name}" in files
-    assert "src/kfaas_gaps/vector_index.py" not in files  # vectors aren't part of the MCP server
+    for name in ("part_vectors.py", "vector_index.py", "vectors.py"):  # `mcp --vectors` (the third condition)
+        assert f"src/kfaas_gaps/{name}" in files
 
 
 def _repo(tmp_path) -> pathlib.Path:

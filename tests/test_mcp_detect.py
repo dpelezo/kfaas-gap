@@ -495,3 +495,143 @@ def test_a_failure_that_names_nothing_still_records_what_it_was_shown(tmp_path):
     assert row["cause"] == "missing_knowledge"
     assert row["named_docs"] == []
     assert "d0" in row["shown_docs"]  # what the agent retrieved was shown
+
+
+class _Embedder:
+    """Stands in for the real model: every query points at the second axis."""
+
+    model_sha256 = "m" * 64
+
+    def embed(self, texts):
+        import numpy as np
+
+        return np.array([[0.0, 1.0]] * len(texts))
+
+
+def _vector_shards(tmp_path, corpus, paths):
+    from tests.test_vector_index import _shard
+
+    folder = tmp_path / "vectors"
+    folder.mkdir()
+    near = {"wiki/dusk.md": [0.0, 1.0]}  # vector search finds the page keyword search can't
+    _shard(
+        folder,
+        0,
+        [near.get(p, [1.0, 0.0]) for p in paths],
+        [f"d{n}" for n in range(len(paths))],
+        shards=1,
+        corpus=file_sha256(corpus),
+        model=_Embedder.model_sha256,
+        paths=paths,
+    )
+    _seal(folder)
+    return str(folder)
+
+
+def _seal(folder):
+    """Record the shard files' SHA-256 in their summary, as kfaas_gaps.vectors does."""
+    summary = json.loads((folder / "shard-0.summary.json").read_text())
+    summary["vectors_sha256"] = file_sha256(str(folder / "shard-0.f16.npy"))
+    summary["chunks_sha256"] = file_sha256(str(folder / "shard-0.chunks.jsonl"))
+    (folder / "shard-0.summary.json").write_text(json.dumps(summary))
+
+
+# shares no word with any question: only vector search can bring it
+DUSK = {"wiki/dusk.md": ("Attendants", "Attendants leave at dusk.")}
+
+
+def _vector_run(tmp_path, folder, condition=mcp_detect.VECTOR_CONDITION, vectors_run="123", extra=None):
+    corpus, traces, failed = _setup(tmp_path, extra=extra)
+    client = ToolClient(model="dry-run/scripted", api_key="", transport=mcp_detect.scripted)
+    return _run_harness(
+        traces,
+        failed,
+        corpus,
+        str(tmp_path / "out"),
+        client,
+        100,
+        file_sha256(corpus),
+        True,
+        condition,
+        folder,
+        vectors_run,
+        _Embedder(),
+    )
+
+
+def test_the_vector_condition_pools_the_shards_vectors_resolved_to_parts(tmp_path):
+    corpus, _, _ = _setup(tmp_path, extra=DUSK)
+    summary = _vector_run(tmp_path, _vector_shards(tmp_path, corpus, [*DOCS, *DUSK]), extra=DUSK)
+    assert summary["complete"]
+    assert summary["outcomes"]["labelled"] == 2
+    search = summary["settings"]["extra_search"]
+    assert search["kind"] == "keyword+vector"
+    assert search["question"] == {"keyword": 50, "vector": 50, "read": 100}
+    assert search["also_search"] == {"keyword": 10, "vector": 10}
+    assert (search["vectors_run"], search["chunks"], search["chunks_left_out"]) == ("123", 4, 0)
+    assert search["embedding_model_sha256"] == "m" * 64
+    shown = {r["id"]: r["shown_docs"] for r in _read(str(tmp_path / "out"), "details.jsonl")}
+    assert "d3" in shown["q2"]  # the dusk page, by its corpus ID: from vector search only
+
+
+def test_keyword_search_alone_never_shows_the_vector_only_page(tmp_path):
+    corpus, traces, failed = _setup(tmp_path, extra=DUSK)
+    client = ToolClient(model="dry-run/scripted", api_key="", transport=mcp_detect.scripted)
+    run(traces, failed, corpus, str(tmp_path / "out"), client, 100, dry_run=True)
+    shown = {r["id"]: r["shown_docs"] for r in _read(str(tmp_path / "out"), "details.jsonl")}
+    assert all("d3" not in docs for docs in shown.values())  # the control for the test above
+
+
+def test_a_page_without_vectors_is_refused(tmp_path):
+    corpus, _, _ = _setup(tmp_path)
+    folder = _vector_shards(tmp_path, corpus, ["wiki/vpn.md", "wiki/badges.md"])
+    with pytest.raises(SystemExit, match="1 pages have no vectors, for example wiki/parking.md"):
+        _vector_run(tmp_path, folder)
+
+
+def test_vectors_go_with_the_vector_condition_only(tmp_path):
+    needs = "--vectors and --vectors-run are for mcp-vector-search, and that condition needs both"
+    with pytest.raises(SystemExit, match=needs):
+        _vector_run(tmp_path, str(tmp_path), condition="mcp-search-first")
+    with pytest.raises(SystemExit, match=needs):
+        _vector_run(tmp_path, "", vectors_run="")
+    with pytest.raises(SystemExit, match=needs):
+        _vector_run(tmp_path, str(tmp_path), vectors_run="")  # the run it came from is recorded
+
+
+def test_shards_that_differ_from_their_summary_are_refused(tmp_path):
+    corpus, _, _ = _setup(tmp_path)
+    folder = _vector_shards(tmp_path, corpus, list(DOCS))
+    with open(os.path.join(folder, "shard-0.chunks.jsonl"), "a", encoding="utf-8") as fh:
+        fh.write("\n")
+    with pytest.raises(SystemExit, match="isn't the file its summary recorded"):
+        _vector_run(tmp_path, folder)
+
+
+def test_a_page_whose_chunks_all_fall_off_it_is_refused(tmp_path):
+    from tests.test_vector_index import _shard
+
+    corpus, _, _ = _setup(tmp_path)
+    folder = tmp_path / "vectors"
+    folder.mkdir()
+    _shard(
+        folder,
+        0,
+        [[1.0, 0.0]] * 3,
+        ["d0", "d1", "d2"],
+        shards=1,
+        corpus=file_sha256(corpus),
+        model=_Embedder.model_sha256,
+        paths=list(DOCS),
+        first=[0, 0, 999],  # the parking page's only chunk starts past its end
+    )
+    _seal(folder)
+    with pytest.raises(SystemExit, match="1 pages have no vector left after resolving to parts"):
+        _vector_run(tmp_path, str(folder))
+
+
+def test_keyword_conditions_record_a_keyword_extra_search(tmp_path):
+    corpus, traces, failed = _setup(tmp_path)
+    client = ToolClient(model="dry-run/scripted", api_key="", transport=mcp_detect.scripted)
+    summary = run(traces, failed, corpus, str(tmp_path / "out"), client, 100, dry_run=True)
+    assert summary["settings"]["extra_search"] == {"kind": "keyword"}

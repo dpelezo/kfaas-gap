@@ -29,5 +29,12 @@
     "max_usd": "3.00"
    }
   }
+ },
+ "mcp-vector-search": {
+  "frozen": null,
+  "paid": {
+   "tuning": null,
+   "held_out": null
+  }
  }
 }

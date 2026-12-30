@@ -271,6 +271,8 @@ def test_the_conditions_file_freezes_and_fixes_each_condition():
     second = conditions["mcp-search-first"]
     assert second["frozen"] == "2dc9858c6e9e0e2fba680fad1d6a6e887f73e142"  # the merge of #113
     assert second["paid"] == first["paid"]  # the same limits, from its own dry run
+    third = conditions["mcp-vector-search"]  # not frozen until its change merges and its dry run is done
+    assert third == {"frozen": None, "paid": {"tuning": None, "held_out": None}}
     choices = re.search(r"condition:\n.*?options: \[(.*?)\]", TEXT, re.S)
     assert choices
     assert {c.strip().strip('"') for c in choices.group(1).split(",")} == {
@@ -304,3 +306,10 @@ def test_a_condition_not_yet_frozen_has_no_paid_run(tmp_path):
     assert "freezes this condition" in result.stderr
     dry = _run(_script("Check inputs"), INPUTS, cwd=tmp_path)
     assert dry.returncode == 0, dry.stderr  # its dry run still runs
+
+
+def test_only_the_vector_condition_gets_the_t1_vectors():
+    assert "VECTORS_RUN: ${{ inputs.condition == 'mcp-vector-search' && '49050926700' || '' }}" in TEXT
+    assert 'mode+=(--vectors vectors --vectors-run "$VECTORS_RUN")' in TEXT
+    assert TEXT.count("if: env.VECTORS_RUN != ''") == 2  # the model cache and the shards
+    assert 'runs.append((os.environ["VECTORS_RUN"], "vectors.yml"))' in TEXT  # a successful vectors run

@@ -230,7 +230,7 @@ def mcp(args: argparse.Namespace) -> int:
         if (err.name or "").partition(".")[0] != "mcp":
             raise
         raise SystemExit(f"this needs the MCP library. The one line that brings it: {REPO}#mcp") from None
-    serve(args.docs)
+    serve(args.docs, args.vectors)
     return 0
 
 
@@ -279,6 +279,11 @@ def main(argv: list[str] | None = None) -> int:
     m = commands.add_parser("mcp", help="serve this to a coding assistant such as Claude Code or Cursor")
     m.add_argument(
         "--docs", metavar="FOLDER", help="the docs your agent searches (default: the text in its traces)"
+    )
+    m.add_argument(
+        "--vectors",
+        action="store_true",
+        help="search by meaning too: embeds the pages on this machine (needs kfaas-gap[mcp,vectors])",
     )
     m.set_defaults(run=mcp)
     args = parser.parse_args(argv)

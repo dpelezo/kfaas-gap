@@ -18,6 +18,7 @@ from mcp import Client  # noqa: E402
 
 from kfaas_gaps import mcp_server  # noqa: E402
 from kfaas_gaps.assistant import Session  # noqa: E402
+from kfaas_gaps.docs_folder import Page  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -150,3 +151,32 @@ def test_the_command_speaks_only_the_protocol_on_standard_output():
     lines = done.stdout.splitlines()
     assert [json.loads(line)["id"] for line in lines] == [1]
     assert json.loads(lines[0])["result"]["serverInfo"]["name"] == "kfaas-gap"
+
+
+def test_vectors_without_the_extra_say_how_to_get_it(monkeypatch):
+    monkeypatch.setitem(sys.modules, "fastembed", None)
+    with pytest.raises(SystemExit, match=r"--vectors needs fastembed\. .*kfaas-gap\[mcp,vectors\]"):
+        mcp_server.local_vectors()
+
+
+def test_the_vectors_flag_reaches_the_server(monkeypatch):
+    got = {}
+    monkeypatch.setattr(mcp_server, "serve", lambda docs, vectors: got.update(docs=docs, vectors=vectors))
+    assert cli.main(["mcp", "--vectors"]) == 0
+    assert got == {"docs": None, "vectors": True}
+
+
+def test_local_vectors_load_the_model_once(monkeypatch):
+    from kfaas_gaps import part_vectors, vectors
+
+    loads, embedded = [], []
+    monkeypatch.setattr(vectors, "fastembed_embedder", lambda: loads.append(1) or "model")
+    monkeypatch.setattr(
+        part_vectors, "embed_parts", lambda pages, model: embedded.append((pages, model)) or "v"
+    )
+    make = mcp_server.local_vectors()
+    first, second = [Page("a.md", "A", ("x",))], [Page("b.md", "B", ("y",))]
+    assert make(first) == "v"
+    assert make(second) == "v"
+    assert loads == [1]
+    assert embedded == [(first, "model"), (second, "model")]

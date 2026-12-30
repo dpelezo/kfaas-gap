@@ -21,7 +21,7 @@ from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Protocol
 
 from kfaas_gaps.answers import reached, short
 from kfaas_gaps.connect import (
@@ -53,10 +53,20 @@ from kfaas_gaps.report import (
 )
 from kfaas_gaps.sample_chat import SAMPLE
 
+
+class Vectors(Protocol):
+    """Vector search over the session's parts (kfaas_gaps.part_vectors.PartVectors, which needs the
+    vectors extra): the k part IDs closest to the text, best first."""
+
+    def search(self, text: str, k: int) -> list[str]: ...
+
+
 SOURCES = ("langsmith", "langfuse", "sample")
 MOST_WRONG = 50
 MOST_DAYS = 365
 MOST_SEARCHES = 5  # extra searches in one call
+VECTOR_POOL = 50  # with vectors: keyword and vector top 50 for the question, as the T1 detector
+VECTOR_READ = 100  # and the pool read this far
 # Characters of passages in one reply. Together about 15,000 tokens of English: Claude Code cuts a
 # tool's reply at 25,000 by default.
 FOUND_CHARS = 36_000
@@ -128,8 +138,12 @@ class _Seen:
 class Session:
     """One agent's wrong answers, kept in memory between the assistant's calls."""
 
-    def __init__(self, docs: str | None = None):
+    def __init__(self, docs: str | None = None, vectors: Callable[[list[Page]], Vectors] | None = None):
+        """With `vectors`, the extra search pools keyword and vector search: `vectors(pages)` makes
+        the vector index of a new set of answers' pages."""
         self.docs = docs
+        self.make_vectors = vectors
+        self._vectors: Vectors | None = None
         self.plan: Plan | None = None
         self.sample = False
         self._index: KeywordIndex | None = None
@@ -140,7 +154,7 @@ class Session:
 
     def close(self) -> None:
         self._open.close()
-        self.plan, self._index = None, None
+        self.plan, self._index, self._vectors = None, None, None
 
     # 1. find the wrong answers
 
@@ -247,6 +261,8 @@ class Session:
         """Keep a new set of answers, in place of the last one."""
         self.close()
         self._index = self._open.enter_context(indexed(plan.pages))
+        # no pages (every wrong answer left out): nothing to embed, and nothing to search
+        self._vectors = self.make_vectors(plan.pages) if self.make_vectors and plan.pages else None
         self.plan, self.sample = plan, sample
         self._seen = {}
         self._page_of = {i: p for p in plan.pages for i in p.part_ids()}
@@ -348,9 +364,9 @@ class Session:
         else:
             out.append(f"{mark} A1 to A{len(parts)} are as before.")
         if new or queries:
-            ranked = [(q.text, DEEP_K)] if new else []
-            ranked += [(words, REWRITE_K) for words in queries]
-            hits = [h.doc_id for words, k in ranked for h in self._index.search(words, k)]
+            searches = [(q.text, True)] if new else []
+            searches += [(words, False) for words in queries]
+            hits = [i for words, whole in searches for i in self._search(words, whole)]
             # a new search leaves out what was sent; asking for the same again gets all of it again
             found = hits if new else [*hits, *seen.waiting]
             seen.waiting = [i for i in dict.fromkeys(found) if i not in parts and (new or i not in seen.sent)]
@@ -371,6 +387,19 @@ class Session:
         everything = len(seen.sent) == len(self._text)
         seen.looked_again = seen.looked_again or bool(queries) or everything
         return "\n".join([*out, *self._how(mark)])
+
+    def _search(self, words: str, question: bool) -> list[str]:
+        """Part IDs for the question itself or for one extra search, best first: keyword only, or
+        keyword and vector results interleaved when the session has vectors."""
+        assert self._index
+        if self._vectors is None:
+            return [h.doc_id for h in self._index.search(words, DEEP_K if question else REWRITE_K)]
+        from kfaas_gaps.part_vectors import interleave
+
+        k = VECTOR_POOL if question else REWRITE_K
+        keyword = [h.doc_id for h in self._index.search(words, k)]
+        pooled = interleave(keyword, self._vectors.search(words, k))
+        return pooled[:VECTOR_READ] if question else pooled
 
     def _text_of(
         self,

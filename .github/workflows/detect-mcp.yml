@@ -22,7 +22,7 @@ on:
       condition:
         description: "The condition (bench/plan.md; frozen code and limits in bench/mcp_conditions.json)"
         type: choice
-        options: ["mcp-search-first", "mcp-v0.1.0"]
+        options: ["mcp-search-first", "mcp-v0.1.0", "mcp-vector-search"]
         default: "mcp-search-first"
       split:
         description: "Split: tuning, or held_out (once, after a tuning run reached 47 of 67)"
@@ -67,6 +67,8 @@ env:
   QUESTIONS_SHA256: f9524b9157cd43aae36b99333a124738804306ea6d07f332d49faa6d3d147905
   CORPUS_SHA256: b6479f8b8068794552c225638c2fbd30acf5bb30eefa1bdc36f132bc4b6f09dd
   CONDITION: ${{ inputs.condition }}
+  # the third condition's extra search uses the vectors the T1 detector used (bench/plan.md)
+  VECTORS_RUN: ${{ inputs.condition == 'mcp-vector-search' && '49050926700' || '' }}
   SPLIT: ${{ inputs.split }}
   DRY_RUN: ${{ inputs.dry_run }}
   # the inputs T1 diagnosed, frozen by bench/plan.md
@@ -172,7 +174,10 @@ jobs:
         run: |
           python3 - <<'EOF'
           import json, os, urllib.request
-          for run_id, path in ((os.environ["AGENT_RUN"], "agent.yml"), (os.environ["EVALUATE_RUN"], "evaluate.yml")):
+          runs = [(os.environ["AGENT_RUN"], "agent.yml"), (os.environ["EVALUATE_RUN"], "evaluate.yml")]
+          if os.environ["VECTORS_RUN"]:
+              runs.append((os.environ["VECTORS_RUN"], "vectors.yml"))
+          for run_id, path in runs:
               url = f"https://api.github.com/repos/{os.environ['REPO']}/actions/runs/{run_id}"
               request = urllib.request.Request(url, headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}"})
               with urllib.request.urlopen(request, timeout=60) as r:
@@ -345,6 +350,7 @@ jobs:
     env:
       PYTHONPATH: src
       MAX_CALLS: ${{ inputs.max_calls }}
+      FASTEMBED_CACHE_PATH: /home/runner/.cache/fastembed
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -355,6 +361,12 @@ jobs:
           cache-dependency-glob: uv.lock
       - name: Install (fails if uv.lock is out of date)
         run: uv sync --locked --all-extras --python 3.12
+      - name: Cache the embedding model (vector condition only)
+        if: env.VECTORS_RUN != ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /home/runner/.cache/fastembed
+          key: fastembed-bge-small-en-v1.5
       - name: Fetch the benchmark at the pinned commit (no checkout of its files)
         run: |
           git init -q bench-src
@@ -390,6 +402,14 @@ jobs:
         with:
           name: failed-ids
           path: failed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.VECTORS_RUN != ''
+        with:
+          pattern: vectors-shard-*
+          merge-multiple: true
+          path: vectors
+          run-id: ${{ env.VECTORS_RUN }}
+          github-token: ${{ github.token }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.resume_run_id != ''
         with:
@@ -434,6 +454,7 @@ jobs:
         run: |
           mode=(--max-calls "$MAX_CALLS" --corpus-sha256 "$CORPUS_SHA256" --condition "$CONDITION")
           if [ "$DRY_RUN" = "true" ]; then mode+=(--dry-run); fi
+          if [ -n "$VECTORS_RUN" ]; then mode+=(--vectors vectors --vectors-run "$VECTORS_RUN"); fi
           failed=failed/failed_ids.json
           out=detector-mcp
           if [ -n "$RESUME_RUN" ]; then
