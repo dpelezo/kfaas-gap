@@ -495,3 +495,88 @@ def test_a_failure_that_names_nothing_still_records_what_it_was_shown(tmp_path):
     assert row["cause"] == "missing_knowledge"
     assert row["named_docs"] == []
     assert "d0" in row["shown_docs"]  # what the agent retrieved was shown
+
+
+class _Embedder:
+    """Stands in for the real model: every query points at the second axis."""
+
+    model_sha256 = "m" * 64
+
+    def embed(self, texts):
+        import numpy as np
+
+        return np.array([[0.0, 1.0]] * len(texts))
+
+
+def _vector_shards(tmp_path, corpus, paths):
+    from tests.test_vector_index import _shard
+
+    folder = tmp_path / "vectors"
+    folder.mkdir()
+    near = {"wiki/parking.md": [0.0, 1.0]}  # vector search finds the parking page first
+    _shard(
+        folder,
+        0,
+        [near.get(p, [1.0, 0.0]) for p in paths],
+        [f"d{n}" for n in range(len(paths))],
+        shards=1,
+        corpus=file_sha256(corpus),
+        model=_Embedder.model_sha256,
+        paths=paths,
+    )
+    return str(folder)
+
+
+def _vector_run(tmp_path, folder, condition=mcp_detect.VECTOR_CONDITION):
+    corpus, traces, failed = _setup(tmp_path)
+    client = ToolClient(model="dry-run/scripted", api_key="", transport=mcp_detect.scripted)
+    return _run_harness(
+        traces,
+        failed,
+        corpus,
+        str(tmp_path / "out"),
+        client,
+        100,
+        file_sha256(corpus),
+        True,
+        condition,
+        folder,
+        "123",
+        _Embedder(),
+    )
+
+
+def test_the_vector_condition_pools_the_shards_vectors_resolved_to_parts(tmp_path):
+    corpus, _, _ = _setup(tmp_path)
+    summary = _vector_run(tmp_path, _vector_shards(tmp_path, corpus, list(DOCS)))
+    assert summary["complete"]
+    assert summary["outcomes"]["labelled"] == 2
+    search = summary["settings"]["extra_search"]
+    assert search["kind"] == "keyword+vector"
+    assert search["question"] == {"keyword": 50, "vector": 50, "read": 100}
+    assert search["also_search"] == {"keyword": 10, "vector": 10}
+    assert (search["vectors_run"], search["chunks"], search["chunks_left_out"]) == ("123", 3, 0)
+    assert search["embedding_model_sha256"] == "m" * 64
+    shown = {r["id"]: r["shown_docs"] for r in _read(str(tmp_path / "out"), "details.jsonl")}
+    assert "d2" in shown["q2"]  # the parking page, by its corpus ID
+
+
+def test_a_page_without_vectors_is_refused(tmp_path):
+    corpus, _, _ = _setup(tmp_path)
+    folder = _vector_shards(tmp_path, corpus, ["wiki/vpn.md", "wiki/badges.md"])
+    with pytest.raises(SystemExit, match="1 pages have no vectors, for example wiki/parking.md"):
+        _vector_run(tmp_path, folder)
+
+
+def test_vectors_go_with_the_vector_condition_only(tmp_path):
+    with pytest.raises(SystemExit, match="--vectors is for mcp-vector-search"):
+        _vector_run(tmp_path, str(tmp_path), condition="mcp-search-first")
+    with pytest.raises(SystemExit, match="that condition needs it"):
+        _vector_run(tmp_path, "")
+
+
+def test_keyword_conditions_record_a_keyword_extra_search(tmp_path):
+    corpus, traces, failed = _setup(tmp_path)
+    client = ToolClient(model="dry-run/scripted", api_key="", transport=mcp_detect.scripted)
+    summary = run(traces, failed, corpus, str(tmp_path / "out"), client, 100, dry_run=True)
+    assert summary["settings"]["extra_search"] == {"kind": "keyword"}

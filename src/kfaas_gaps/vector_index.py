@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -106,6 +107,37 @@ class VectorIndex:
             files = np.array([f"{d}\x00{p}" for d, p in zip(docs, paths, strict=True)])
             shards.append(_Shard(vectors, docs, paths, first, files))
         return cls(shards)
+
+    @classmethod
+    def of(cls, vectors: np.ndarray, rows: list[tuple[str, str, int]]) -> VectorIndex:
+        """One in-memory shard: unit vectors and, per row, (doc_id, path, first_word)."""
+        if len(rows) != len(vectors):
+            raise ValueError(f"{len(vectors)} vectors but {len(rows)} rows")
+        docs = np.array([r[0] for r in rows], dtype=str)
+        paths = np.array([r[1] for r in rows], dtype=str)
+        first = np.array([r[2] for r in rows], dtype=np.int64)
+        files = np.array([f"{d}\x00{p}" for d, p in zip(docs, paths, strict=True)], dtype=str)
+        return cls([_Shard(np.asarray(vectors, dtype=np.float16), docs, paths, first, files)])
+
+    def keyed(self, key: Callable[[str, int], str | None]) -> VectorIndex:
+        """The same vectors keyed by key(path, first_word) in place of the document ID, so that
+        search_many(by="doc") ranks those keys by their best chunk. Chunks whose key is None are
+        left out. The vectors are shared, not copied, unless some are left out."""
+        shards = []
+        for shard in self.shards:
+            pairs = zip(shard.paths.tolist(), shard.first_words.tolist(), strict=True)
+            keys = [key(p, int(f)) for p, f in pairs]
+            keep = np.array([k is not None for k in keys], dtype=bool)
+            docs = np.array([k for k in keys if k is not None], dtype=str)
+            if keep.all():
+                vectors, paths, first = shard.vectors, shard.paths, shard.first_words
+            else:
+                vectors, paths, first = shard.vectors[keep], shard.paths[keep], shard.first_words[keep]
+            files = np.array(
+                [f"{d}\x00{p}" for d, p in zip(docs.tolist(), paths.tolist(), strict=True)], dtype=str
+            )
+            shards.append(_Shard(vectors, docs, paths, first, files))
+        return VectorIndex(shards)
 
     def search_many(self, queries: np.ndarray, k: int, by: str = "doc") -> list[list[Found]]:
         """Per query, the top k documents (by="doc") or files (by="file", so two files sharing an

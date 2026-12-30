@@ -21,10 +21,13 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from kfaas_gaps.assistant import GapError, Session, one_line, plainly
+from kfaas_gaps.assistant import GapError, Session, Vectors, one_line, plainly
 from kfaas_gaps.cli import installed_version
 from kfaas_gaps.connect import ConnectError
+from kfaas_gaps.docs_folder import Page
 from kfaas_gaps.report import OUT
+
+VECTORS_INSTALL = 'uvx "kfaas-gap[mcp,vectors]" mcp --vectors'
 
 INSTRUCTIONS = """Finds out why an AI agent that answers from documents got answers wrong, from its \
 traces in LangSmith or Langfuse.
@@ -144,11 +147,34 @@ def make_server(docs: str | None = None, session: Session | None = None) -> MCPS
     return server
 
 
-def serve(docs: str | None = None) -> None:
+def serve(docs: str | None = None, vectors: bool = False) -> None:
     if docs and not os.path.isdir(docs):
         raise SystemExit(f"{docs} is not a folder")
-    session = Session(os.path.abspath(docs) if docs else None)
+    session = Session(os.path.abspath(docs) if docs else None, local_vectors() if vectors else None)
     try:
         make_server(session=session).run("stdio")
     finally:
         session.close()
+
+
+def local_vectors() -> Callable[[list[Page]], Vectors]:
+    """Embeds each new set of pages on this machine, with the model loaded once, at the first
+    use. Checked now, so a missing extra fails before the server starts."""
+    try:
+        import fastembed  # noqa: F401
+        import numpy  # noqa: F401
+    except ModuleNotFoundError as err:
+        raise SystemExit(
+            f"--vectors needs {err.name}. The one line that brings it: {VECTORS_INSTALL}"
+        ) from None
+    from kfaas_gaps.part_vectors import embed_parts
+    from kfaas_gaps.vectors import Embedder, fastembed_embedder
+
+    loaded: list[Embedder] = []
+
+    def make(pages: list[Page]) -> Vectors:
+        if not loaded:
+            loaded.append(fastembed_embedder())  # downloads the model once, then works offline
+        return embed_parts(pages, loaded[0])
+
+    return make

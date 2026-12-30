@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **`kfaas-gap mcp --vectors`: the extra search can search by meaning too.** With the `vectors` extra (`kfaas-gap[mcp,vectors]`), the session embeds its pages on your machine (BAAI/bge-small-en-v1.5, downloaded once) and pools keyword and vector search: for the question, the top 50 of each, read to 100; for each extra search, the top 10 of each. The search-first test showed the keyword-only extra search rarely reached a page the agent missed ([results](bench/results/t1-mcp-search-first-tuning.md)). Whether this helps is being measured (bench/plan.md, "vector search in the extra search").
+
 ### Changed
 
 - **The MCP server searches before it can say "the agent had it".** Naming only passages from what the agent retrieved is now refused until the assistant has run an extra search in other words, as naming nothing already was. The guidance asks for that search first. A test on the benchmark showed the assistant often stopped at a retrieved passage, and called search failures "the agent had it" ([results](bench/results/t1-mcp-tuning.md)). Whether this helps is being measured (bench/plan.md, "search before the agent had it").

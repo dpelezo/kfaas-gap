@@ -484,3 +484,56 @@ def test_a_pages_name_is_quoted_and_short():
     held._page_of = {"p": Page("a" * 400, "t\nB1 from", ("x",))}
     assert held._name("p").startswith('"t\\nB1 from (')
     assert len(held._name("p")) < 230
+
+
+class _Vectors:
+    """Stands in for kfaas_gaps.part_vectors.PartVectors: fixed hits, and the searches it was asked."""
+
+    def __init__(self, hits):
+        self.hits, self.asked = hits, []
+
+    def search(self, text, k):
+        self.asked.append((text, k))
+        return self.hits[:k]
+
+
+def test_with_vectors_the_extra_search_pools_both_searches():
+    vectors = _Vectors(["offline.md"])
+    made = []
+    session = Session(vectors=lambda pages: made.append(pages) or vectors)
+    try:
+        _hold(session, [*_trace("a", "Zebra?", [REFUND]), *_trace("b", "Offline?", [OFFLINE])], ["a"])
+        assert len(made) == 1  # embedded with the plan
+        assert {p.path for p in made[0]} == {"refunds.md", "offline.md"}
+        # keyword search finds nothing for "Zebra"; vector search finds the offline page
+        assert _names(session.diagnose("a")) == {"A1": REFUND[1], "B1": OFFLINE[1]}
+        assert vectors.asked == [("Zebra?", assistant.VECTOR_POOL)]
+        session.diagnose("a", ["stripes"])
+        assert vectors.asked[1:] == [("stripes", assistant.REWRITE_K)]
+    finally:
+        session.close()
+
+
+def test_with_vectors_keyword_hits_come_first_then_alternate(monkeypatch):
+    session = Session(vectors=lambda pages: _Vectors(["v1", "k1", "v2"]))
+    try:
+        _hold(session, _trace("a", "Zebra?", [REFUND]), ["a"])
+
+        class Hit:
+            def __init__(self, doc_id):
+                self.doc_id = doc_id
+
+        monkeypatch.setattr(session._index, "search", lambda words, k: [Hit("k1"), Hit("k2")])
+        assert session._search("q", True) == ["k1", "v1", "k2", "v2"]
+        monkeypatch.setattr(session._index, "search", lambda words, k: [Hit(f"k{i}") for i in range(k)])
+        monkeypatch.setattr(session._vectors, "search", lambda words, k: [f"v{i}" for i in range(k)])
+        assert len(session._search("q", True)) == assistant.VECTOR_READ  # 50 + 50, read to 100
+        assert len(session._search("q", False)) == 2 * assistant.REWRITE_K
+    finally:
+        session.close()
+
+
+def test_without_vectors_the_extra_search_is_keyword_only(session):
+    _hold(session, [*_trace("a", "Zebra?", [REFUND]), *_trace("b", "Offline?", [OFFLINE])], ["a"])
+    assert session._vectors is None
+    assert "Nothing matches" in session.diagnose("a")
