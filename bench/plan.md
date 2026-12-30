@@ -106,6 +106,22 @@ Chosen on tuning (`bench/results/t1-tuning.md`) and frozen here; held-out runs o
     - tuning: 54,000,000 tokens (39,938,115 x 4/3 = 53,250,820) and $1.40 (68 failures at $0.10 a million input-equivalent tokens plus completion at $0.50 a million is $1.04; x 4/3 is $1.39);
     - held-out: 114,000,000 tokens (145 x 587,325.2 x 4/3 = 113,549,539, from the unrounded mean of 39,938,115 / 68) and $3.00 (145 failures at tuning's means: $2.22; x 4/3 is $2.96).
 
+#### T1 through the MCP server, vector search in the extra search: a third condition, fixed before any run
+
+*Question: with keyword and vector search together in the session's extra search, as the T1 detector's deeper search had, does the session name the true cause more often?* The second condition missed at the tuning gate, 26/67 ([results](results/t1-mcp-search-first-tuning.md)). In 29 of its 40 wrong retrieval failures, the assistant was never shown a gold document: neither the agent's pages nor the extra search held one, and the extra search is keyword only. The T1 detector, which pooled keyword and vector search, named 52 of 67. This condition was designed after both tuning results, so tuning isn't fresh for it; held-out is.
+
+- **The change, in the product, one PR:**
+  - `kfaas-gap mcp --vectors` (needs the `vectors` extra: `kfaas-gap[mcp,vectors]`) embeds the session's pages on the user's machine, with the model the benchmark's vectors use (`BAAI/bge-small-en-v1.5` through fastembed). The model is downloaded once; no page text leaves the machine. Without `--vectors`, the session is as in the second condition.
+  - With vectors, the extra search pools both searches through `kfaas_gaps.deep_search.HybridSearch`, as the T1 detector did: the question itself, keyword top 50 and vector top 50, interleaved without repeats and read to 100, no reranker; each `also_search` query, keyword top 10 and vector top 10, interleaved.
+  - What the reply shows is unchanged: the same room for passages (24,000 characters, 4,000 at most a passage), with weaker matches sent on `more=true`. The rule that turns named passages into a cause, and the second condition's "search before the agent had it", are unchanged.
+- **In the benchmark:** 511,962 pages are too many to embed in each run, so the harness gives the session the vectors of run 49050926700, the 48 shards the T1 detector used (kept until 2027-03-13), checked against the sealed corpus SHA-256 and the model's SHA-256. This is the one difference from the product path, which embeds the pages itself; the search code is the same.
+- **Recorded, as in the second condition:** the documents shown and named per failure, with gold shown and named as counts.
+- **Written before the run:** the T1 detector's searches never showed a gold document for about 16 to 18 search failures ([t1-tuning.md](results/t1-tuning.md)), so at most about 11 to 13 of the 29 never-shown failures can be reached. The expected effect is on retrieval failures called missing knowledge with no gold shown (19 in the second condition). Reaching the gate of 47 needs 21 more than the second condition's 26, which this change alone is unlikely to give. The gate isn't lowered for that.
+- **Everything else as in the second condition:** frozen inputs, the Haiku 5.5 assistant, settings, labels, the unfinished and resume rules, the pass mark on held-out (at least 70%, lower bound at least 60%), the tuning gate of 47 of 67, the "better than T1" McNemar rule, and one chain of paid runs per split and condition (`mcp-vector-search`). The session code is frozen at the change PR's merge commit.
+- **Also reported, against the second condition on tuning:** gained and lost question by question, and gold never shown per true cause and label.
+- **Budgets:** a free dry run measures the longest legal path and memory (the vectors add about 1.7 GB of shards), and a limits PR sets the limit and caps from it plus a third before any paid run. The second condition's caps, 54,000,000 tokens and $1.40 on tuning and 114,000,000 and $3.00 on held-out, are the ceilings; above them needs the owner's approval.
+- **Order:** this plan PR, the change PR, the dry run, the limits PR, paid tuning once, and held-out once if tuning reaches 47 of 67.
+
 ### T2. Most "gaps" are really retrieval
 
 *Claim: AskALCF found 76% of missing facts were already in the corpus.*
@@ -171,6 +187,7 @@ Chosen on tuning (`bench/results/t1-tuning.md`) and frozen here; held-out runs o
 | T1, T2 | baseline agent run, evaluator, detector | Done on held-out. T1: FAIL, 81/140 (58%; 95% CI 50% to 66%); on tuning 52/67 (78%; 95% CI 66% to 86%). T2: held, 113/140 failures were retrieval (81%; 95% CI 73% to 86%); on tuning 60/67 (90%; 95% CI 80% to 95%). See `bench/results/t1-held-out.md` |
 | T1 through MCP | T1's agent and evaluate runs, the MCP session harness | MISS on tuning, 20/67 (30%; 95% CI 20% to 42%) against a gate of 47; held-out not run ([results](results/t1-mcp-tuning.md)) |
 | T1 through MCP, search first | the same, with the session change | MISS on tuning, 26/67 (39%; 95% CI 28% to 51%) against a gate of 47; held-out not run ([results](results/t1-mcp-search-first-tuning.md)) |
+| T1 through MCP, vector search | the same, with `--vectors` and vectors run 49050926700 | Planned; change PR not built |
 | T3 | vectors (CI), detector | Not run |
 | T4 | baseline agent run, verifier | Not run |
 | T5 | baseline agent run, detector | Not run |
