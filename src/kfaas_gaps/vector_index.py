@@ -12,6 +12,7 @@ BGE_PREFIX is the instruction bge-small-en-v1.5 was trained with for retrieval q
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from collections.abc import Callable
@@ -22,8 +23,11 @@ import numpy as np
 BGE_PREFIX = "Represent this sentence for searching relevant passages: "
 
 
-def check_shards(vectors_dir: str, corpus_sha256: str, model_sha256: str | None) -> list[str]:
-    """The shard bases of one complete, unlimited run on this corpus with one model."""
+def check_shards(
+    vectors_dir: str, corpus_sha256: str, model_sha256: str | None, verify: bool = False
+) -> list[str]:
+    """The shard bases of one complete, unlimited run on this corpus with one model. With `verify`,
+    each shard's vectors and chunk map must also match the SHA-256 its summary recorded."""
     summaries = []
     for name in sorted(os.listdir(vectors_dir)):
         if name.endswith(".summary.json"):
@@ -50,7 +54,24 @@ def check_shards(vectors_dir: str, corpus_sha256: str, model_sha256: str | None)
         for suffix in (".f16.npy", ".chunks.jsonl"):
             if not os.path.isfile(base + suffix):
                 raise SystemExit(f"{base}{suffix} is missing")
+    if verify:
+        for summary in sorted(summaries, key=lambda s: s["shard"]):
+            base = bases[summary["shard"]]
+            for suffix, key in ((".f16.npy", "vectors_sha256"), (".chunks.jsonl", "chunks_sha256")):
+                recorded = summary.get(key)
+                if not recorded:
+                    raise SystemExit(f"{base}.summary.json records no {key}")
+                if _sha256(base + suffix) != recorded:
+                    raise SystemExit(f"{base}{suffix} isn't the file its summary recorded")
     return bases
+
+
+def _sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def best_docs(scores: np.ndarray, keys: np.ndarray, keep: int) -> list[tuple[float, int]]:
@@ -93,9 +114,11 @@ class VectorIndex:
         self.shards = shards
 
     @classmethod
-    def load(cls, vectors_dir: str, corpus_sha256: str, model_sha256: str | None) -> VectorIndex:
+    def load(
+        cls, vectors_dir: str, corpus_sha256: str, model_sha256: str | None, verify: bool = False
+    ) -> VectorIndex:
         shards = []
-        for base in check_shards(vectors_dir, corpus_sha256, model_sha256):
+        for base in check_shards(vectors_dir, corpus_sha256, model_sha256, verify):
             vectors = np.load(base + ".f16.npy")
             with open(base + ".chunks.jsonl", encoding="utf-8") as fh:
                 rows = [json.loads(line) for line in fh]

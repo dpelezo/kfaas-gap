@@ -1,5 +1,6 @@
 """The gap report judged by a coding assistant: the evidence it gets and the causes code works out."""
 
+import dataclasses
 import json
 import os
 import re
@@ -537,3 +538,31 @@ def test_without_vectors_the_extra_search_is_keyword_only(session):
     _hold(session, [*_trace("a", "Zebra?", [REFUND]), *_trace("b", "Offline?", [OFFLINE])], ["a"])
     assert session._vectors is None
     assert "Nothing matches" in session.diagnose("a")
+
+
+def test_with_vectors_every_answer_left_out_still_says_why(monkeypatch):
+    monkeypatch.setenv("LANGSMITH_API_KEY", SECRET)
+
+    def reply(path, asked):
+        got = _project(path, asked)
+        if asked.get("trace_id"):
+            got["items"] = [
+                {**r, "run_type": "tool", "name": "kb"} if "s" in r["id"][2:] else r for r in got["items"]
+            ]
+        return got
+
+    monkeypatch.setattr(project, "langsmith_api", lambda: langsmith_api(transport=Fake(reply)))
+    made = []
+    session = Session(vectors=lambda pages: made.append(pages) or _Vectors([]))
+    try:
+        said = session.find(wrong="good<1")
+        assert "0 wrong answers can be diagnosed" in said
+        assert "retrieval_name" in said
+        # a plan with no pages at all embeds nothing, rather than failing on an empty index
+        empty = dataclasses.replace(prepare_from_traces(_trace("a", "Zebra?", [REFUND]), ["a"]), pages=[])
+        made.clear()
+        session._use(empty, False)
+        assert made == []
+        assert session._vectors is None
+    finally:
+        session.close()

@@ -261,7 +261,8 @@ class Session:
         """Keep a new set of answers, in place of the last one."""
         self.close()
         self._index = self._open.enter_context(indexed(plan.pages))
-        self._vectors = self.make_vectors(plan.pages) if self.make_vectors else None
+        # no pages (every wrong answer left out): nothing to embed, and nothing to search
+        self._vectors = self.make_vectors(plan.pages) if self.make_vectors and plan.pages else None
         self.plan, self.sample = plan, sample
         self._seen = {}
         self._page_of = {i: p for p in plan.pages for i in p.part_ids()}

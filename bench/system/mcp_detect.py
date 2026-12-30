@@ -340,8 +340,10 @@ def run(
     """With vectors_dir (the third condition only), the session's extra search pools keyword and
     vector search over those shards' vectors, resolved to its parts (kfaas_gaps.part_vectors).
     `embedder` stands in for the real model in tests."""
-    if (condition == VECTOR_CONDITION) != bool(vectors_dir):
-        raise SystemExit(f"--vectors is for {VECTOR_CONDITION}, and that condition needs it")
+    if (condition == VECTOR_CONDITION) != bool(vectors_dir) or bool(vectors_dir) != bool(vectors_run):
+        raise SystemExit(
+            f"--vectors and --vectors-run are for {VECTOR_CONDITION}, and that condition needs both"
+        )
     out_dir = os.path.abspath(out_dir)
     done = [f for f in FINAL if os.path.exists(os.path.join(out_dir, f))]
     if done:
@@ -412,6 +414,8 @@ def shard_vectors(
 ) -> tuple[Any, dict[str, Any]]:
     """The session's vectors from kfaas_gaps.vectors' shards: checked against the sealed corpus and
     the query model, resolved to these pages' parts, and refused unless every page has vectors."""
+    from urllib.parse import quote
+
     from kfaas_gaps.assistant import VECTOR_POOL, VECTOR_READ
     from kfaas_gaps.detector import REWRITE_K
     from kfaas_gaps.part_vectors import from_shards
@@ -419,12 +423,18 @@ def shard_vectors(
     from kfaas_gaps.vectors import fastembed_embedder
 
     embedder = embedder or fastembed_embedder()
-    index = VectorIndex.load(vectors_dir, corpus_sha256, embedder.model_sha256)
+    index = VectorIndex.load(vectors_dir, corpus_sha256, embedder.model_sha256, verify=True)
     have = {path for _, path in index.files()}
     missing = [p.path for p in pages if p.path not in have]
     if missing:
         raise SystemExit(f"{len(missing)} pages have no vectors, for example {missing[0]}")
     vectors = from_shards(index, pages, embedder.embed, embedder.model_sha256)
+    kept = {key.partition("#")[0] for shard in vectors.index.shards for key in shard.docs.tolist()}
+    lost = [p.path for p in pages if quote(p.path, safe="/") not in kept]
+    if lost:
+        raise SystemExit(
+            f"{len(lost)} pages have no vector left after resolving to parts, for example {lost[0]}"
+        )
     chunks = sum(len(s.docs) for s in vectors.index.shards)
     every = sum(len(s.docs) for s in index.shards)
 
@@ -437,7 +447,7 @@ def shard_vectors(
         "kind": "keyword+vector",
         "question": {"keyword": VECTOR_POOL, "vector": VECTOR_POOL, "read": VECTOR_READ},
         "also_search": {"keyword": REWRITE_K, "vector": REWRITE_K},
-        "vectors_run": vectors_run or None,
+        "vectors_run": vectors_run,
         "embedding_model_sha256": embedder.model_sha256,
         "chunks": chunks,
         "chunks_left_out": every - chunks,
